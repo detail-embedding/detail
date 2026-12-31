@@ -899,7 +899,8 @@ detail queue show run_014 --experiment $PROJ
   restart cut off goes to the front.
 - `queue start-anyway ENTRY [--yes]`: let a run that waits for a GPU another program is
   using start on it. It asks first; `--yes` skips the question, and an answer of no changes
-  nothing. It holds for this run only, and it is still one Detail run on a GPU at a time.
+  nothing. It holds for this run and that GPU only, and it is still one Detail run on a GPU
+  at a time. Refused while the queue or the run is paused: resume it first.
 
   ```
   GPU 0 is being used by another program (11.2 of 48.0 GB in use). Starting detection there may make it, or the other program, run out of memory. Start anyway? [y/N]:
@@ -910,14 +911,17 @@ detail queue show run_014 --experiment $PROJ
   a number past the end means last.
 - `queue remove ENTRY`: take a run that has not started out of the queue. Nothing is left of
   a new run. A run that was retried or resumed is put back as it was before, and nothing of
-  it is deleted. Refused for a run that has started, or that a restart cut off.
+  it is deleted. Refused for a run that has started, or that a restart cut off. If it stops
+  midway (another program has a file of the run open, say), the run is listed as being
+  removed and never starts: `queue remove` it again to finish.
 - `queue cancel ENTRY [--recording <name>]`: cancel a run, waiting or running, or one
   recording of it. It is also the way out of a run a restart cut off, beside
   `queue resume`. If `cancel --recording` stops with an `Error:` line, the recording may
   not have been cancelled: `detail queue show ENTRY` says whether it still waits or
-  runs. When the experiment cannot be opened (another computer has it, or its folder is
-  missing), `queue cancel ENTRY` stops with that error and changes nothing in the
-  experiment, but the queue is told, so nothing more of the run starts on this computer.
+  runs. When another computer has the experiment, `queue cancel ENTRY` stops with that
+  error and changes nothing in the experiment, but the queue is told, so nothing more of
+  the run starts on this computer. When the experiment's folder is gone, the run just
+  leaves the queue; so it does with `queue remove`.
 - `queue set --cpu-slots N`: how many runs that need no GPU may run at once. The default
   goes by this computer's cores; `--help` has the range.
 

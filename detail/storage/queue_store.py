@@ -59,6 +59,7 @@ import secrets
 import threading
 import time
 from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -71,6 +72,7 @@ from detail.core.errors import CodeChangedError
 from detail.core.errors import CodeCopyError
 from detail.core.errors import CodeCopyMissingError
 from detail.core.errors import GrantIdentityError
+from detail.core.errors import QueueError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
 from detail.core.errors import StoredFormatError
@@ -507,12 +509,16 @@ def read_request(path: Path | str) -> dict:
     return records.read_record(path, _REQUEST_FORMAT)
 
 
-def not_answering_text() -> str:
-    """What a sender is told when the scheduler does not answer its request."""
-    return (
-        "The queue on this computer did not answer. "
-        f"See {scheduler_log_path()} for why."
-    )
+def not_answering_text(kind: str | None = None) -> str:
+    """What a sender is told when the scheduler does not answer its request: also what
+    becomes of the request. It stays in the folder, and the next scheduler applies it.
+    """
+    text = "The queue on this computer did not answer. "
+    if kind == "remove":
+        text += "The run may still show as being removed. Remove it again to finish. "
+    elif kind is not None and kind not in KINDS_THAT_START_NOTHING:
+        text += "It does what you asked as soon as it answers: do not ask again. "
+    return f"{text}See {scheduler_log_path()} for why."
 
 
 def _answer(request_id: str) -> dict | None:
@@ -619,15 +625,129 @@ def ask(
             scheduler's.
         QueueNotAnsweringError: no answer within ``timeout_s``.
     """
-    answer = wait_answer(
-        send_request(kind, body, code=code),
-        timeout_s,
-        code=code,
-        starts=kind not in KINDS_THAT_START_NOTHING,
-    )
+    request_id = send_request(kind, body, code=code)
+    try:
+        answer = wait_answer(
+            request_id,
+            timeout_s,
+            code=code,
+            starts=kind not in KINDS_THAT_START_NOTHING,
+        )
+    except QueueNotAnsweringError:
+        raise QueueNotAnsweringError(not_answering_text(kind)) from None
     if not answer.get("ok"):
         raise QueueRefusedError(str(answer.get("message") or ""))
     return answer
+
+
+# --------------------------------------------------------------------------- #
+# taking a run out of the queue, in two steps
+# --------------------------------------------------------------------------- #
+#: An entry's member, in ``queue.json``, that says it is being removed: nothing of it is
+#: started, and its remover is undoing what its launch wrote, or was stopped at it. True,
+#: or absent: absent means false.
+REMOVING = "removing"
+BEING_REMOVED_TEXT = (
+    "This run is being removed from the queue. Remove it again to finish."
+)
+#: Taken by whoever undoes a launch, and by a cancel of a run that is being removed.
+#: The scheduler never takes it: a remover the system has suspended stops nobody else.
+REMOVE_LOCK_FILENAME = "remove.lock"
+REMOVE_LOCK_WAIT_S = 10
+
+
+def is_removing(entry: Mapping) -> bool:
+    return entry.get(REMOVING) is True
+
+
+@contextlib.contextmanager
+def remove_lock() -> Iterator[None]:
+    """The one removal at work in this queue. A process that is killed lets go of it.
+
+    Raises:
+        QueueError: another process has had it for :data:`REMOVE_LOCK_WAIT_S`.
+        OSError: the lock cannot be taken.
+        ComputerIdError: the queue folder cannot be named.
+    """
+    give_up_at = time.monotonic() + REMOVE_LOCK_WAIT_S
+
+    def waiting() -> None:
+        if time.monotonic() >= give_up_at:
+            raise QueueError(
+                "Another Detail window or command is removing a run from the queue. "
+                "Try again when it is done."
+            )
+
+    with atomic.file_lock(queue_dir() / REMOVE_LOCK_FILENAME, waiting=waiting):
+        yield
+
+
+def _given_before(piece: Mapping) -> bool:
+    """Whether the piece was ever given something: it carries a reason or the time."""
+    return piece.get("reason") is not None or piece.get("granted_at") is not None
+
+
+def piece_started(piece: Mapping) -> bool:
+    """Whether the piece ever left ``waiting``. A piece a restart cut off and a resume
+    set waiting again has: it keeps its reason. A state this Detail does not know counts
+    as started."""
+    return piece.get("state") != "waiting" or _given_before(piece)
+
+
+def why_not_removed(entry: Mapping) -> str | None:
+    """Why *Remove from queue* is refused for an entry, in the words the user reads, or
+    ``None`` when it may be removed: every piece of it reads as never started.
+
+    The one rule: the scheduler refuses by it, and every surface offers by it.
+
+    It reads three members of each piece (``state``, ``reason``, ``granted_at``), so it
+    needs no knowledge of what else the entry holds. What it cannot read counts as
+    started: steps or pieces that are no list, a step or a piece that is no object.
+    """
+    started = (
+        f"{entry.get('label')} has started, so it cannot be removed. Cancel it instead."
+    )
+    steps = entry.get("steps")
+    if not isinstance(steps, list):
+        return started
+    cancelled = False
+    for step in steps:
+        pieces = step.get("pieces") if isinstance(step, Mapping) else None
+        if not isinstance(pieces, list):
+            return started
+        for piece in pieces:
+            if not isinstance(piece, Mapping):
+                return started
+            if not piece_started(piece):
+                continue
+            if piece.get("state") != "cancelled" or _given_before(piece):
+                return started
+            cancelled = True
+    if cancelled:
+        return (
+            f"{entry.get('label')} has a cancelled recording, so it cannot be removed. "
+            "Cancel the run instead."
+        )
+    return None
+
+
+def why_not_started_anyway(queue: Mapping, entry: Mapping) -> str | None:
+    """Why *Start anyway* does not apply to an entry, in the words the user reads, or
+    ``None`` when it does. The one rule, for the scheduler and for every surface.
+
+    A pause is the user's own word, so it is not passed over: the run would wait for the
+    resume all the same.
+    """
+    if queue.get("paused"):
+        return "The queue is paused. Resume it first."
+    if entry.get("paused"):
+        return f"{entry.get('label')} is paused. Resume it first."
+    if entry.get("start_anyway_gpu") is None:
+        return (
+            f"{entry.get('label')} is not waiting for a GPU that another program is "
+            "using."
+        )
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -824,12 +944,15 @@ def wake() -> None:
 
     After a restart of the computer nothing else starts one: Detail installs nothing
     that starts at login. A queue whose every entry is paused (each was cut off by the
-    restart, or paused by the user) waits for a person, and starts none.
+    restart, or paused by the user) waits for a person, and starts none. So does one whose
+    every entry is being removed.
 
     Raises:
         What :func:`ensure_scheduler` raises.
     """
-    if not any(not entry.get("paused") for entry in _unfinished_entries()):
+    if all(
+        entry.get("paused") or is_removing(entry) for entry in _unfinished_entries()
+    ):
         return
     if not scheduler_alive():
         ensure_scheduler()
@@ -1229,6 +1352,13 @@ def not_started(experiment_dir: Path | str, step_kind: str, run_id: str) -> dict
     return found
 
 
+def _is_being_removed(entry_id: str) -> bool:
+    return any(
+        entry.get("id") == entry_id and is_removing(entry)
+        for entry in _unfinished_entries()
+    )
+
+
 def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
     """Tell the queue that an entry, or one recording of it, is cancelled, and wait for
     the scheduler's answer (:func:`ask` of a ``cancel`` request).
@@ -1257,6 +1387,7 @@ def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
 
     Raises:
         QueueRefusedError: the scheduler refused the request; the message is its own.
+        QueueError: the run is being removed, and its remover is still at work.
         OSError, CodeChangedError, CodeCopyError, ComputerIdError: the request could
             not be sent, or no scheduler could be started for it, for one recording
             of an entry. The entry's run goes on, so nothing else would keep that
@@ -1266,9 +1397,14 @@ def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
     body = {"entry_id": entry_id}
     if recording_id is not None:
         body["recording_id"] = recording_id
+    # A run that is being removed is let go of by one process at a time: its remover may
+    # be between its last look and its write, and once the entry is gone the run can be
+    # queued again.
+    alone = remove_lock() if _is_being_removed(entry_id) else contextlib.nullcontext()
     try:
         # The wait is read here, not bound as a default: a test shortens it.
-        ask("cancel", body, timeout_s=ANSWER_WAIT_S)
+        with alone:
+            ask("cancel", body, timeout_s=ANSWER_WAIT_S)
     except QueueNotAnsweringError:
         return False
     except (

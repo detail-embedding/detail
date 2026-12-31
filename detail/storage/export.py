@@ -41,6 +41,7 @@ from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
 from detail.storage import integrity
 from detail.storage import records
+from detail.storage import removal
 from detail.storage import video_roots
 from detail.storage.user_yaml import parse_user_yaml
 
@@ -317,6 +318,9 @@ def _included_sizes(
     when it is excluded. A symlinked directory is not descended into and a symlinked file is
     packed, which is what ``rglob`` did (Python 3.12 walks with ``follow_symlinks=False``).
 
+    An item being deleted, moved aside until its delete is over, is not packed
+    (``storage/removal.py``).
+
     ``on_found(n)`` is called with the running count, because on a large experiment the walk is
     itself a wait, and it is the one phase whose total cannot be known in advance.
 
@@ -345,7 +349,7 @@ def _included_sizes(
             for entry in entries:
                 path = Path(entry.path)
                 if entry.is_dir(follow_symlinks=False):
-                    if path in skipped_dirs:
+                    if path in skipped_dirs or removal.is_moved_aside(entry.name):
                         continue
                     pending.append(path)
                     continue

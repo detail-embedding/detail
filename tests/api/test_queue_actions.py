@@ -37,15 +37,22 @@ from pathlib import Path
 
 import pytest
 
+from detail.api import experiment as api_experiment
 from detail.api import queue as api_queue
 from detail.api.experiment import Experiment
 from detail.api.queue import Queue
+from detail.core import atomic
+from detail.core.dataclasses import JobStatus
+from detail.core.errors import QueueError
+from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
 from detail.executor import local
 from detail.executor import rundir
 from detail.storage import distill_runs as distill_store
 from detail.storage import experiment_lock
+from detail.storage import models as models_store
 from detail.storage import queue_store
+from detail.storage import removal
 from detail.storage import run_facts
 from detail.storage import runs as runs_store
 from tests import code_stand_in
@@ -285,7 +292,8 @@ def test_start_anyway_lets_one_run_take_a_gpu_another_program_uses(
 
     # It waits, and for another reason: refused in the scheduler's words.
     assert queue.entry(for_a_slot["id"]).waiting_for[0] != "gpu_other"
-    assert api_queue.start_anyway_figures(for_a_slot["id"]) is None
+    with pytest.raises(QueueRefusedError, match="is not waiting for a GPU"):
+        api_queue.start_anyway_offer(for_a_slot["id"])
     with pytest.raises(QueueRefusedError) as refused:
         queue.start_anyway(for_a_slot["id"])
     assert str(refused.value) == (
@@ -299,15 +307,14 @@ def test_start_anyway_lets_one_run_take_a_gpu_another_program_uses(
     )
     assert waits.use_busy_gpus is False
     # The question a surface asks first, with the figures of that GPU.
-    figures = api_queue.start_anyway_figures(wanted["id"])
-    assert figures == (0, 20.0, 48.0)
-    assert api_queue.start_anyway_question(waits.label, *figures) == (
+    offer = api_queue.start_anyway_offer(wanted["id"])
+    assert offer.gpu_index == 0 and offer.question == (
         "GPU 0 is being used by another program (20.0 of 48.0 GB in use). Starting "
         "analysis there may make it, or the other program, run out of memory. Start "
         "anyway?"
     )
 
-    queue.start_anyway(wanted["id"])
+    queue.start_anyway(wanted["id"], offer.gpu_index)
     reading = _wait_running(wanted, wanted_dir)
     assert _piece(reading, wanted)["gpus"] == [0]
     assert queue.entry(wanted["id"]).use_busy_gpus is True
@@ -553,6 +560,498 @@ def test_removing_a_retrys_or_a_resumes_entry_deletes_nothing_and_puts_the_run_b
     assert after[weights] == outputs[weights] == b"\x00checkpoint\x01"
     job = "recordings/recording_001/tracking/track_01/job.json"
     assert after[job] == outputs[job]
+
+
+def test_a_removal_from_an_experiment_that_cannot_be_opened_never_reaches_the_queue(
+    experiment, monkeypatch
+):
+    """What the launch wrote is undone in the experiment, so it is opened first: asked
+    first, the queue would drop the entry and nothing could undo the rest."""
+    queue = Queue.local()
+    queue.pause()
+    entry, _was = _a_retried_run(experiment)
+    assert queue_store.ask("add", entry, code=code_stand_in.session_copy())["ok"]
+    before = _files(experiment.dir)
+
+    def in_use(_raw):
+        raise experiment_lock.ExperimentInUseError("in use on another computer")
+
+    monkeypatch.setattr(queue, "_experiment_of", in_use)
+    with pytest.raises(experiment_lock.ExperimentInUseError):
+        queue.remove(entry["id"])
+
+    assert [listed.id for listed in queue.state().entries] == [entry["id"]]
+    assert _files(experiment.dir) == before
+
+
+def _is_as_it_was(experiment, was: dict) -> bool:
+    """Whether the retried run's record and libraries reference are as before it."""
+    run_dir = runs_store.run_dir(experiment.dir, "run_001")
+    return (
+        runs_store.read_run(experiment.dir, "run_001") == was["record"]
+        and (run_dir / run_facts.LIBRARIES_FILENAME).read_bytes() == was["reference"]
+    )
+
+
+# --------------------------------------------------------------------------- #
+# a removal that stops half way
+# --------------------------------------------------------------------------- #
+# The class: two halves of one change, done by two programs, with nothing left to go on
+# from when the second does not happen. Remove is two halves: the queue lets go of the
+# run, and the remover undoes on disk what its launch wrote. The entry left first, and
+# with it the only copy of what the run's record said before. So an undo that failed, or
+# a remover that was stopped, left the run to be failed as `not in the queue`, over the
+# error and the results' link the retry had kept. The entry now stays, marked, until the
+# undo is done, and asking again goes on from wherever it stopped.
+def _add_paused(*entries: dict) -> Queue:
+    queue = Queue.local()
+    queue.pause()
+    for entry in entries:
+        assert queue_store.ask("add", entry, code=code_stand_in.session_copy())["ok"]
+    return queue
+
+
+def _being_removed(queue: Queue, entry: dict) -> None:
+    held = queue.entry(entry["id"])
+    assert (held.state, held.status_text) == ("removing", "being removed")
+    assert held.why_not_removed is None, "it could not be finished"
+    state = queue.state()
+    assert state.removing == 1
+    assert state.headline == "Queue is paused. 0 waiting. 1 being removed."
+
+
+class _Stopped(BaseException):
+    """The remover's process is killed at this point."""
+
+
+def _stop_at(monkeypatch, owner, name: str, *, after: bool) -> None:
+    """Kill the remover at its first call of ``owner.name``: before it, or once it is
+    done."""
+    real = getattr(owner, name)
+
+    def stopped(*args, **kwargs):
+        if after:
+            real(*args, **kwargs)
+        raise _Stopped
+
+    monkeypatch.setattr(owner, name, stopped)
+
+
+_WRITES = [
+    pytest.param(owner, name, after, id=f"{'after' if after else 'before'}-{name}")
+    for owner, name in (
+        (runs_store, "write_run"),
+        (run_facts, "copy_libraries"),
+    )
+    for after in (False, True)
+]
+
+
+@pytest.mark.parametrize("owner, name, after", _WRITES)
+def test_a_retrys_removal_that_was_stopped_is_finished_by_removing_again(
+    experiment, monkeypatch, owner, name, after
+):
+    entry, was = _a_retried_run(experiment)
+    queue = _add_paused(entry)
+    with monkeypatch.context() as killed:
+        _stop_at(killed, owner, name, after=after)
+        with pytest.raises(_Stopped):
+            queue.remove(entry["id"])
+    _being_removed(queue, entry)
+    # Meanwhile the run is left alone: not failed as `not in the queue`, and not
+    # queued again.
+    queue_files.age(runs_store.run_dir(experiment.dir, "run_001") / "run.yaml")
+    experiment.reconcile_runs()
+    with pytest.raises(QueueError, match="Remove it again to finish"):
+        experiment.retry_run("run_001")
+
+    queue.remove(entry["id"])
+    assert queue.state().entries == () and _is_as_it_was(experiment, was)
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["before", "after"])
+@pytest.mark.parametrize("write", ["job.json", "model.yaml", "reference"])
+def test_a_resumed_trainings_removal_that_was_stopped_is_finished_by_removing_again(
+    experiment, monkeypatch, write, after
+):
+    entry, was = _a_resumed_training(experiment)
+    queue = _add_paused(entry)
+    owner, name = {
+        "job.json": (rundir, "set_status"),
+        "model.yaml": (models_store, "set_model_status"),
+        "reference": (atomic, "unlink"),  # it had none before, so its undo is a delete
+    }[write]
+    with monkeypatch.context() as killed:
+        if write == "reference":
+            real = atomic.unlink
+
+            def unlink(path):
+                if Path(path).name != run_facts.LIBRARIES_FILENAME:
+                    return real(path)
+                if after:
+                    real(path)
+                raise _Stopped
+
+            killed.setattr(atomic, "unlink", unlink)
+        else:
+            _stop_at(killed, owner, name, after=after)
+        with pytest.raises(_Stopped):
+            queue.remove(entry["id"])
+    _being_removed(queue, entry)
+
+    queue.remove(entry["id"])
+    assert queue.state().entries == ()
+    model_dir = models_store.model_dir(experiment.dir, "model_001")
+    assert queue_files.job_record(experiment, "model", "model_001") == was["record"]
+    assert queue_files.read_job_json(model_dir)["status"] == "cancelled"
+    assert not (model_dir / run_facts.LIBRARIES_FILENAME).exists()
+
+
+@pytest.mark.parametrize("kind", _RECORD_KINDS)
+def test_a_new_run_whose_folder_cannot_be_taken_away_stays_listed_and_whole(
+    experiment, monkeypatch, kind
+):
+    """A program has a file of it open, which Windows refuses to move. Deleted file by
+    file, the run was left half there; and four of the six deletes passed the refusal
+    over, so Remove said yes and left a ``pending`` run for good."""
+    entry, folder, _found_by = _new_run(experiment, kind)
+    queue = _add_paused(entry)
+    before = _files(experiment.dir)
+
+    def refuse(source, target):
+        raise PermissionError(13, "Access is denied", str(source))
+
+    with monkeypatch.context() as open_elsewhere:
+        open_elsewhere.setattr(os, "rename", refuse)
+        open_elsewhere.setattr(removal, "RETRY_S", 0.05)
+        with pytest.raises(QueueError) as refused:
+            queue.remove(entry["id"])
+    said = str(refused.value)
+    assert folder.name in said and str(experiment.dir) not in said
+    assert "Nothing was deleted." in said
+    assert said.endswith("Until then the run is listed as being removed.")
+    _being_removed(queue, entry)
+    assert _files(experiment.dir) == before
+
+    queue.remove(entry["id"])
+    assert queue.state().entries == () and not folder.exists()
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="needs a folder this user may not change",
+)
+def test_a_run_in_a_folder_that_may_not_be_changed_stays_listed_and_says_so(experiment):
+    """Nobody has a file of it open, and closing a program would not help."""
+    entry, folder, _found_by = _new_run(experiment, "analysis")
+    queue = _add_paused(entry)
+    before = _files(experiment.dir)
+    parent = folder.parent
+    parent.chmod(0o555)
+    try:
+        with pytest.raises(QueueError) as refused:
+            queue.remove(entry["id"])
+    finally:
+        parent.chmod(0o755)
+    said = str(refused.value)
+    assert "open in another" not in said and parent.name in said, said
+    assert said.endswith("Until then the run is listed as being removed.")
+    _being_removed(queue, entry)
+    assert _files(experiment.dir) == before
+    queue.remove(entry["id"])
+    assert not folder.exists() and queue.state().entries == ()
+
+
+def test_a_removal_nobody_answers_undoes_nothing_and_can_be_finished(
+    experiment, monkeypatch
+):
+    """No scheduler answered. The request stays and may be applied later: all it then
+    does is to mark the run, and the message says so."""
+    entry, was = _a_retried_run(experiment)
+    queue = _add_paused(entry)
+    queue_stand_in.stop_left_running(queue_store.queue_dir())
+    before = _files(experiment.dir)
+    with (
+        monkeypatch.context() as silent,  # its short wait ends with the block
+        queue_files.no_scheduler_answers(silent),
+    ):
+        with pytest.raises(QueueNotAnsweringError) as told:
+            queue.remove(entry["id"])
+    assert "may still show as being removed. Remove it again" in str(told.value)
+    assert _files(experiment.dir) == before
+    queue.remove(entry["id"])
+    assert queue.state().entries == () and _is_as_it_was(experiment, was)
+
+
+def test_the_last_step_that_nobody_answers_is_applied_later(experiment, monkeypatch):
+    entry, was = _a_retried_run(experiment)
+    queue = _add_paused(entry)
+    ask = queue_store.ask
+
+    def second_not_answered(kind, *args, **kwargs):
+        if kind == "removed":
+            queue_store.send_request(kind, *args)
+            raise QueueNotAnsweringError("no answer")
+        return ask(kind, *args, **kwargs)
+
+    with monkeypatch.context() as slow:
+        slow.setattr(queue_store, "ask", second_not_answered)
+        queue.remove(entry["id"])
+    assert _is_as_it_was(experiment, was)
+    code_stand_in.until(lambda: queue.state().entries == (), "the entry to leave")
+
+
+def test_a_slow_remover_never_undoes_what_was_launched_since(experiment, monkeypatch):
+    """Two processes remove one run. The first is held up before its undo. The second
+    waits for it and says so; and once the entry is gone and the run was queued again,
+    the first finds nothing of its own."""
+    entry, _was = _a_retried_run(experiment)
+    queue = _add_paused(entry)
+    monkeypatch.setattr(queue_store, "REMOVE_LOCK_WAIT_S", 0.3)
+    with queue_store.remove_lock():
+        with pytest.raises(QueueError, match="Another Detail window or command"):
+            queue.remove(entry["id"])
+        # A cancel of it waits for the same lock: it lets the run be queued again.
+        with pytest.raises(QueueError, match="Another Detail window or command"):
+            queue.cancel(entry["id"])
+    raw = queue._raw(entry["id"])
+    queue.remove(entry["id"])
+    again, _was = _a_retried_run_again(experiment)
+    _add_paused(again)
+    before = _files(experiment.dir)
+    api_queue._undo_launch(experiment, raw)  # the slow one, at last
+    assert _files(experiment.dir) == before
+    with pytest.raises(QueueError, match="is not in the queue"):
+        queue.remove(entry["id"])
+
+
+def _a_retried_run_again(experiment) -> tuple[dict, dict]:
+    record = runs_store.read_run(experiment.dir, "run_001")
+    before = {
+        "status": record["status"],
+        "per_recording": {
+            "recording_002": dict(record["per_recording"]["recording_002"])
+        },
+        "libraries": None,
+    }
+    was = {"record": record}
+    record = runs_store.read_run(experiment.dir, "run_001")
+    record["per_recording"]["recording_002"] = {"run_id": None, "status": "pending"}
+    record["status"] = "pending"
+    runs_store.write_run(experiment.dir, "run_001", record)
+    entry = queue_stand_in.run_entry(
+        experiment.dir, ("recording_002",), run_id="run_001", module_id="tracking"
+    )
+    queue_files.added_as(runs_store.run_dir(experiment.dir, "run_001"), entry)
+    return _queued_again(entry, before), was
+
+
+def test_a_cancel_of_a_run_that_is_being_removed_ends_it(experiment, monkeypatch):
+    entry, _was = _a_retried_run(experiment)
+    queue = _add_paused(entry)
+    with monkeypatch.context() as killed:
+        _stop_at(killed, runs_store, "write_run", after=False)
+        with pytest.raises(_Stopped):
+            queue.remove(entry["id"])
+    queue.cancel(entry["id"])
+    assert queue.state().entries == ()
+    assert runs_store.read_run(experiment.dir, "run_001")["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("status", ["complete", "failed", "cancelled", "running"])
+@pytest.mark.parametrize("kind", ["run", "distill", "analysis"])
+def test_a_removal_touches_no_run_that_is_not_pending(experiment, kind, status):
+    """The queue's file was put back from an earlier copy, which says ``waiting`` of a
+    run that has run since. Removed then, a finished run's record was deleted."""
+    entry, folder, _found_by = _new_run(experiment, kind)
+    queue = _add_paused(entry)
+    if kind == "run":
+        record = runs_store.read_run(experiment.dir, "run_001")
+        runs_store.write_run(experiment.dir, "run_001", {**record, "status": status})
+    elif kind == "distill":
+        queue_files.distill_run(experiment, "distill_001", status=status)
+    else:
+        queue_files.job_run(experiment, kind, "analysis_001", status=status)
+    before = _files(folder)
+    queue.remove(entry["id"])
+    assert _files(folder) == before and queue.state().entries == ()
+
+
+def test_a_retrys_removal_leaves_a_run_that_failed_again_since(experiment):
+    """``failed`` before the retry and ``failed`` now, and not the same failure: the
+    record is compared, not its status."""
+    entry, was = _a_retried_run(experiment)
+    queue = _add_paused(entry)
+    record = runs_store.read_run(experiment.dir, "run_001")
+    for recording_id in ("recording_002", "recording_003"):
+        record["per_recording"][recording_id] = {
+            "run_id": "track_07",
+            "status": "failed",
+            "error": "RuntimeError: another reason",
+        }
+    record["status"] = "failed"
+    runs_store.write_run(experiment.dir, "run_001", record)
+    before = _files(experiment.dir)
+    queue.remove(entry["id"])
+    assert _files(experiment.dir) == before and queue.state().entries == ()
+    assert not _is_as_it_was(experiment, was)
+
+
+@pytest.mark.parametrize("ran", ["record", "job"])
+def test_a_resumes_removal_leaves_a_training_that_ran_since(experiment, ran):
+    """Either of the two files says so: the record, or its ``job.json``."""
+    entry, _was = _a_resumed_training(experiment)
+    queue = _add_paused(entry)
+    model_dir = models_store.model_dir(experiment.dir, "model_001")
+    if ran == "record":
+        models_store.set_model_status(model_dir, "complete")
+    else:
+        rundir.set_status(model_dir, JobStatus.COMPLETE)
+    before = _files(experiment.dir)
+    queue.remove(entry["id"])
+    assert _files(experiment.dir) == before and queue.state().entries == ()
+
+
+@pytest.mark.parametrize("kept", ["nonsense", 3, ["status"]])
+def test_what_a_launch_kept_that_cannot_be_read_deletes_nothing(experiment, kept):
+    entry, folder, _found_by = _new_run(experiment, "analysis")
+    queue = _add_paused({**entry, "record_before": kept})
+    before = _files(experiment.dir)
+    queue.remove(entry["id"])
+    assert folder.is_dir() and _files(experiment.dir) == before
+    assert queue.state().entries == ()
+
+
+def test_a_reference_that_cannot_be_read_keeps_the_run_listed(experiment):
+    entry, folder, _found_by = _new_run(experiment, "analysis")
+    queue = _add_paused(entry)
+    reference = folder / run_facts.LIBRARIES_FILENAME
+    whole = reference.read_bytes()
+    reference.write_bytes(b"{")
+    with pytest.raises(QueueError, match="libraries.yaml cannot be read"):
+        queue.remove(entry["id"])
+    _being_removed(queue, entry)
+    reference.write_bytes(whole)
+    queue.remove(entry["id"])
+    assert not folder.exists() and queue.state().entries == ()
+
+
+@pytest.mark.parametrize("what", ["remove", "cancel"])
+def test_a_run_of_an_experiment_that_is_gone_just_leaves_the_queue(
+    experiment, tmp_path, what
+):
+    """Its folder was moved or deleted. There is nothing to undo and no record to end;
+    both raised, and the run could not be got rid of."""
+    other = Experiment.create("other", tmp_path)
+    other.create_recording("recording_001")
+    entry, _folder, _found_by = _new_run(other, "run")
+    other.close()
+    queue = _add_paused(entry)
+    os.rename(other.dir, tmp_path / "moved")
+    getattr(queue, what)(entry["id"])
+    assert queue.state().entries == ()
+    left = Path(other.dir)
+    assert not (left / "config.yaml").exists() and not (left / "runs").exists()
+
+
+def test_a_move_that_nobody_answered_asked_twice_moves_once(experiment, monkeypatch):
+    entries = [
+        queue_stand_in.job_entry(experiment.dir, run_id=f"an_0{n}") for n in range(4)
+    ]
+    queue = _add_paused(*entries)
+    last = entries[-1]["id"]
+    queue_stand_in.stop_left_running(queue_store.queue_dir())
+    with (
+        monkeypatch.context() as silent,  # its short wait ends with the block
+        queue_files.no_scheduler_answers(silent),
+    ):
+        for _again in range(2):
+            with pytest.raises(QueueNotAnsweringError) as told:
+                queue.move(last, by=-1)
+    assert "as soon as it answers: do not ask again" in str(told.value)
+    queue.pause()  # starts the next scheduler, which applies both
+    assert _order().index(last) == 2
+
+
+def _a_run_whose_processes_are_gone(experiment, state: str) -> dict:
+    """A tracking run of two recordings that a restart took: its entry as the queue's
+    file has it, ``state`` being what it says of both pieces."""
+    recordings = ("recording_001", "recording_002")
+    dead = queue_files.dead_pid()
+    listed = {
+        each: {"run_id": f"track_0{n}", "status": "running"}
+        for n, each in enumerate(recordings, 1)
+    }
+    for each, info in listed.items():
+        queue_files.recording_job(
+            experiment, each, info["run_id"], processing_run_id="run_001", pid=dead
+        )
+    queue_files.processing_run(
+        experiment,
+        "run_001",
+        recordings,
+        status="running",
+        coordinator_pid=dead,
+        per_recording=listed,
+    )
+    entry = queue_stand_in.run_entry(
+        experiment.dir, recordings, run_id="run_001", module_id="tracking"
+    )
+    pieces = {
+        each: {
+            "state": state,
+            "granted_at": "x",
+            "stage_run_id": info["run_id"],
+            "run_dir": f"recordings/{each}/tracking/{info['run_id']}",
+        }
+        for each, info in listed.items()
+    }
+    more = {}
+    for piece in pieces.values():
+        if state == "cut_off":
+            piece["reason"] = "cut off by a restart"
+            more = {"paused": True, "paused_reason": "restart"}
+        else:
+            piece.update(pid=dead, coordinator_pid=dead)
+    entry = queue_files.listed(entry, state=state, pieces=pieces, **more)
+    queue_files.write_queue([entry], scheduler={"pid": dead, "create_time": 1.0})
+    return entry
+
+
+def test_one_recording_cancelled_first_thing_after_a_restart_ends_everywhere(
+    experiment,
+):
+    """The cancel is what starts the next scheduler, which only then finds out that the
+    run was cut off. The queue said cancelled, and the run's record went on saying
+    ``running`` of a recording nothing would ever run again."""
+    entry = _a_run_whose_processes_are_gone(experiment, "running")
+    queue = Queue.local()
+    queue.cancel(entry["id"], recording_id="recording_001")
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["per_recording"]["recording_001"]["status"] == "cancelled"
+    first, second = queue.entry(entry["id"]).steps[0].pieces
+    assert (first.state, second.state) == ("cancelled", "cut_off")
+
+
+def test_a_failed_cancel_of_a_cut_off_recording_can_be_repeated(
+    experiment, monkeypatch
+):
+    """The queue was told and the disk was full. Asked again, the queue no longer calls
+    the recording cut off, and its records went on saying ``running``."""
+    entry = _a_run_whose_processes_are_gone(experiment, "cut_off")
+    queue = Queue.local()
+
+    def full(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as disk:
+        disk.setattr(api_experiment, "mark_cut_off_cancelled", full)
+        with pytest.raises(OSError, match="No space left"):
+            queue.cancel(entry["id"], recording_id="recording_001")
+    queue.cancel(entry["id"], recording_id="recording_001")
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["per_recording"]["recording_001"]["status"] == "cancelled"
+    assert record["per_recording"]["recording_002"]["status"] == "running"
 
 
 def test_remove_of_another_experiments_entry_lets_go_of_that_experiment(

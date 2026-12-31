@@ -48,6 +48,7 @@ its own process. The one call that starts a process is a name of this module's o
 from __future__ import annotations
 
 import contextlib
+import enum
 import json
 import os
 import shutil
@@ -110,7 +111,13 @@ IDLE_EXIT_ENV = "DETAIL_SCHEDULER_IDLE_EXIT_S"
 #: to do: a request with a higher number, a kind or a value it does not know.
 OLDER_QUEUE_TEXT = (
     "The queue on this computer is run by an older Detail that is still finishing its "
-    "work. Add this again when that work is done."
+    "work, and it cannot do this. Try again when that work is done."
+)
+#: The requests that change an entry the user sees. In a tick that makes the pass after
+#: a restart they are applied after it: the pass is what finds out that a run was cut
+#: off, and a resume applied before it resumed nothing (:meth:`Scheduler._after_restart`).
+_AFTER_THE_PASS = frozenset(
+    {"resume_queue", "resume_entry", "pause_entry", "start_anyway", "move", "remove"}
 )
 #: Why a piece ended, when its process is gone and left no status of its own.
 STOPPED_TEXT = "the process stopped without reporting (it may have been killed)"
@@ -178,8 +185,23 @@ _COORDINATORS = {
 
 
 def _say(text: str) -> None:
-    """One line in ``scheduler.log``: this process's output goes there."""
-    print(f"{utc_timestamp()} {text}", file=sys.stderr, flush=True)
+    """One line in ``scheduler.log``: this process's output goes there.
+
+    A line the system refuses is lost and raises nothing. The log is on the disk
+    ``queue.json`` is on, so the line that says a full disk stopped a write would
+    otherwise end the scheduler that had just survived it.
+    """
+    with contextlib.suppress(OSError):
+        print(f"{utc_timestamp()} {text}", file=sys.stderr, flush=True)
+
+
+class _Written(enum.Enum):
+    """What came of :meth:`Scheduler._write_if_changed`. The last two are told apart
+    by every caller: one ends the scheduler and the other must not."""
+
+    YES = "the file holds what this scheduler holds"
+    TAKEN = "another scheduler took the queue: this one stops"
+    REFUSED = "the system refused the write: the next tick writes again"
 
 
 def _on_windows() -> bool:
@@ -389,44 +411,24 @@ def _hold_gpus(piece: dict, given: Sequence[gpu_state.GpuState]) -> None:
     piece["gpus"] = [row["index"] for row in held]
 
 
-def _given_before(piece: Mapping) -> bool:
-    """Whether the piece was ever given something: it carries a reason or the time."""
-    return piece.get("reason") is not None or piece.get("granted_at") is not None
+def _best_first(gpu: gpu_state.GpuState, interactive: set[int]) -> tuple:
+    """The order in which a piece is given one of several GPUs: one with no interactive
+    tool of Detail on it first, then the one with the most free memory."""
+    return (
+        any(process.pid in interactive for process in gpu.compute_processes),
+        -(gpu.memory_total_bytes - gpu.memory_used_bytes),
+        gpu.index,
+    )
 
 
-def _started(piece: Mapping) -> bool:
-    """Whether the piece ever left ``waiting``. A piece a restart cut off and a resume
-    set waiting again has: it keeps its reason. A state this scheduler does not know
-    counts as started."""
-    return piece.get("state") != "waiting" or _given_before(piece)
-
-
-def _why_not_removed(entry: Mapping) -> str | None:
-    """Why Remove is refused for ``entry``, of any entry: ``"started"``;
-    ``"cancelled"`` when nothing of it started and a recording of it was cancelled
-    while it waited; ``None`` when every piece reads as never started.
-
-    It reads three members of each piece (``state``, ``reason``, ``granted_at``), so
-    it needs no knowledge of what else the entry holds. What it cannot read counts as
-    started: steps or pieces that are no list, a step or a piece that is no object.
-    """
-    steps = entry.get("steps")
-    if not isinstance(steps, list):
-        return "started"
-    cancelled = False
-    for step in steps:
-        pieces = step.get("pieces") if isinstance(step, Mapping) else None
-        if not isinstance(pieces, list):
-            return "started"
-        for piece in pieces:
-            if not isinstance(piece, Mapping):
-                return "started"
-            if not _started(piece):
-                continue
-            if piece.get("state") != "cancelled" or _given_before(piece):
-                return "started"
-            cancelled = True
-    return "cancelled" if cancelled else None
+def _acts_on_what_the_pass_finds(request: Mapping | None) -> bool:
+    if request is None:
+        return False
+    if request.get("kind") in _AFTER_THE_PASS:
+        return True
+    body = request.get("body")
+    one_recording = isinstance(body, Mapping) and body.get("recording_id") is not None
+    return request.get("kind") == "cancel" and one_recording
 
 
 def _reason(code: str, text: str) -> dict:
@@ -554,7 +556,12 @@ class _GpuWatch:
 
 
 class _LockTaken(Exception):
-    """Another scheduler still has ``scheduler.lock``."""
+    """Another process has the lock."""
+
+
+def _taken() -> None:
+    """For a lock that is not waited for."""
+    raise _LockTaken
 
 
 # --------------------------------------------------------------------------- #
@@ -584,9 +591,6 @@ class Scheduler:
         self._idle_exit_s = float(SCHEDULER_IDLE_EXIT_S)
         self._idle_since: float | None = None
         self._restart_pass = False
-        #: It could read neither ``queue.json`` nor its earlier copy, and started from
-        #: an empty queue: ``rebuilt_at`` is then its own start (:meth:`_name_myself`).
-        self._from_nothing = False
         # Whether the queue was put back from an earlier copy (:meth:`_rebuild`):
         # only then can the file be older than the processes of its runs.
         self._rebuilt = False
@@ -603,6 +607,8 @@ class Scheduler:
         # What one tick decides and the next steps of the same tick read.
         self._reasons: dict[tuple[str, object, str], dict] = {}
         self._just_given: set[tuple[str, object, str]] = set()
+        # The GPU another program is using that a waiting piece would be given.
+        self._busy_gpu: dict[tuple[str, object, str], int] = {}
         self._seen_requests: set[str] = set()
         # The names of the request files the last tick found in the folder: the look
         # between two ticks asks only whether there is one that is not among them.
@@ -634,6 +640,8 @@ class Scheduler:
         self._cut_order: dict[str, int] = {}
         self._resumed_first: set[str] = set()
         self._said: set[str] = set()
+        # The environment files of entries that left, deleted once the file says so.
+        self._env_files_to_delete: list[Path] = []
         # Whether the last write of ``queue.json`` failed: said once, not every tick.
         self._write_failing = False
         self._stopped = False
@@ -756,6 +764,7 @@ class Scheduler:
         prev = self.dir / queue_store.QUEUE_PREV_FILENAME
         try:
             self.queue = records.read_record(prev, _QUEUE_FORMAT)
+            from_nothing = False
             written = datetime.fromtimestamp(prev.stat().st_mtime, timezone.utc)
             rebuilt_at = written.strftime("%Y-%m-%dT%H:%M:%SZ")
             self._log(
@@ -764,13 +773,16 @@ class Scheduler:
             )
         except (OSError, StoredFormatError):
             self.queue = {}
-            self._from_nothing = True
+            from_nothing = True
             rebuilt_at = utc_timestamp()
             self._log(
                 f"The queue's file could not be read ({unreadable}), and no earlier "
                 f"copy of it was found. It is kept as {aside.name}."
             )
         self.queue["rebuilt_at"] = rebuilt_at
+        # Said, not left to be told from the time: whoever starts next writes a start
+        # of its own beside it.
+        self.queue["rebuilt_from_nothing"] = from_nothing
         self._rebuilt = True
 
     def _fill_top(self) -> None:
@@ -782,6 +794,7 @@ class Scheduler:
         queue.setdefault("paused_reason", None)
         queue.setdefault("paused_at", None)
         queue.setdefault("rebuilt_at", None)
+        queue.setdefault("rebuilt_from_nothing", False)
         settings = queue.get("settings")
         if not isinstance(settings, dict):
             settings = queue["settings"] = {}
@@ -810,11 +823,6 @@ class Scheduler:
             "code_key": self._code_key,
         }
         self.queue["scheduler"] = dict(self._me)
-        if self._from_nothing:
-            # "Its own start": the one time, written once. A reader knows a queue that
-            # was started from nothing by these two being equal, and two looks at the
-            # clock are a second apart whenever a second ends between them.
-            self.queue["rebuilt_at"] = self._me["started_at"]
 
     def _note_cut_order(self) -> None:
         """The order the entries have now. It is the order the entries a restart paused
@@ -935,12 +943,13 @@ class Scheduler:
         # Before the requests: one of them may end a piece whose process is still
         # there, and its GPUs stay taken until that process is gone.
         self._note_gpu_processes()
-        applied = self._read_requests()  # 1
+        applied = self._read_requests(before_the_pass=self._restart_pass)  # 1
         if self._restart_pass:
             # Once, in place of step 2: what a scheduler that was not there to see
             # finds is not judged as what one that was there saw die.
             self._after_restart()
             self._restart_pass = False
+            applied = self._read_requests()  # the rest, which act on what it found
         else:
             self._look_at_processes()  # 2
         self._drop_gone_interactive()
@@ -952,22 +961,30 @@ class Scheduler:
         self._describe()
         self._drop_old_answers()  # 6
         self._drop_old_not_started()
-        written = self._write_if_changed(force=bool(applied))
-        if not written:
-            # ``None``: the write failed, and the tick stops here. No request is
-            # deleted and nothing is started, since neither is in the file; the
-            # next tick finds both as they are and writes again.
-            return written is None
-        for path in applied:  # 7
-            with contextlib.suppress(OSError):
-                atomic.unlink(path)
+        written = self._write_and_delete(applied)  # 6 and 7
+        if written is not _Written.YES:
+            # Refused: the tick stops here. No request is deleted and nothing is
+            # started, since neither is in the file; the next tick finds both as they
+            # are and writes again.
+            return written is _Written.REFUSED
         if self._start_given():  # 8
             self._describe()
-            written = self._write_if_changed()  # 9
-            if not written:
-                # ``None``: the pids stay in memory and the next tick writes them.
-                return written is None
+            written = self._write_and_delete([])  # 9
+            if written is not _Written.YES:
+                # Refused: the pids stay in memory and the next tick writes them.
+                return written is _Written.REFUSED
         return not self._exit_if_idle(had_requests=bool(applied))
+
+    def _write_and_delete(self, applied: list[Path]) -> _Written:
+        """Write ``queue.json``, then delete what it no longer needs: the request files
+        ``applied``, and the environment files of the entries that left."""
+        written = self._write_if_changed(force=bool(applied))
+        if written is _Written.YES:
+            for path in (*applied, *self._env_files_to_delete):
+                with contextlib.suppress(OSError):
+                    atomic.unlink(path)
+            self._env_files_to_delete = []
+        return written
 
     def stop(self) -> None:
         """Let go of everything this scheduler holds. Writes nothing."""
@@ -985,8 +1002,14 @@ class Scheduler:
         return self.queue["entries"]
 
     def _acted(self) -> list[dict]:
-        """The entries this scheduler acts on, in queue order."""
-        return [entry for entry in self._entries() if knows(entry)]
+        """The entries this scheduler acts on, in queue order. One that is being
+        removed is none of them: nothing is given to it, its experiment is not held for
+        it, and it keeps no scheduler alive."""
+        return [
+            entry
+            for entry in self._entries()
+            if knows(entry) and not queue_store.is_removing(entry)
+        ]
 
     def _entry(self, entry_id: object) -> dict | None:
         for entry in self._entries():
@@ -995,24 +1018,27 @@ class Scheduler:
         return None
 
     def _drop(self, entry: dict) -> None:
-        """The entry leaves the queue, and its environment file goes with it."""
+        """The entry leaves the queue, and its environment file goes with the write
+        that records it."""
         self._note_coordinators_pieces(entry)
         self.queue["entries"] = [e for e in self._entries() if e is not entry]
         entry_id = str(entry.get("id"))
         for kept in (self._progress_at, self._progress_text, self._cut_order):
             kept.pop(entry_id, None)
         self._resumed_first.discard(entry_id)
-        with contextlib.suppress(OSError):
-            atomic.unlink(self._env_file(entry_id))
+        self._env_files_to_delete.append(self._env_file(entry_id))
 
     def _env_file(self, entry_id: str) -> Path:
         """Where the launch of an entry saved its environment."""
         return self.dir / queue_store.ENV_DIRNAME / f"{entry_id}.json"
 
-    def _once(self, text: str) -> None:
-        """Log ``text`` the first time only: a tick repeats what it finds."""
-        if text not in self._said:
-            self._said.add(text)
+    def _once(self, text: str, key: str | None = None) -> None:
+        """Log ``text`` the first time only: a tick repeats what it finds. ``key`` is
+        what makes it the same, where the text is not the same each time: the system's
+        words for a refused write name a staged file, whose name is random."""
+        key = text if key is None else key
+        if key not in self._said:
+            self._said.add(key)
             self._log(text)
 
     @staticmethod
@@ -1027,11 +1053,16 @@ class Scheduler:
         return Path(experiment) / relative
 
     # ------------------------------------------------------------ 1: requests
-    def _read_requests(self) -> list[Path]:
+    def _read_requests(self, *, before_the_pass: bool = False) -> list[Path]:
         """Apply the request files, in name order, in memory, each with its answer.
         One whose read the system refuses is left for the next tick, and with it every
         later one of its sender: one sender's requests are applied in the order it sent
         them.
+
+        Args:
+            before_the_pass: Leave each request that acts on what the pass after a
+                restart finds (:data:`_AFTER_THE_PASS`, and the cancel of one
+                recording) for the call after it.
 
         Returns:
             The files to delete once ``queue.json`` holds their effects and answers.
@@ -1066,18 +1097,29 @@ class Scheduler:
                     held_back.add(sender)
                 continue
             self._seen_requests.add(request_id)
+            if before_the_pass and _acts_on_what_the_pass_finds(request):
+                continue
             applied.append(path)
             if request_id in answers:
                 continue  # applied before, by a write whose delete did not happen
-            if request is None:
-                ok, message = False, OLDER_QUEUE_TEXT
-            else:
-                ok, message = self._apply(request)
-            answers[request_id] = {"ok": ok, "message": message, "at": utc_timestamp()}
-            if not ok:
-                kind = None if request is None else request.get("kind")
-                self._log(f"refused request {request_id} ({kind}): {message}")
+            self._answer(request_id, request)
         return applied
+
+    def _answer(self, request_id: str, request: Mapping | None) -> None:
+        """Apply one request in memory and keep its answer. ``None``: one of a newer
+        Detail, which is refused."""
+        if request is None:
+            ok, message = False, OLDER_QUEUE_TEXT
+        else:
+            ok, message = self._apply(request)
+        self.queue["answers"][request_id] = {
+            "ok": ok,
+            "message": message,
+            "at": utc_timestamp(),
+        }
+        if not ok:
+            kind = None if request is None else request.get("kind")
+            self._log(f"refused request {request_id} ({kind}): {message}")
 
     def _read_request(self, path: Path) -> tuple[dict | None, str | None]:
         """One request file: ``(request, id)``. ``(None, id)`` for one with a higher
@@ -1160,6 +1202,8 @@ class Scheduler:
         entry, refusal = self._named_entry(body)
         if entry is not None and not knows(entry):
             return None, (False, OLDER_QUEUE_TEXT)
+        if entry is not None and queue_store.is_removing(entry):
+            return None, (False, queue_store.BEING_REMOVED_TEXT)
         return entry, refusal
 
     def _named_piece(
@@ -1305,27 +1349,21 @@ class Scheduler:
         entry, refusal = self._acted_entry(body)
         if entry is None:
             return refusal
-        entry_id = entry.get("id")
-        waiting_for = entry.get("waiting_for")
-        codes = {
-            reason["code"]
-            for (owner, _step, _key), reason in self._reasons.items()
-            if owner == entry_id
-        }
-        if isinstance(waiting_for, Mapping):
-            codes.add(waiting_for.get("code"))
-        if "gpu_other" not in codes:
-            return False, (
-                f"{entry.get('label')} is not waiting for a GPU that another program "
-                "is using."
-            )
+        why = queue_store.why_not_started_anyway(self.queue, entry)
+        if why is not None:
+            return False, why
+        asked = body.get("gpu")
         entry["use_busy_gpus"] = True
+        # The one the question named. Another that is busy too was not agreed to.
+        entry["busy_gpu"] = asked if _whole(asked) else entry["start_anyway_gpu"]
         return True, None
 
     def _apply_move(self, body: dict) -> tuple[bool, str | None]:
         entry, refusal = self._named_entry(body)
         if entry is None:
             return refusal
+        if queue_store.is_removing(entry):
+            return False, queue_store.BEING_REMOVED_TEXT
         by, to = body.get("by"), body.get("to")
         if _whole(by) == _whole(to):
             return self._missing("its body has to hold either by or to")
@@ -1337,22 +1375,35 @@ class Scheduler:
         return True, None
 
     def _apply_remove(self, body: dict) -> tuple[bool, str | None]:
+        """The first of a removal's two steps: the entry is marked, and nothing of it is
+        ever started. Its remover then undoes what the launch wrote on disk, and says
+        ``removed``. Asked again it is answered the same, so a removal that stopped
+        half way is finished by removing again."""
         entry, refusal = self._named_entry(body)
         if entry is None:
             return refusal
+        if queue_store.is_removing(entry):
+            return True, None
         # Also for an entry this scheduler does not act on: the rule reads nothing of
         # a piece that it cannot read on any entry.
-        why = _why_not_removed(entry)
-        if why == "started":
-            return False, (
-                f"{entry.get('label')} has started, so it cannot be removed. Cancel "
-                "it instead."
-            )
-        if why == "cancelled":
-            return False, (
-                f"{entry.get('label')} has a cancelled recording, so it cannot be "
-                "removed. Cancel the run instead."
-            )
+        why = queue_store.why_not_removed(entry)
+        if why is not None:
+            return False, why
+        entry[queue_store.REMOVING] = True
+        return True, None
+
+    def _apply_removed(self, body: dict) -> tuple[bool, str | None]:
+        """The second step: what the launch wrote is undone, and the entry leaves."""
+        entry_id = body.get("entry_id")
+        if not isinstance(entry_id, str) or not entry_id:
+            return self._missing("its body has no entry_id")
+        entry = self._entry(entry_id)
+        if entry is None:
+            return True, None  # said before
+        if not queue_store.is_removing(entry):
+            # The queue was put back from before the first step. The pass after that
+            # looks at the disk, and drops an entry whose launch was undone.
+            return False, f"{entry.get('label')} is not being removed."
         self._drop(entry)
         return True, None
 
@@ -1366,6 +1417,8 @@ class Scheduler:
         recording_id = body.get("recording_id")
         if recording_id is not None and not knows(entry):
             return False, OLDER_QUEUE_TEXT
+        if recording_id is not None and queue_store.is_removing(entry):
+            return False, queue_store.BEING_REMOVED_TEXT
         now = utc_timestamp()
         for _step, piece in _all_pieces(entry):
             if recording_id is not None and piece.get("recording_id") != recording_id:
@@ -1514,6 +1567,7 @@ class Scheduler:
         "start_anyway": "_apply_start_anyway",
         "move": "_apply_move",
         "remove": "_apply_remove",
+        "removed": "_apply_removed",
         "cancel": "_apply_cancel",
         "set": "_apply_set",
         "hello": "_apply_hello",
@@ -1768,11 +1822,34 @@ class Scheduler:
         self.queue["interactive"] = kept
 
     # ------------------------------------------------------ after a restart
+    def _drop_undone_launches(self) -> None:
+        """After a queue put back from its earlier copy: an entry the copy lists may
+        have been removed since, and what its launch wrote undone. Its run's folder is
+        gone then, or names another entry than this one
+        (``local.launched_as``). Started, it would run a run that no longer exists, or
+        that was queued again since."""
+        for entry in self._acted():
+            if any(queue_store.piece_started(p) for _s, p in _all_pieces(entry)):
+                continue
+            root = Path(str(entry.get("experiment_dir")))
+            steps = _steps(entry)
+            folder = self._run_dir(entry, steps[0].get("run_dir")) if steps else None
+            if folder is None or not root.is_dir():
+                continue
+            if local.launched_as(folder, str(entry.get("id"))) is False:
+                self._log(
+                    f"{entry.get('id')} ({entry.get('label')}) was removed after the "
+                    "queue's file was last kept: it leaves the queue"
+                )
+                self._drop(entry)
+
     def _after_restart(self) -> None:
         """The one pass of a scheduler that found the last one did not exit cleanly,
         made after the requests in the folder were applied: mark what was cut off,
         pause each entry that has a cut-off piece, and forget the dead coordinator of
         an entry that has none. The queue itself is not paused."""
+        if self._rebuilt:
+            self._drop_undone_launches()
         for entry in self._acted():
             if entry.get("kind") == "job":
                 self._restart_job(entry)
@@ -2150,7 +2227,10 @@ class Scheduler:
                 self._once(f"could not hold the experiment {key}: {failed}")
                 self._not_taken[key] = _open_on(None)
             except OSError as failed:
-                self._once(f"could not hold the experiment {key}: {failed}")
+                self._once(
+                    f"could not hold the experiment {key}: {failed}",
+                    f"hold {key} {failed.errno}",
+                )
                 self._not_taken[key] = _reason(
                     "experiment_unreachable",
                     f"waiting: Detail cannot reach the experiment's folder {key} "
@@ -2163,8 +2243,7 @@ class Scheduler:
             now = time.monotonic()
             if now - asked_at > SCHEDULER_TICK_S:
                 self._hold_again[key] = now + SLOW_HOLD_REST * (now - asked_at)
-        for key in sorted(self._held - wanted):
-            self._release(key)
+        self._let_go_of_experiments()
         for key in set(self._not_taken) - wanted:
             del self._not_taken[key]
             self._hold_again.pop(key, None)
@@ -2175,6 +2254,12 @@ class Scheduler:
             return experiment_lock.read_holder(key)
         except (OSError, experiment_lock.ComputerIdError):
             return None
+
+    def _let_go_of_experiments(self) -> None:
+        """Let go of each experiment that no unfinished entry is of."""
+        wanted = {str(entry.get("experiment_dir")) for entry in self._acted()}
+        for key in sorted(self._held - wanted):
+            self._release(key)
 
     def _release(self, key: str) -> None:
         self._held.discard(key)
@@ -2203,6 +2288,7 @@ class Scheduler:
         (``DESIGN_PLAN.md`` §6 *Handing out GPUs*, the rule of each tick), and say why
         each piece that got nothing waits."""
         self._reasons = {}
+        self._busy_gpu = {}
         self._just_given = set()
         queue = self.queue
         acted = self._acted()
@@ -2264,25 +2350,19 @@ class Scheduler:
                     )
                     continue
                 allowed = self._allowed(step)
-                busy_too = bool(entry.get("use_busy_gpus"))
+                agreed = entry.get("busy_gpu") if entry.get("use_busy_gpus") else None
                 free = [
                     gpu
                     for gpu in allowed
                     if gpu.index not in taken
                     and (
                         use.get(gpu.index) == "free"
-                        or busy_too
+                        or gpu.index == agreed
                         and use.get(gpu.index) == "other"
                     )
                 ]
                 if free and giving and not no_gpu_this_tick:
-                    free.sort(
-                        key=lambda gpu: (
-                            any(p.pid in interactive for p in gpu.compute_processes),
-                            -(gpu.memory_total_bytes - gpu.memory_used_bytes),
-                            gpu.index,
-                        )
-                    )
+                    free.sort(key=lambda gpu: _best_first(gpu, interactive))
                     given = free[:wanted]
                     taken.update(gpu.index for gpu in given)
                     self._give(entry, step, piece, given, busy)
@@ -2290,7 +2370,17 @@ class Scheduler:
                 if not free:
                     # None free for it: nothing more for this entry's GPU pieces now.
                     no_gpu_this_tick = True
-                self._reasons[key] = self._gpu_reason(allowed, taken, use, leaving)
+                others = [
+                    gpu
+                    for gpu in allowed
+                    if gpu.index not in taken and use.get(gpu.index) == "other"
+                ]
+                if allowed and len(others) == len(allowed):
+                    others.sort(key=lambda gpu: _best_first(gpu, interactive))
+                    self._busy_gpu[key] = others[0].index
+                    self._reasons[key] = self._busy_gpu_reason(others[0].index)
+                else:
+                    self._reasons[key] = self._gpu_reason(allowed, taken, leaving)
 
     @staticmethod
     def _same_work(entry: Mapping, step: Mapping, piece: Mapping) -> tuple | None:
@@ -2341,13 +2431,11 @@ class Scheduler:
         self,
         allowed: list[gpu_state.GpuState],
         taken: set[int],
-        use: Mapping,
         leaving: Mapping[int, list[int]],
     ) -> dict:
-        """Why a piece that wants a GPU got none: ``gpu_other`` when every GPU it may
-        use is free of Detail's work and in use by something else; ``gpu_leaving``
-        when no piece has any of them and one is kept for a process whose piece ended
-        or left the queue; else ``gpu``."""
+        """Why a piece that wants a GPU got none: ``gpu_leaving`` when no piece has any
+        of those it may use and one is kept for a process whose piece ended or left the
+        queue; else ``gpu``."""
         kept = [gpu.index for gpu in allowed if gpu.index in leaving]
         with_a_piece = [
             gpu.index
@@ -2361,18 +2449,17 @@ class Scheduler:
                 f"waiting for GPU {number}: a process of a run that ended is still on "
                 f"it (pid {leaving[number][0]})",
             )
-        others = [
-            gpu.index
-            for gpu in allowed
-            if gpu.index not in taken and use.get(gpu.index) == "other"
-        ]
-        if allowed and len(others) == len(allowed):
-            text = f"waiting for GPU {min(others)}, in use by another program"
-            if _on_windows() and self._interactive():
-                # Nothing of Detail's can be told apart from another program there.
-                text += " or by Detail's own tools"
-            return _reason("gpu_other", text)
         return _reason("gpu", "waiting for a GPU")
+
+    def _busy_gpu_reason(self, number: int) -> dict:
+        """Why a piece waits when every GPU it may use is free of Detail's work and in
+        use by something else. It names the one the piece would be given: the one that
+        Start anyway asks about, and starts it on."""
+        text = f"waiting for GPU {number}, in use by another program"
+        if _on_windows() and self._interactive():
+            # Nothing of Detail's can be told apart from another program there.
+            text += " or by Detail's own tools"
+        return _reason("gpu_other", text)
 
     # -------------------------------------------- what readers are told
     def _describe(self) -> None:
@@ -2396,15 +2483,22 @@ class Scheduler:
                 )
                 entry["status_text"] = entry["waiting_for"]["text"]
                 continue
+            entry["start_anyway_gpu"] = self._start_anyway_gpu(entry)
+            if queue_store.is_removing(entry):
+                entry["state"] = "removing"
+                entry["waiting_for"] = _reason("removing", "being removed")
+                entry["status_text"] = "being removed"
+                continue
             states = [piece.get("state") for _s, piece in _all_pieces(entry)]
             cut_off = "cut_off" in states
             waiting = "waiting" in states
             if cut_off:
                 state = "cut_off"
+            elif any(each in _ACTIVE for each in states):
+                # Also with its rest paused: something of it is at work.
+                state = "running"
             elif entry.get("paused"):
                 state = "paused"
-            elif any(each in _ACTIVE for each in states):
-                state = "running"
             else:
                 state = "waiting"
             entry["state"] = state
@@ -2427,6 +2521,16 @@ class Scheduler:
                 entry["status_text"] = self._running_text(entry)
             else:
                 entry["status_text"] = reason["text"]
+
+    def _start_anyway_gpu(self, entry: Mapping) -> int | None:
+        """The GPU that Start anyway would start a waiting piece of ``entry`` on, or
+        ``None`` when none of them waits for one that another program is using."""
+        for step, piece in _all_pieces(entry):
+            if piece.get("state") == "waiting":
+                key = (entry.get("id"), step.get("index"), piece.get("key"))
+                if key in self._busy_gpu:
+                    return self._busy_gpu[key]
+        return None
 
     def _first_piece_reason(self, entry: Mapping) -> dict | None:
         for step, piece in _all_pieces(entry):
@@ -2552,7 +2656,7 @@ class Scheduler:
             return None
         return pid if abs(started - created) <= _START_SLACK_S else None
 
-    def _write_if_changed(self, *, force: bool = False) -> bool | None:
+    def _write_if_changed(self, *, force: bool = False) -> _Written:
         """Write ``queue.json`` when what is held differs from what was last written.
 
         Before the write, the file's ``scheduler`` member is read: when it names
@@ -2565,14 +2669,10 @@ class Scheduler:
         Detail was next opened. The file is as it was, what was to be written is
         still held in memory, and the caller stops its tick: the next tick writes
         again. It is said in the log when it begins and when it is over.
-
-        Returns:
-            True when the file holds what this scheduler holds. False when another
-            scheduler took the queue. ``None`` when the write failed.
         """
         now = json.dumps(self.queue, sort_keys=True)
         if now == self._written and not force:
-            return True
+            return _Written.YES
         path = self.dir / queue_store.QUEUE_FILENAME
         try:
             on_disk = records.read_record(path, _QUEUE_FORMAT)
@@ -2580,7 +2680,7 @@ class Scheduler:
             self._log(
                 "a newer Detail's scheduler took this queue; this one is stopping"
             )
-            return False
+            return _Written.TAKEN
         except (OSError, StoredFormatError):
             on_disk = None
         if on_disk is not None:
@@ -2590,7 +2690,7 @@ class Scheduler:
                     f"another scheduler took this queue ({other}); this one is "
                     "stopping"
                 )
-                return False
+                return _Written.TAKEN
             self._keep_previous(path)
         try:
             write_queue_file(path, self.queue)
@@ -2600,12 +2700,12 @@ class Scheduler:
                 self._log(
                     f"could not write {path.name}, trying again at each tick: {failed}"
                 )
-            return None
+            return _Written.REFUSED
         if self._write_failing:
             self._write_failing = False
             self._log(f"{path.name} was written again")
         self._written = now
-        return True
+        return _Written.YES
 
     def _keep_previous(self, path: Path) -> None:
         """Keep the queue as it is on disk, just read, as ``queue.prev.json``, when
@@ -2623,7 +2723,7 @@ class Scheduler:
             shutil.copyfile(path, staged)
             atomic.replace(staged, prev)
         except OSError as failed:
-            self._once(f"could not keep {prev.name}: {failed}")
+            self._once(f"could not keep {prev.name}: {failed}", f"keep {prev.name}")
             with contextlib.suppress(OSError):
                 os.unlink(staged)
 
@@ -2793,25 +2893,46 @@ class Scheduler:
             self._idle_since = now
         if now - self._idle_since < self._idle_exit_s:
             return False
-        with atomic.file_lock(self.dir / queue_store.START_LOCK_FILENAME):
-            if queue_store.request_paths():
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(
+                    atomic.file_lock(
+                        self.dir / queue_store.START_LOCK_FILENAME, waiting=_taken
+                    )
+                )
+                waiting = queue_store.request_paths()
+            except _LockTaken:
+                # Somebody is about to need a scheduler. Not waited for: one the system
+                # has suspended would keep every request from being answered.
+                return False
+            except OSError as refused:
+                # What waits is not known, so this is no moment to exit.
+                self._once(
+                    f"could not look whether to exit, trying again at each tick: {refused}",
+                    "look whether to exit",
+                )
+                return False
+            if waiting:
                 self._idle_since = None
                 return False
-            rebuilt_at = self.queue["rebuilt_at"]
+            rebuilt = {
+                name: self.queue[name]
+                for name in ("rebuilt_at", "rebuilt_from_nothing")
+            }
             if all(knows(entry) for entry in self._entries()):
                 self.queue["scheduler"]["exited_at"] = utc_timestamp()
             # Else an entry this scheduler does not act on remains, and no scheduler
             # that acts on it saw what became of its processes: with no ``exited_at``
             # the one that follows makes the pass after a restart for it.
-            self.queue["rebuilt_at"] = None
+            self.queue.update(rebuilt_at=None, rebuilt_from_nothing=False)
             written = self._write_if_changed(force=True)
-            if written is None:
+            if written is _Written.REFUSED:
                 # The exit was not written, so this scheduler has not exited: it
                 # must not say it has in a later write.
                 self.queue["scheduler"].pop("exited_at", None)
-                self.queue["rebuilt_at"] = rebuilt_at
+                self.queue.update(rebuilt)
                 return False
-            if not written:
+            if written is _Written.TAKEN:
                 return True
             self._log(f"scheduler {self._me['pid']} exits: the queue is empty")
             self.stop()

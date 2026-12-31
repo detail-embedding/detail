@@ -26,7 +26,8 @@ to close:
 
 - On Windows, in the driver mode a desktop uses (WDDM), NVML gives no memory figure per
   process, so nothing can be subtracted: the desktop's own use, and a Detail process that
-  holds a model, count like any other program.
+  holds a model, count like any other program. So that an idle desktop does not keep a
+  small GPU in use for ever, less than :data:`UNTOLD_MEMORY_BYTES` never counts there.
 - A program that has just started and has not filled its memory yet reads as free for a
   moment.
 
@@ -68,6 +69,11 @@ from detail.core import atomic
 #: A GPU is in use by something else when more than this share of its memory is used by
 #: something that is not Detail's and not the desktop's.
 GPU_BUSY_FRACTION = 0.10
+
+#: What the others may use at the least where the driver lists programs and gives no figure
+#: for them (Windows), so that the desktop's memory cannot be told apart and taken off: an
+#: idle desktop used 1004 MiB, more than a tenth of a GPU of 8 GB.
+UNTOLD_MEMORY_BYTES = 2 * 1024**3
 
 #: The variable that names a JSON file to read in place of asking NVML (the test seam).
 STATE_FILE_ENV = "DETAIL_GPU_STATE_FILE"
@@ -186,8 +192,10 @@ def in_use_by_others(gpu: GpuState, own_pids: frozenset[int]) -> bool:
     :data:`GPU_BUSY_FRACTION` of ``gpu``'s memory.
 
     From the memory in use, the figure of every compute process whose pid is in ``own_pids``
-    is subtracted, and the desktop's memory, each only where the driver gave a figure. A GPU
-    with no memory total (the Mac's) is never in use by others.
+    is subtracted, and the desktop's memory, each only where the driver gave a figure. Where
+    it lists a program without one, the desktop's memory is somewhere in what is left, and
+    a small GPU is in use only above :data:`UNTOLD_MEMORY_BYTES`. A GPU with no memory total
+    (the Mac's) is never in use by others.
 
     Args:
         gpu: One GPU of a reading.
@@ -202,7 +210,10 @@ def in_use_by_others(gpu: GpuState, own_pids: frozenset[int]) -> bool:
             others -= process.used_memory_bytes
     if gpu.display_memory_bytes is not None:
         others -= gpu.display_memory_bytes
-    return others > GPU_BUSY_FRACTION * gpu.memory_total_bytes
+    allowed = GPU_BUSY_FRACTION * gpu.memory_total_bytes
+    if any(process.used_memory_bytes is None for process in gpu.compute_processes):
+        allowed = max(allowed, UNTOLD_MEMORY_BYTES)
+    return others > allowed
 
 
 def _mac_reading() -> GpuReading:
