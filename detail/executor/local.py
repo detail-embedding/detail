@@ -549,6 +549,11 @@ def request_stop(run_dir: Path | str) -> None:
     rundir.request_stop(Path(run_dir))
 
 
+#: How long a cancel gives a worker to leave once its status is final. It still describes its
+#: computer and lets go of the experiment, and is done in well under a second as a rule.
+_LEAVE_S = 5.0
+
+
 def cancel_run_dir(
     run_dir: Path | str, grace_s: float = 3.0, *, pid: int | None = None
 ) -> None:
@@ -563,8 +568,10 @@ def cancel_run_dir(
 
     **A final status does not end the wait; only the worker's exit does.** The worker writes
     its status first and then describes the computer it ran on (``run_facts.record``), so a
-    kill at the status would cost a cancelled job those files. It has the rest of
-    ``grace_s`` for that, not more.
+    kill at the status would cost a cancelled job those files, and would leave the experiment
+    held by a process that is gone. It has ``_LEAVE_S`` from the final status for that, not
+    what happens to be left of ``grace_s``: a job that stops late in the grace needs as long
+    to leave as one that stops at once.
 
     ``pid`` is for the process that spawned the worker (:meth:`LocalExecutor.cancel`), which
     knows it without reading the envelope. Then a worker whose ``job.json`` cannot be read is
@@ -582,8 +589,12 @@ def cancel_run_dir(
     else:
         killable = True
     deadline = time.monotonic() + max(grace_s, 0.0)
-    while time.monotonic() < deadline:
-        if not killable or not _alive(pid):
+    leaving = False
+    while killable and _alive(pid):
+        if not leaving and _status_or_none(run_dir) in _TERMINAL:
+            leaving = True
+            deadline = time.monotonic() + _LEAVE_S
+        if time.monotonic() >= deadline:
             break
         time.sleep(0.1)
     if killable and _alive(pid):

@@ -200,9 +200,33 @@ def test_a_cancel_waits_for_a_worker_that_has_its_final_status(tmp_path, monkeyp
     assert rundir.read_status(run_dir) == JobStatus.PARTIAL
 
 
-def test_a_finished_worker_that_never_leaves_is_killed_within_the_grace(
+def test_a_worker_that_finishes_late_in_the_grace_has_its_own_time_to_leave(
     tmp_path, monkeypatch
 ):
+    """The status lands 0.3 s into a grace of 0.4 s, and leaving takes 1 s."""
+    run_dir = _envelope(tmp_path / "r", "running")
+    start = time.monotonic()
+    killed = []
+
+    def alive(pid):
+        passed = time.monotonic() - start
+        if passed >= 0.3 and rundir.read_status(run_dir) == JobStatus.RUNNING:
+            _finish(run_dir, "partial")
+        return passed < 1.3
+
+    monkeypatch.setattr(local_mod, "_alive", alive)
+    monkeypatch.setattr(
+        local_mod, "_kill_tree", lambda pid, *, force: killed.append(force)
+    )
+    local_mod.cancel_run_dir(run_dir, grace_s=0.4, pid=4242)
+    assert killed == []
+    assert rundir.read_status(run_dir) == JobStatus.PARTIAL
+
+
+def test_a_finished_worker_that_never_leaves_is_killed_after_its_time_to_leave(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(local_mod, "_LEAVE_S", 0.3)
     run_dir = _envelope(tmp_path / "r", "partial")
     alive = [True]
     killed_after = []
@@ -215,9 +239,9 @@ def test_a_finished_worker_that_never_leaves_is_killed_within_the_grace(
     monkeypatch.setattr(local_mod, "_alive", lambda pid: alive[0])
     monkeypatch.setattr(local_mod, "_kill_tree", kill)
 
-    local_mod.cancel_run_dir(run_dir, grace_s=0.3, pid=4242)
+    local_mod.cancel_run_dir(run_dir, grace_s=60.0, pid=4242)
 
-    assert len(killed_after) == 1 and killed_after[0] >= 0.3
+    assert len(killed_after) == 1 and 0.3 <= killed_after[0] < 30
     assert rundir.read_status(run_dir) == JobStatus.PARTIAL
 
 
