@@ -144,6 +144,30 @@ def test_a_stopped_process_is_waited_for_until_it_is_gone(tmp_path, monkeypatch)
         proc.wait(timeout=5)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps no ended process listed")
+@pytest.mark.parametrize("force", [False, True], ids=["asked", "forced"])
+def test_a_process_that_ended_and_was_not_collected_is_gone(
+    tmp_path, monkeypatch, force
+):
+    """The queue's scheduler starts the workers, so it is the one that collects them, up
+    to a tick after they end. Until then the number still answers. The wait took such a
+    process for gone and the check after it for running: a cancel said that it could not
+    be stopped."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(tmp_path)],
+        **local_mod.new_process_group_kwargs(),
+    )
+    # As for whoever is not its parent: nothing here collects it.
+    monkeypatch.setattr(local_mod, "_own_child_exited", lambda pid: None)
+    try:
+        local_mod._stop_and_wait(proc.pid, lambda: True, tmp_path, forces=(force,))
+        assert local_mod.processes.process_start(proc.pid) is None
+        assert local_mod._alive(proc.pid), "its number does still answer"
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
 def test_cancel_no_pid_just_marks_cancelled(tmp_path):
     _envelope(tmp_path)  # no pid (worker already gone)
     cancel_run_dir(tmp_path, grace_s=0.0)

@@ -832,6 +832,13 @@ _STOP_WAIT_S = {False: 2.0, True: 10.0}
 _LEAVE_WAIT_S = 5.0
 
 
+def _still_there(pid: int) -> bool:
+    """Whether a process with that number is running. One that has ended and was not
+    collected by its parent yet is not, though its number still answers: a worker's parent
+    is the queue's scheduler, which collects it at its next tick."""
+    return _alive(pid) and processes.process_start(pid) is not None
+
+
 def _wait_until_gone(pid: int, started: float | None, timeout_s: float) -> None:
     """Wait for the process that has ``pid`` and started at ``started`` to be gone, at
     most ``timeout_s``.
@@ -839,10 +846,8 @@ def _wait_until_gone(pid: int, started: float | None, timeout_s: float) -> None:
     By its start, not by its command line: a process that is going has none any more, and
     still reads as alive to everyone who asks, the experiment's lock included."""
     deadline = time.monotonic() + timeout_s
-    while _alive(pid) and time.monotonic() < deadline:
+    while _still_there(pid) and time.monotonic() < deadline:
         now = processes.process_start(pid)
-        if now is None:
-            return
         told = not (processes.start_unknown(now) or processes.start_unknown(started))
         if told and now != started:
             return  # another process has the number now
@@ -865,12 +870,12 @@ def _stop_and_wait(
     """
     for force in forces:
         with processes.held(pid):
-            if not (_alive(pid) and ours()):
+            if not (_still_there(pid) and ours()):
                 break
             started = processes.process_start(pid)
             _kill_tree(pid, force=force)
         _wait_until_gone(pid, started, _STOP_WAIT_S[force])
-    if not _alive(pid):
+    if not _still_there(pid):
         return
     if ours():
         raise StillRunningError(
