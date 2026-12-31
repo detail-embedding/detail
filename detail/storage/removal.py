@@ -9,10 +9,15 @@ use, and a move that fails has changed nothing.
 **On disk** (``DESIGN_PLAN.md`` §3 *Deleting an item*), beside the item::
 
     .removing-<name>-<rand6>/    a delete that may still put the folder back
-        lock                     held open by that delete for as long as it works on it
+        detail-delete.lock       held open by that delete for as long as it works on it
         <name>/                  the folder
     .removed-<name>-<rand6>/     gone for good; whoever finds it may clear it
+        detail-delete.lock       says Detail made this folder
         <name>/
+
+A whole experiment is deleted this way too, and the folder beside it is the user's own. So a
+leftover is only what has the exact name, holds ``detail-delete.lock``, and holds nothing else
+but ``<name>`` (:func:`_holders`). Anything less is not ours and is never touched.
 
 The folder sits one level down, as in ``core.atomic.staged_dir``, so no listing that knows an
 item by a file in its folder sees it.
@@ -37,10 +42,12 @@ are cleared, because its lock on them went with it. No item is ever hidden and n
 import contextlib
 import logging
 import os
+import re
 import secrets
 import shutil
 import stat
 import time
+from collections.abc import Callable
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -52,7 +59,9 @@ _log = logging.getLogger(__name__)
 
 REMOVING = ".removing-"
 REMOVED = ".removed-"
-_LOCK_FILENAME = "lock"
+_MARKER = "detail-delete.lock"
+_MARKER_TEXT = b"Detail is deleting the folder beside this file.\n"
+_HOLDER_NAME = re.compile(r"(\.removing-|\.removed-)(.+)-[0-9a-f]{6}")
 
 #: How long one delete waits, in all, for files that are about to be closed: a reader's, or
 #: those of a worker on its way out.
@@ -60,6 +69,22 @@ RETRY_S = 1.0
 _RETRY_DELAY_S = 0.02
 #: How long the search for the name of the open file may take. It tries one file at a time.
 _NAME_SEARCH_S = 0.3
+
+
+#: Called with a folder before each try to move it: whoever keeps files of an experiment open
+#: in this process registers here and closes those in it (``storage/video.py``'s cursors).
+_let_go: list[Callable[[Path], None]] = []
+
+
+def before_moving(let_go: Callable[[Path], None]) -> None:
+    """Register ``let_go(folder)``, which closes the files this process has open in it."""
+    _let_go.append(let_go)
+
+
+def _rename(src: Path, dst: Path) -> None:
+    for let_go in _let_go:
+        let_go(src)
+    os.rename(src, dst)
 
 
 def is_moved_aside(name: str) -> bool:
@@ -75,15 +100,17 @@ class Removal:
         self._what = what
         self._deadline = time.monotonic() + RETRY_S
         self._moved: list[tuple[Path, Path, int]] = []  # original, holder, lock fd
-        self._last: Path | None = None
+        self._last: list[Path] = []
+        self._when_gone: list[Callable[[], object]] = []
         self._parents: set[Path] = set()  # where there may be something to clear
-        #: Whether more than the item's own folder was to go.
-        self.made_changes = False
+        #: What went before the item's own folder, in the user's words, for the message when
+        #: that folder is refused at the last moment. ``None``: nothing else was to go.
+        self.gone_before: str | None = None
 
     def outputs(self, *folders: Path) -> None:
         """Move aside the folders the item's records name. One that is not there is
         skipped: an earlier delete, cut off, had moved it."""
-        self.made_changes = True
+        self.gone_before = f"what {self._what} had made"
         for folder in folders:
             self._adopt_leftovers(folder)
             if _exists(folder):
@@ -92,17 +119,25 @@ class Removal:
             if _exists(folder):
                 self._moved.append(self._aside(folder))
 
-    def own_folder(self, folder: Path) -> None:
+    def own_folder(self, *folders: Path) -> None:
         """Name the folder that lists the item. It goes last, after the block; here it is
-        only asked whether it can go."""
-        self._adopt_leftovers(folder)
-        self._last = folder
-        if _exists(folder):
-            self._refuse_what_cannot_move(folder)
-            try:
-                self._retried(lambda: os.rename(folder, folder))
-            except PermissionError as exc:
-                raise ItemInUseError(self._in_use(folder)) from exc
+        only asked whether it can go. More than one when deleting the item leaves another
+        with nothing in it (a run of one recording): they go in the order given, so the
+        item's own comes last."""
+        for folder in folders:
+            self._adopt_leftovers(folder)
+            self._last.append(folder)
+            if _exists(folder):
+                self._refuse_what_cannot_move(folder)
+                try:
+                    self._retried(lambda: _rename(folder, folder))
+                except PermissionError as exc:
+                    raise ItemInUseError(self._in_use(folder)) from exc
+
+    def when_gone(self, then: Callable[[], object]) -> None:
+        """Call ``then`` once the item is gone, before its files are cleared, which can take
+        minutes for an experiment with its videos."""
+        self._when_gone.append(then)
 
     # --- the two ends --------------------------------------------------------- #
     def undo(self) -> str | None:
@@ -115,9 +150,12 @@ class Removal:
     def finish(self) -> None:
         """The records are updated: move the item's own folder, then clear everything."""
         try:
-            if self._last is not None and _exists(self._last):
-                self._deadline = max(self._deadline, time.monotonic() + RETRY_S / 2)
-                self._gone(self._last)
+            for folder in self._last:
+                if _exists(folder):
+                    self._deadline = max(self._deadline, time.monotonic() + RETRY_S / 2)
+                    self._gone(folder)
+            for then in self._when_gone:
+                then()
         finally:
             for _original, holder, fd in self._moved:
                 os.close(fd)
@@ -154,6 +192,7 @@ class Removal:
                 f"Could not delete {self._what}: Detail may not change the folder it is in "
                 f"({folder.parent}): {exc.strerror}. Nothing was deleted."
             ) from exc
+        (holder / _MARKER).write_bytes(_MARKER_TEXT)
         return holder
 
     def _aside(self, folder: Path) -> tuple[Path, Path, int]:
@@ -162,7 +201,7 @@ class Removal:
         holder = self._holder(folder, REMOVING)
         fd = None
         try:
-            fd = os.open(holder / _LOCK_FILENAME, os.O_RDWR | os.O_CREAT, 0o644)
+            fd = os.open(holder / _MARKER, os.O_RDWR)
             while not atomic.try_lock(fd):  # another delete is asking whose it is
                 # Or a drive that gives no locks, which never ends (Windows says the same
                 # of both). Without the lock another delete could clear what this one may
@@ -178,7 +217,7 @@ class Removal:
         except BaseException:
             if fd is not None:
                 os.close(fd)
-            shutil.rmtree(holder, ignore_errors=True)
+            _clear(holder)
             raise
         return folder, holder, fd
 
@@ -189,13 +228,12 @@ class Removal:
         try:
             self._move(folder, holder)
         except BaseException:
-            with contextlib.suppress(OSError):
-                holder.rmdir()
+            _clear(holder)
             raise
 
     def _move(self, folder: Path, holder: Path) -> None:
         try:
-            self._retried(lambda: os.rename(folder, holder / folder.name))
+            self._retried(lambda: _rename(folder, holder / folder.name))
         except PermissionError as exc:
             raise ItemInUseError(self._in_use(folder)) from exc
 
@@ -223,7 +261,7 @@ class Removal:
             finally:
                 self._deadline = before
             os.close(fd)
-            shutil.rmtree(holder, ignore_errors=True)
+            _clear(holder)
         return failed
 
     def _adopt_leftovers(self, folder: Path) -> None:
@@ -282,12 +320,12 @@ def removing(what: str) -> Iterator[Removal]:
     try:
         removal.finish()
     except ItemInUseError as exc:
-        if not removal.made_changes:
+        if removal.gone_before is None:
             raise
         # A moment ago the item's own folder agreed to go. The records no longer name the
         # outputs, so those are not put back; the item stays listed and can be deleted.
         raise ItemInUseError(
-            f"Deleted what {what} had made, but not {what} itself: a file in it was opened "
+            f"Deleted {removal.gone_before}, but not {what} itself: a file in it was opened "
             "meanwhile in another window or program. Close it and delete it again."
         ) from exc
 
@@ -305,8 +343,7 @@ def clear_leftovers(parent: Path) -> None:
     that may still be put back. A folder that stays is tried again by the next delete.
     """
     for holder in _holders(parent, REMOVED):
-        shutil.rmtree(holder, ignore_errors=True)
-        if holder.exists():
+        if not _clear(holder):
             _log.warning(
                 "deleted, but its files still take up space: %s could not be cleared. The "
                 "next delete in this folder tries again; if it stays, delete it by hand",
@@ -343,12 +380,40 @@ def _exists(folder: Path) -> bool:
 
 
 def _holders(parent: Path, state: str, name: str | None = None) -> list[Path]:
-    return [
-        path
-        for path in dirscan.child_dirs(parent)
-        if path.name.startswith(state)
-        and (name is None or path.name[len(state) :].rpartition("-")[0] == name)
-    ]
+    """The folders in ``parent`` that a delete of ours made, and nothing that only looks
+    like one: ``parent`` can be a folder of the user's own."""
+    found = []
+    for path in dirscan.child_dirs(parent):
+        match = _HOLDER_NAME.fullmatch(path.name)
+        if match is None or match[1] != state or name not in (None, match[2]):
+            continue
+        if path.is_symlink() or os.path.isjunction(path):
+            continue
+        with contextlib.suppress(OSError):
+            inside = set(os.listdir(path))
+            if _MARKER in inside and inside <= {_MARKER, match[2]}:
+                found.append(path)
+    return found
+
+
+def _clear(holder: Path) -> bool:
+    """Remove a holder and what is in it; whether it is gone. The marker goes last, so one
+    that is cleared only in part is still known as ours."""
+    for each in _child_paths(holder):
+        shutil.rmtree(each, ignore_errors=True)
+    if _child_paths(holder):
+        return False
+    with contextlib.suppress(OSError):
+        (holder / _MARKER).unlink(missing_ok=True)
+        holder.rmdir()
+    return not holder.exists()
+
+
+def _child_paths(holder: Path) -> list[Path]:
+    try:
+        return [p for p in holder.iterdir() if p.name != _MARKER]
+    except OSError:
+        return []
 
 
 def _commit(holder: Path) -> None:
@@ -364,7 +429,7 @@ def _abandoned(holder: Path) -> bool:
     """Whether the delete that made ``holder`` is gone. A holder with no lock file is one
     being made this instant, and has nothing in it."""
     try:
-        fd = os.open(holder / _LOCK_FILENAME, os.O_RDWR)
+        fd = os.open(holder / _MARKER, os.O_RDWR)
     except OSError:
         return False
     try:

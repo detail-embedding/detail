@@ -15,12 +15,15 @@ import logging
 import os
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import av
 import cv2
 import numpy as np
+
+from detail.storage import removal
 
 NS_PER_SECOND = 1_000_000_000
 _PREFERRED_CODEC = "avc1"  # H.264 (§4); fall back to mp4v if cv2 lacks libx264
@@ -377,6 +380,8 @@ class FrameCursor:
         #: The pending idle release, armed while the container is open and at most one at a time
         #: — one per open cursor, not per frame, and all of them on one thread.
         self._idle_timer: _Pending | None = None
+        with _cursors_lock:
+            _cursors.add(self)
 
     def frame(self, frame_idx: int) -> tuple[int, np.ndarray] | None:
         """``(actual_frame_idx, BGR ndarray)``, exactly as :func:`read_frame_at` returns it.
@@ -532,6 +537,28 @@ class FrameCursor:
                 self._stream = None
                 self._time_base = None
                 self._next_idx = None
+
+
+#: Every cursor of this process, for :func:`close_cursors_in`.
+_cursors: "weakref.WeakSet[FrameCursor]" = weakref.WeakSet()
+_cursors_lock = threading.Lock()
+
+
+def close_cursors_in(folder: Path) -> None:
+    """Close the videos in ``folder`` that this process holds open. On Windows an open one
+    keeps the folder from being deleted, and a page showing a frame holds its video for
+    ``FrameCursor.IDLE_CLOSE_S``. A cursor that is asked for another frame opens it again.
+    """
+    folder = os.path.normcase(os.path.abspath(folder))
+    with _cursors_lock:
+        cursors = list(_cursors)
+    for cursor in cursors:
+        path = os.path.normcase(os.path.abspath(cursor._path))
+        if cursor.is_open and path.startswith(folder + os.sep):
+            cursor.close()
+
+
+removal.before_moving(close_cursors_in)
 
 
 def read_frames_range(

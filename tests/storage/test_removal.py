@@ -31,6 +31,8 @@ from detail.storage import distill_runs
 from detail.storage import export_runs
 from detail.storage import models
 from detail.storage import removal
+from detail.storage import video
+from tests.experiments import write_video
 
 import_runner_modules(PIPELINE_RUNNERS)
 
@@ -371,6 +373,102 @@ def test_files_that_could_not_be_cleared_are_a_warning_that_names_them(
     assert [r.levelname for r in caplog.records if name in r.getMessage()] == [
         "WARNING"
     ]
+
+
+# --- only what Detail made is ever cleared -------------------------------------- #
+@pytest.mark.parametrize(
+    "name, inside, marked",
+    [
+        (".removed-old-abc123", ["old"], False),  # the name alone
+        (".removed-old-abc123", ["old", "thesis.docx"], True),  # something put in it
+        (".removed-old-abc123", ["photos"], True),  # not the folder it names
+        (".removed-old", ["old"], True),
+        (".removed-old-abc12", ["old"], True),
+        (".removed-old-ABCXYZ", ["old"], True),
+        ("removed-old-abc123", ["old"], True),
+        (".removed-old-abc123 copy", ["old"], True),
+    ],
+)
+def test_a_folder_that_only_looks_like_a_leftover_is_kept(
+    tmp_path, name, inside, marked
+):
+    look_alike = tmp_path / name
+    for each in inside:
+        (look_alike / each).mkdir(parents=True)
+        (look_alike / each / "mine.txt").write_text("x", encoding="utf-8")
+    if marked:
+        (look_alike / removal._MARKER).touch()
+    before = sorted(p.as_posix() for p in look_alike.rglob("*"))
+    experiment = tmp_path / "exp"
+    experiment.mkdir()
+    removal.remove_folder(experiment, "experiment exp")
+    removal.clear_leftovers(tmp_path)
+    assert sorted(p.as_posix() for p in look_alike.rglob("*")) == before
+    assert not experiment.exists()
+
+
+def test_a_leftover_cleared_in_part_is_cleared_by_the_next_delete(
+    tmp_path, monkeypatch
+):
+    folder = tmp_path / "a"
+    folder.mkdir()
+    (folder / "one").touch(), (folder / "two").touch()
+
+    def in_part(path, **_kwargs):
+        (Path(path) / "one").unlink(missing_ok=True)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(removal.shutil, "rmtree", in_part)
+        removal.remove_folder(folder, "a")
+    assert len(_aside(tmp_path)) == 1
+    removal.clear_leftovers(tmp_path)
+    assert _aside(tmp_path) == []
+
+
+# --- what Detail itself has open ------------------------------------------------ #
+def test_a_video_this_process_shows_does_not_stop_its_delete(tmp_path):
+    """A page keeps the video of the frame it shows open for two seconds."""
+    folder = tmp_path / "recording_001"
+    folder.mkdir()
+    clip = write_video(folder / "part_000.mp4")
+    elsewhere = write_video(tmp_path / "other.mp4")
+    cursors = [
+        video.FrameCursor(each, timestamps=video.generate_timestamps(each, 10))
+        for each in (clip, elsewhere)
+    ]
+    for cursor in cursors:
+        assert cursor.frame(0) is not None and cursor.is_open
+    removal.remove_folder(folder, "recording a")
+    assert [c.is_open for c in cursors] == [False, True]
+    assert not folder.exists() and _aside(tmp_path) == []
+    cursors[1].close()
+
+
+# --- more than one folder of its own, and what follows --------------------------- #
+def test_what_follows_a_delete_runs_once_the_item_is_gone(tmp_path, monkeypatch):
+    run, recording = tmp_path / "run", tmp_path / "recording"
+    run.mkdir(), recording.mkdir()
+    seen = []
+    real = removal._clear
+    monkeypatch.setattr(
+        removal, "_clear", lambda holder: seen.append("cleared") or real(holder)
+    )
+    with removal.removing("recording a") as r:
+        r.own_folder(run, recording)
+        r.when_gone(lambda: seen.append((run.exists(), recording.exists())))
+    assert seen[0] == (False, False) and seen[1:] == ["cleared", "cleared"]
+
+
+def test_a_refused_delete_does_not_do_what_follows(tmp_path, held):
+    folder = tmp_path / "a"
+    folder.mkdir()
+    (folder / "f").touch()
+    seen = []
+    with held(folder / "f"), pytest.raises(ItemInUseError):
+        with removal.removing("a") as r:
+            r.own_folder(folder)
+            r.when_gone(lambda: seen.append(1))
+    assert seen == [] and folder.is_dir()
 
 
 # --- the guard ------------------------------------------------------------------ #

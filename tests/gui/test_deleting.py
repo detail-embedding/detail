@@ -74,7 +74,7 @@ def test_a_run_whose_outputs_are_gone_has_a_page_and_can_be_deleted(
     for out in outputs:
         holder = out.with_name(f"{removal.REMOVING}{out.name}-abc123")
         holder.mkdir()
-        (holder / "lock").touch()
+        (holder / removal._MARKER).touch()
         os.rename(out, holder / out.name)
 
     again = Experiment.open(proj.dir)
