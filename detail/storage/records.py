@@ -29,6 +29,7 @@ __all__ = [
     "check_body",
     "check_entry",
     "create_record_exclusive",
+    "create_record_whole",
     "display_path",
     "newer_sentence",
     "parse_record",
@@ -83,6 +84,14 @@ def create_record_exclusive(path: Path | str, format: str, body: Mapping) -> Non
     (``core.records.create_record_exclusive``)."""
     path = Path(path)
     _core.create_record_exclusive(path, format, body)
+    read_cache.forget_document(path)
+
+
+def create_record_whole(path: Path | str, format: str, body: Mapping) -> None:
+    """Create the record at ``path`` only if no file is there, never part-written
+    (``core.records.create_record_whole``)."""
+    path = Path(path)
+    _core.create_record_whole(path, format, body)
     read_cache.forget_document(path)
 
 

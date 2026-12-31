@@ -261,6 +261,37 @@ def _on_drvfs(path: str, table: tuple[tuple[str, bool], ...]) -> bool:
     return drvfs
 
 
+#: A file made less than this long ago (this process's own clock) is still the one it made:
+#: no other process takes a file away before it is much older (the experiment lock's rule,
+#: ``DESIGN_PLAN.md`` §6).
+_STILL_MINE_S = 60.0
+
+
+def create_exclusive(path: Path | str, data: bytes) -> None:
+    """Make the file ``path`` holding ``data``, only if there is none, flushed to disk.
+
+    The file exists before its text is in it, so a reader can find it empty for an
+    instant. A write that fails (a full disk) takes the file away again, unless so long has
+    passed that another process may have put its own there.
+
+    Raises:
+        FileExistsError: a file is already at ``path``.
+    """
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    made = time.monotonic()
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        if time.monotonic() - made < _STILL_MINE_S:
+            with contextlib.suppress(OSError):
+                unlink(path)
+        raise
+
+
 def unlink(path: Path | str) -> None:
     """Delete ``path`` with the Windows retry; a file already gone is fine.
 

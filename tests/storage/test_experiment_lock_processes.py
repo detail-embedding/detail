@@ -7,6 +7,7 @@ cannot lose a race, be killed, or be taken from. Each child here is a fresh inte
 its own ``DETAIL_COMPUTER_ID``.
 """
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -62,6 +63,69 @@ while not lost.is_set() and el.held_here(exp):
     time.sleep(0.02)
 Path(out).write_text("stopped", encoding="utf-8")
 os._exit(0)
+"""
+
+
+#: A file system without hard links, for a child that is asked to stand on one.
+_NO_LINKS = """
+import errno, os
+def _no_links(source, name, **kw):
+    raise OSError(errno.EPERM, "Operation not permitted")
+os.link = _no_links
+"""
+
+#: argv: folder, rounds. In each round it waits for ``go_<n>``, tries to hold ``exp_<n>``,
+#: says "held" or the refusal's class name, waits until every computer has answered, and
+#: then says whether it still holds.
+_ROUNDS_TAKER = """
+import os, sys, time
+from pathlib import Path
+from detail.storage import experiment_lock as el
+root, rounds, me = Path(sys.argv[1]), int(sys.argv[2]), el.computer_id()
+def wait(path):
+    while not path.exists():
+        time.sleep(0.0005)
+def say(name, text):
+    part = root / f"{name}_{me}.part"
+    part.write_text(text, encoding="utf-8")
+    os.replace(part, root / f"{name}_{me}")
+say("ready", "1")
+for n in range(rounds):
+    wait(root / f"go_{n}")
+    try:
+        el.hold(root / f"exp_{n}")
+        said = "held"
+    except el.ExperimentInUseError as exc:
+        said = type(exc).__name__
+    say(f"out_{n}", said)
+    wait(root / f"answered_{n}")
+    say(f"still_{n}", str(el.held_here(root / f"exp_{n}")))
+time.sleep(600)
+"""
+
+#: argv: experiment, out file, "made" file, "write" file. A writer without hard links that
+#: stalls between making ``lock.yaml`` and writing it, until ``write`` is there.
+_SLOW_WRITER = """
+import os, sys, time
+from pathlib import Path
+from detail.storage import experiment_lock as el
+exp, out, made, write = sys.argv[1:5]
+real = os.fdopen
+def stalled(fd, *args, **kw):
+    if el._lock_path(Path(exp)).exists():
+        os.fdopen = real
+        Path(made).touch()
+        while not Path(write).exists():
+            time.sleep(0.001)
+    return real(fd, *args, **kw)
+os.fdopen = stalled
+try:
+    el.hold(exp)
+    said = "held"
+except el.ExperimentInUseError as exc:
+    said = type(exc).__name__
+Path(out).write_text(said, encoding="utf-8")
+time.sleep(600)
 """
 
 
@@ -122,8 +186,10 @@ def _kill(proc: subprocess.Popen) -> None:
 def _wait_for(path: Path, proc: subprocess.Popen | None = None) -> str:
     deadline = time.monotonic() + _TIMEOUT_S
     while time.monotonic() < deadline:
-        if path.exists() and path.read_text(encoding="utf-8-sig"):
-            return path.read_text(encoding="utf-8-sig")
+        # Windows refuses the read while the child moves its answer into place.
+        with contextlib.suppress(FileNotFoundError, PermissionError):
+            if said := path.read_text(encoding="utf-8-sig"):
+                return said
         if proc is not None and proc.poll() not in (None, 0):
             raise AssertionError(f"child failed: {proc.stdout.read().decode()}")
         time.sleep(0.01)
@@ -275,3 +341,101 @@ def test_a_holder_taken_by_force_has_stopped_before_the_taker_returns(
     assert work.stat().st_size == size, "the old holder wrote after the taker returned"
     assert _lock(exp)["computer_id"] == "aaaaaaaaaaaa"
     assert proc.wait(timeout=30) == 0
+
+
+_COMPUTERS = ("bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd")
+_ROUNDS = 25
+
+
+@pytest.mark.parametrize("links", [True, False], ids=["hard-links", "no-hard-links"])
+def test_computers_taking_the_same_abandoned_file_exactly_one_holds(
+    tmp_path, children, links
+):
+    """A ``lock.yaml`` left empty by a process that stopped. Every computer judges it at
+    the same moment, and whoever renames second renames the winner's fresh lock."""
+    then = time.time() - el.LOCK_STALE_AFTER_S - 60
+    for n in range(_ROUNDS):
+        folder = tmp_path / f"exp_{n}" / el.LOCK_DIRNAME
+        folder.mkdir(parents=True)
+        (folder / el.LOCK_FILENAME).write_bytes(b"")
+        os.utime(folder / el.LOCK_FILENAME, (then, then))
+    script = _ROUNDS_TAKER if links else _NO_LINKS + _ROUNDS_TAKER
+    procs = [
+        _child(script, tmp_path, _ROUNDS, computer=computer, children=children)
+        for computer in _COMPUTERS
+    ]
+
+    def answers(name):
+        return [
+            _wait_for(tmp_path / f"{name}_{computer}", proc)
+            for computer, proc in zip(_COMPUTERS, procs)
+        ]
+
+    answers("ready")
+    for n in range(_ROUNDS):
+        (tmp_path / f"go_{n}").touch()
+        said = answers(f"out_{n}")
+        (tmp_path / f"answered_{n}").touch()
+        still = answers(f"still_{n}")
+        assert said.count("held") == 1, (n, said)
+        assert set(said) <= {"held", "ExperimentInUseError"}, (n, said)
+        assert [answer == "held" for answer in said] == [
+            answer == "True" for answer in still
+        ], (n, said, still)
+        exp = tmp_path / f"exp_{n}"
+        assert _lock(exp)["computer_id"] == _COMPUTERS[said.index("held")]
+        assert not el._moved_locks(exp)
+
+
+@pytest.mark.parametrize("when", ["before-the-rename", "after-the-take-over"])
+def test_a_writer_that_finishes_late_and_a_taker_never_both_hold(
+    exp, tmp_path, children, monkeypatch, when
+):
+    """Without hard links the lock is made and then written, by a computer that stalled in
+    between for longer than ``LOCK_STALE_AFTER_S``. Written before the taker's rename, the
+    taker finds its text and puts it back; written after, the writer finds another lock.
+    """
+    out, made, write = (tmp_path / name for name in ("out", "made", "write"))
+    writer = _child(
+        _NO_LINKS + _SLOW_WRITER,
+        exp,
+        out,
+        made,
+        write,
+        computer="bbbbbbbbbbbb",
+        children=children,
+    )
+    deadline = time.monotonic() + _TIMEOUT_S
+    while not made.exists():
+        assert writer.poll() is None and time.monotonic() < deadline
+        time.sleep(0.01)
+    path = el._lock_path(exp)
+    then = time.time() - el.LOCK_STALE_AFTER_S - 60
+    os.utime(path, (then, then))
+
+    real_rename = os.rename
+
+    def rename(source, target):
+        monkeypatch.setattr(el.os, "rename", real_rename)
+        write.touch()
+        while not path.read_bytes():  # the writer's text is in the file
+            time.sleep(0.001)
+        real_rename(source, target)
+
+    if when == "before-the-rename":
+        monkeypatch.setattr(el.os, "rename", rename)
+    try:
+        el.hold(exp)
+        taken = True
+    except el.ExperimentInUseError:
+        taken = False
+    write.touch()
+    said = _wait_for(out, writer)
+    assert taken is not (said == "held"), (taken, said)
+    if when == "before-the-rename":
+        assert not taken
+    elif os.name != "nt":  # Windows refuses to rename a file the writer has open
+        assert taken
+    assert el.held_here(exp) is taken
+    assert _lock(exp)["computer_id"] == ("aaaaaaaaaaaa" if taken else "bbbbbbbbbbbb")
+    assert not el._moved_locks(exp)

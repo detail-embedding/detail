@@ -28,14 +28,17 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import errno
 import json
 import os
 import pathlib
 import textwrap
+import types
 
 import pytest
 import yaml
 
+from detail.core import atomic
 from detail.core import formats
 from detail.core import records
 from detail.core.dataclasses import JobStatus
@@ -728,6 +731,27 @@ def test_an_exclusive_create_of_a_value_that_is_not_plain_data_leaves_no_file(tm
     with pytest.raises(yaml.representer.RepresenterError):
         records.create_record_exclusive(path, "experiment_lock", {"token": object()})
     assert not path.exists()
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["at-once", "much-later"])
+def test_an_exclusive_create_that_fails_takes_its_own_file_away(
+    tmp_path, monkeypatch, late
+):
+    """A full disk left the file there, empty, and no later create replaced it. Long
+    after it was made the file may be another process's, and is left alone."""
+    path = tmp_path / "lock.yaml"
+    clock = iter([0.0, 3600.0 if late else 1.0])
+
+    def full(_fd):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(atomic.os, "fsync", full)
+    monkeypatch.setattr(
+        atomic, "time", types.SimpleNamespace(monotonic=lambda: next(clock))
+    )
+    with pytest.raises(OSError, match="No space left"):
+        records.create_record_exclusive(path, "experiment_lock", {"token": "t"})
+    assert path.exists() is late
 
 
 def test_an_exclusive_create_is_for_yaml_records_only(tmp_path):
