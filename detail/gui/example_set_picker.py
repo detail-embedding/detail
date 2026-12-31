@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (
 
 from detail.api import skeletons as library
 from detail.core.examples import ExampleSet
+from detail.gui.deleting import run_delete
 from detail.gui.dialog import Dialog
 from detail.gui.sizing import lines, set_available
 from detail.gui.workers import BackgroundCall
@@ -345,11 +346,15 @@ class ExampleSetPicker(QWidget):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self._experiment.delete_example_set(set_id)
-        except (FileNotFoundError, ValueError) as exc:
-            QMessageBox.warning(self, "Delete example set", str(exc))
-            return
-        self._last = None
-        self._pending_select = None
-        self.refresh()
+
+        def deleted() -> None:
+            self._last = None
+            self._pending_select = None
+            self.refresh()
+
+        run_delete(
+            self,
+            "Delete example set",
+            lambda: self._experiment.delete_example_set(set_id),
+            deleted,
+        )

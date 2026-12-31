@@ -14,7 +14,6 @@ Same discipline as every sibling store: discovered by scanning ``comparisons/``,
 with ``schema_version`` first, never a central mutable list.
 """
 
-import shutil
 from pathlib import Path
 
 
@@ -22,6 +21,7 @@ from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
 from detail.storage import records
+from detail.storage import removal
 
 COMPARISON_FILENAME = "comparison.yaml"
 
@@ -82,4 +82,4 @@ def delete_comparison(experiment_dir: Path | str, comparison_id: str) -> None:
     """
     cdir = comparison_dir(experiment_dir, comparison_id)
     if cdir.is_dir():
-        shutil.rmtree(cdir)
+        removal.remove_folder(cdir, f"comparison {comparison_id}")

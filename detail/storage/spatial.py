@@ -14,7 +14,6 @@ polygons (``>= 3`` vertices).
 
 import csv
 import math
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +26,7 @@ from detail.storage import dirscan
 from detail.storage import id_allocator
 from detail.storage import locations
 from detail.storage import recording as recording_store
+from detail.storage import removal
 from detail.storage import user_tables
 
 KEYFRAMES_FILENAME = "keyframes.csv"
@@ -309,15 +309,21 @@ def delete_def(recording_dir: Path | str, kind: str, def_id: str) -> None:
     """Remove a definition's keyframes dir + its ``recording.yaml`` entry
     (idempotent). Already-computed runs are unaffected — the polygon was applied
     at run time."""
+    delete_defs(recording_dir, kind, [def_id])
+
+
+def delete_defs(recording_dir: Path | str, kind: str, def_ids: list[str]) -> None:
+    """:func:`delete_def` for several at once: all of them go, or none does."""
     k = _kind(kind)
-    ddir = _def_dir(recording_dir, kind, def_id)
-    if ddir.is_dir():
-        shutil.rmtree(ddir)
 
     def change(data: dict) -> None:
-        data[k.dirname] = [e for e in data.get(k.dirname, []) if e.get("id") != def_id]
+        data[k.dirname] = [
+            e for e in data.get(k.dirname, []) if e.get("id") not in def_ids
+        ]
 
-    recording_store.update_recording(recording_dir, change)
+    with removal.removing(f"the {k.plural}") as r:
+        r.outputs(*(_def_dir(recording_dir, kind, each) for each in def_ids))
+        recording_store.update_recording(recording_dir, change)
 
 
 # --------------------------------------------------------------------------- #
@@ -403,8 +409,9 @@ def _replace_defs(
     # New ids are claimed while the old definitions still exist, so even a recording with no
     # mark yet (made before it existed) cannot hand a new region a kept region's id.
     new_ids = [kept or next_id(recording_dir, kind) for kept, *_ in prepared]
-    for entry in list_defs(recording_dir, kind):
-        delete_def(recording_dir, kind, entry["id"])
+    # In one step: a keyframes file open in another program refuses the save, and it must
+    # not have deleted the regions before it by then.
+    delete_defs(recording_dir, kind, [e["id"] for e in list_defs(recording_dir, kind)])
     for def_id, (_kept, name, keyframes, active, n_vertices) in zip(new_ids, prepared):
         write_keyframes(recording_dir, kind, def_id, keyframes)
         append_to_manifest(recording_dir, kind, def_id, name, n_vertices, active)

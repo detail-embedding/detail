@@ -28,6 +28,7 @@ pytest.importorskip("PyQt6")
 from PyQt6.QtWidgets import QScrollArea  # noqa: E402
 
 from detail.api.experiment import Experiment  # noqa: E402
+from tests.gui.conftest import drain_busy_calls  # noqa: E402
 
 DATA_TXT = """\
 Start Date: 02/16/26
@@ -1151,6 +1152,7 @@ def test_a_sorted_streams_table_acts_on_the_stream_the_row_shows(
 
     monkeypatch.setattr(QMessageBox, "question", _confirm)
     page._delete_stream()
+    drain_busy_calls(qapp)
     assert "'apple'" in asked[0]
     remaining = [s["name"] for s in recording.streams]
     assert remaining == ["zebra", "mango"]

@@ -57,6 +57,7 @@ from detail.storage import id_allocator
 from detail.storage import integrity
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
+from detail.storage import removal
 from detail.storage import spatial as spatial_store
 from detail.storage import stream_presets
 from detail.storage import unreadable_items
@@ -790,8 +791,7 @@ class Recording:
                 f"cannot edit/clear arena(s) used by tracking runs: {detail} "
                 "— delete those runs first"
             )
-        for arena in arenas:
-            spatial_store.delete_arena(self.dir, arena["id"])
+        spatial_store.delete_defs(self.dir, "arena", [a["id"] for a in arenas])
 
     def delete_arena(self, arena_id: str) -> None:
         """Remove a single arena (keyframes + recording.yaml entry). Already-computed
@@ -2456,10 +2456,19 @@ class Recording:
         Idempotent: a missing directory or entry is skipped. A run this Detail cannot
         read is deleted too: a delete never waits on the version that made it.
         """
+        with removal.removing(f"run {run_id}") as deleting:
+            deleting.outputs(self.run_output_dir(module_id, run_id))
+            self.forget_run(module_id, run_id)
+
+    def run_output_dir(self, module_id: str, run_id: str) -> Path:
+        """Where a per-recording run's output is, or would be."""
         module = _module_owning_output(module_id)
-        out_dir = self.dir / module.output_path(run_id).rstrip("/")
-        if out_dir.is_dir():
-            shutil.rmtree(out_dir)
+        return self.dir / module.output_path(run_id).rstrip("/")
+
+    def forget_run(self, module_id: str, run_id: str) -> None:
+        """Take a per-recording run out of recording.yaml, for a delete that removes its
+        output itself (idempotent)."""
+        module = _module_owning_output(module_id)
         recording_store.remove_run_entry(self.dir, module.runs_key, run_id)
 
     def cancel_run(self, module_id: str, run_id: str) -> str:

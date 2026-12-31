@@ -22,6 +22,7 @@ from detail.storage import models as models_store  # noqa: E402
 from detail.storage import runs as runs_store  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
 from tests.gui.launches import answered  # noqa: E402
+from tests.gui.conftest import drain_busy_calls  # noqa: E402
 
 
 def _experiment_with_run(tmp_path):
@@ -412,6 +413,7 @@ def test_dataset_detail_delete_button_calls_api_and_navigates(
         experiment, "dataset_001", on_deleted=lambda: navigated.setdefault("nav", True)
     )
     page._delete()
+    drain_busy_calls(qapp)
     assert called["id"] == "dataset_001"
     assert navigated.get("nav") is True
 
@@ -437,6 +439,7 @@ def test_model_detail_delete_button_calls_api_and_navigates(
         experiment, "model_001", on_deleted=lambda: navigated.setdefault("nav", True)
     )
     page._delete()
+    drain_busy_calls(qapp)
     assert called["id"] == "model_001"
     assert navigated.get("nav") is True
 

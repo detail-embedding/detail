@@ -23,7 +23,6 @@ Nothing here knows about dependents: whether a skeleton may change is the API's 
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 
@@ -34,6 +33,7 @@ from detail.models.hf_access import model_cache_dir
 from detail.storage import dirscan
 from detail.storage import id_allocator
 from detail.storage import records
+from detail.storage import removal
 
 FILENAME = "skeleton.yaml"
 ID_PREFIX = "sk"
@@ -106,7 +106,7 @@ def create(name: str, skeleton: Skeleton, *, derived_from: str | None = None) ->
 
 def remove(skeleton_id: str) -> None:
     """Delete one skeleton's directory (idempotent)."""
-    shutil.rmtree(skeleton_dir(skeleton_id), ignore_errors=True)
+    removal.remove_folder(skeleton_dir(skeleton_id), f"skeleton {skeleton_id}")
 
 
 def find_by_digest(digest: str) -> dict | None:

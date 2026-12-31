@@ -6,10 +6,10 @@ in callers (Tenet 2).
 """
 
 import contextlib
+import functools
 import logging
 import os
 import re
-import shutil
 import threading
 import time
 
@@ -105,6 +105,7 @@ from detail.storage import notes as notes_store
 from detail.storage import owner_file
 from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
+from detail.storage import removal
 from detail.storage import runs as runs_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
@@ -3123,10 +3124,7 @@ class Experiment:
                 f"cannot delete recording {recording_id!r} while a run is using it — "
                 "cancel it or let it finish first:\n" + "\n".join(blockers)
             )
-        shutil.rmtree(sdir)
-        metadata_store.remove_row(
-            self._dir, recording_id
-        )  # prune its grouping vars (§11)
+        pruned, emptied = [], []
         for record in runs_store.list_runs(self._dir):
             per = record.get("per_recording", {})
             planned = list(record.get("recording_ids") or [])
@@ -3136,9 +3134,19 @@ class Experiment:
             record["recording_ids"] = [sid for sid in planned if sid != recording_id]
             if per or record["recording_ids"]:
                 record["per_recording"] = per
-                runs_store.write_run(self._dir, record["id"], record)
+                pruned.append(record)
             else:
-                runs_store.delete_run(self._dir, record["id"])
+                emptied.append(runs_store.run_dir(self._dir, record["id"]))
+        name = self.recording_names().get(recording_id, recording_id)
+        with removal.removing(f"recording {name}") as r:
+            r.own_folder(*emptied, sdir)
+            r.gone_before = "its place in the runs and its grouping variables"
+            for record in pruned:
+                folder = runs_store.run_dir(self._dir, record["id"])
+                with r.restorable(folder / runs_store.RUN_FILENAME):
+                    runs_store.write_run(self._dir, record["id"], record)
+            # Last, so nothing after it can fail and ask for it back.
+            metadata_store.remove_row(self._dir, recording_id)  # grouping vars (§11)
 
     def _active_runs_reading(self, recording_id: str) -> list[str]:
         """One line per run still using ``recording_id`` — empty when it may be deleted.
@@ -3223,11 +3231,14 @@ class Experiment:
         if not self._dir.is_dir():
             raise FileNotFoundError(f"experiment not found: {self._dir}")
         experiment_lock.refuse_if_held_elsewhere(self._dir)
-        shutil.rmtree(self._dir)
-        # The lock folder went with it. A hold this process had is let go (nothing to
-        # write), or the next experiment made at this path would wait for that lock.yaml
-        # to come back (`UNREADABLE_WAIT_S`), as after an import that replaces one.
-        experiment_lock.release(self._dir)
+        with removal.removing(f"experiment {self._dir.name}") as r:
+            r.own_folder(self._dir)
+            # The lock folder goes with it. A hold this process had is let go (nothing to
+            # write), or the next experiment made at this path would wait for that
+            # lock.yaml to come back (`UNREADABLE_WAIT_S`), as after an import that
+            # replaces one. Before the files are cleared: that can take minutes, and the
+            # keeper would find the folder gone meanwhile.
+            r.when_gone(lambda: experiment_lock.release(self._dir))
 
     # --- Processing runs over a recording selection (§15) --------------------- #
     def run_processing(
@@ -4650,6 +4661,7 @@ class Experiment:
             FileNotFoundError: If no such run record exists.
             ValueError: If the run is still active, or a downstream run depends on it.
                 A per-recording run this Detail cannot read does not stop the delete.
+            ItemInUseError: A file of the run is open somewhere; nothing was deleted.
         """
         record = runs_store.read_run(self._dir, run_id)
         if record.get("status") in ACTIVE_STATUSES:
@@ -4683,11 +4695,24 @@ class Experiment:
                 + "\n".join(active)
             )
 
-        for recording_id, info in per_recording.items():
-            stage_run_id = info.get("run_id")
-            if stage_run_id is not None:
-                self.get_recording(recording_id).delete_run(module_id, stage_run_id)
-        runs_store.delete_run(self._dir, run_id)
+        made = [
+            (self.get_recording(recording_id), info["run_id"])
+            for recording_id, info in per_recording.items()
+            if info.get("run_id") is not None
+        ]
+        # Everything moves aside before anything is forgotten, and the run's own folder,
+        # which is what lists it, goes last (`storage/removal.py`).
+        with removal.removing(f"run {run_id}") as deleting:
+            deleting.own_folder(runs_store.run_dir(self._dir, run_id))
+            deleting.outputs(
+                *(rec.run_output_dir(module_id, stage) for rec, stage in made)
+            )
+            for rec, stage in made:
+                with deleting.restorable(
+                    rec.dir / recording_store.RECORDING_FILENAME,
+                    functools.partial(recording_store.recording_lock, rec.dir),
+                ):
+                    rec.forget_run(module_id, stage)
 
     def _active_analysis_blockers(
         self, module_id: str, per_recording: dict

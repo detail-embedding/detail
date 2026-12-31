@@ -8,7 +8,6 @@ manifest plus whatever output the tool wrote (e.g. a ``detections.zarr``). Run i
 unique across the whole tools workspace, so a single id names a run without its tool.
 """
 
-import shutil
 from pathlib import Path
 
 
@@ -16,6 +15,7 @@ from detail.storage import dirscan
 from detail.storage import id_allocator
 from detail.storage import locations
 from detail.storage import records
+from detail.storage import removal
 
 RUN_FILENAME = "tool.yaml"
 #: The running process's owner file (``storage/owner_file.py``), beside ``tool.yaml`` while the
@@ -107,7 +107,7 @@ def delete_tool_run(run_id: str) -> None:
     """Remove a tool-run directory by id (idempotent)."""
     rdir = find_run_dir(run_id)
     if rdir is not None:
-        shutil.rmtree(rdir)
+        removal.remove_folder(rdir, f"tool run {run_id}")
 
 
 def list_tool_runs(tool_id: str | None = None) -> list[dict]:
