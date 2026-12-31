@@ -980,7 +980,10 @@ class Scene:
         and at the processes."""
         queue = self.queue()
         processes = self.processes()
-        return {case: _read(self, case, queue, processes) for case in cases}
+        # One wait for them all: after a restart every lock is a killed process's, and a
+        # wait for each of 24 cases took the scene past the two minutes a test has.
+        settled_at = time.monotonic() + LET_GO_S
+        return {case: _read(self, case, queue, processes, settled_at) for case in cases}
 
     def copy_keys(self) -> list[str]:
         """The copies of Detail's code in the scene's copies folder, by key."""
@@ -1091,7 +1094,9 @@ def _holders(experiment: Path) -> list[str]:
     return sorted(kinds)
 
 
-def _read(scene: Scene, case: Case, queue: dict, processes: dict) -> Reading:
+def _read(
+    scene: Scene, case: Case, queue: dict, processes: dict, settled_at: float
+) -> Reading:
     experiment = case.experiment
     entry = scene.entry(case.entry_id, queue)
     taken = set()
@@ -1155,8 +1160,7 @@ def _read(scene: Scene, case: Case, queue: dict, processes: dict) -> Reading:
     holder = experiment_lock.read_holder(experiment)
     # A process that lets go deletes its holder file and then marks the lock, so a
     # reading can fall between the two. One that was killed never marks it: that is
-    # looked at again for a while, and then believed.
-    settled_at = time.monotonic() + LET_GO_S
+    # looked at again until ``settled_at``, and then believed.
     while (
         holder is not None
         and not holder.released
