@@ -19,8 +19,11 @@ item by a file in its folder sees it.
 
 **The order**, for an item that is more than its own folder (:class:`Removal`):
 
-1. ask whether the item's own folder can move, by renaming it to its own name, which Windows
-   refuses while a file in it is open and which changes nothing;
+1. ask whether the item's own folder can move: by renaming it to its own name, which Windows
+   refuses while a file in it is open and which changes nothing; and on Linux and macOS,
+   where that name change needs no permission and an open file stops nothing, by asking
+   whether this account may change the folder and the one it is in (a colleague's run in a
+   shared folder);
 2. move aside, as ``.removing-``, what the item's records name (a run's output in each
    recording);
 3. update the records;
@@ -36,6 +39,7 @@ import logging
 import os
 import secrets
 import shutil
+import stat
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -83,6 +87,9 @@ class Removal:
         for folder in folders:
             self._adopt_leftovers(folder)
             if _exists(folder):
+                self._refuse_what_cannot_move(folder)
+        for folder in folders:
+            if _exists(folder):
                 self._moved.append(self._aside(folder))
 
     def own_folder(self, folder: Path) -> None:
@@ -91,7 +98,7 @@ class Removal:
         self._adopt_leftovers(folder)
         self._last = folder
         if _exists(folder):
-            self._refuse_a_link(folder)
+            self._refuse_what_cannot_move(folder)
             try:
                 self._retried(lambda: os.rename(folder, folder))
             except PermissionError as exc:
@@ -120,12 +127,22 @@ class Removal:
                 clear_leftovers(parent)
 
     # --- one folder ----------------------------------------------------------- #
-    def _refuse_a_link(self, folder: Path) -> None:
+    def _refuse_what_cannot_move(self, folder: Path) -> None:
         if folder.is_symlink() or os.path.isjunction(folder) or os.path.ismount(folder):
             raise ItemInUseError(
                 f"Could not delete {self._what}: {folder} is a link or a mounted drive, not "
                 "a folder of its own. Nothing was deleted. Delete the folder it leads to, "
                 "or remove the link, outside Detail."
+            )
+        blocked = _may_not_change(folder)
+        if blocked is not None:
+            owner = _owner(blocked)
+            whose = f", which belongs to {owner}" if owner else ""
+            ask = f"{owner} or an administrator" if owner else "an administrator"
+            raise ItemInUseError(
+                f"Could not delete {self._what}: your account may not change "
+                f"{blocked}{whose}. Nothing was deleted. Ask {ask} to delete it, or to "
+                "give you write access."
             )
 
     def _holder(self, folder: Path, state: str) -> Path:
@@ -141,12 +158,21 @@ class Removal:
 
     def _aside(self, folder: Path) -> tuple[Path, Path, int]:
         """Move ``folder`` where it can still be put back from."""
-        self._refuse_a_link(folder)
+        self._refuse_what_cannot_move(folder)
         holder = self._holder(folder, REMOVING)
         fd = None
         try:
             fd = os.open(holder / _LOCK_FILENAME, os.O_RDWR | os.O_CREAT, 0o644)
             while not atomic.try_lock(fd):  # another delete is asking whose it is
+                # Or a drive that gives no locks, which never ends (Windows says the same
+                # of both). Without the lock another delete could clear what this one may
+                # still put back.
+                if time.monotonic() >= self._deadline:
+                    raise ItemInUseError(
+                        f"Could not delete {self._what}: the drive it is on "
+                        f"({folder.parent}) did not let Detail lock a file. Nothing was "
+                        "deleted. Try again, or delete it from another computer."
+                    )
                 time.sleep(_RETRY_DELAY_S)
             self._move(folder, holder)
         except BaseException:
@@ -158,7 +184,7 @@ class Removal:
 
     def _gone(self, folder: Path) -> None:
         """Move ``folder`` for good: this one rename is the delete."""
-        self._refuse_a_link(folder)
+        self._refuse_what_cannot_move(folder)
         holder = self._holder(folder, REMOVED)
         try:
             self._move(folder, holder)
@@ -211,10 +237,17 @@ class Removal:
     # --- the words ------------------------------------------------------------ #
     def _in_use(self, folder: Path) -> str:
         name = _open_file(folder)
-        which = f" ({name})" if name else ""
+        if name is not None:
+            return (
+                f"Could not delete {self._what}: a file in it is open in another window or "
+                f"program ({name}). Nothing was deleted. Close it and try again."
+            )
+        # The same refusal means either, and the search may have run out of time.
         return (
             f"Could not delete {self._what}: a file in it is open in another window or "
-            f"program{which}. Nothing was deleted. Close it and try again."
+            f"program, or your account may not change its folder ({folder}). Nothing was "
+            "deleted. Close what is using it, or check the folder's permissions, and try "
+            "again."
         )
 
     def _not_put_back(self, failed: list[tuple[Path, Path]]) -> str:
@@ -274,9 +307,35 @@ def clear_leftovers(parent: Path) -> None:
     for holder in _holders(parent, REMOVED):
         shutil.rmtree(holder, ignore_errors=True)
         if holder.exists():
-            _log.info(
-                "%s could not be cleared yet; the next delete tries again", holder
+            _log.warning(
+                "deleted, but its files still take up space: %s could not be cleared. The "
+                "next delete in this folder tries again; if it stays, delete it by hand",
+                holder,
             )
+
+
+def _may_not_change(folder: Path) -> Path | None:
+    """The folder whose permissions keep this account from moving ``folder``: itself, or
+    the one it is in. ``None`` when nothing does, and on Windows, where only trying tells.
+    """
+    if os.name == "nt":
+        return None
+    parent = folder.parent
+    for each in (parent, folder):
+        if not os.access(each, os.W_OK | os.X_OK):
+            return each
+    # A shared folder with the sticky bit: only an owner may move what is in it.
+    held = parent.stat()
+    if held.st_mode & stat.S_ISVTX:
+        if os.geteuid() not in (0, held.st_uid, folder.stat().st_uid):
+            return folder
+    return None
+
+
+def _owner(folder: Path) -> str | None:
+    with contextlib.suppress(OSError, KeyError, NotImplementedError):
+        return folder.owner()
+    return None
 
 
 def _exists(folder: Path) -> bool:
