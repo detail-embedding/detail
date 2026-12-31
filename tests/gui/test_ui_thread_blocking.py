@@ -178,11 +178,19 @@ _SEAMS = (
     "labelled_runs(",
     # The launches (the third class above). The first seven are what the four fit windows
     # and the model and distill pages' Resume call. `.distill(` is dotted so that it is not
-    # also `resume_distill(`, `cancel_distill(` and `delete_distill(`.
+    # also `resume_distill(`, `cancel_distill(` and `delete_distill(`, which is above.
     # `start_keypoint_distill(` is the keypoint form's own call of `distill_keypoints`: a
     # seam too, or the Distill window's keypoint branch could call it inside the click, hidden
     # behind the comment on the one line that makes the launch. The last five were already
     # off the UI thread, or are called by no window.
+    # Deleting an item of an experiment waits up to a second for a file that is about to be
+    # closed, and clears the item's files (`storage/removal.py`): through `run_delete`.
+    "_experiment.delete_run(",
+    "_experiment.delete_dataset(",
+    "_experiment.delete_export(",
+    "_experiment.delete_model(",
+    "_experiment.delete_distill(",
+    "_experiment.delete_analysis(",
     "generate_dataset(",
     "label_dataset(",
     "train_model(",
@@ -378,7 +386,7 @@ def test_the_scan_would_catch_an_inline_launch():
     )
     # nor on the other calls that end in `distill(`, which start nothing.
     assert (
-        _seams_in("            self._experiment.delete_distill(self._run_id)") == set()
+        _seams_in("            self._experiment.cancel_distill(self._run_id)") == set()
     )
 
 

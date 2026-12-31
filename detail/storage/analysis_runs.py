@@ -15,7 +15,6 @@ reads it, so a plain truncating write would let a reader see a torn/empty file
 datasets/models stores predate the rule and are borderline, not a template here).
 """
 
-import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,7 @@ from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
 from detail.storage import records
+from detail.storage import removal
 
 ANALYSIS_FILENAME = "analysis.yaml"
 
@@ -205,4 +205,6 @@ def set_artifact_stale(run_dir: Path | str, stale: bool) -> None:
 def delete_analysis(experiment_dir: Path | str, run_id: str) -> None:
     """Remove an analysis run's directory and everything it owns. Idempotent — a
     missing directory is a no-op (the store owns its dir ops, like runs)."""
-    shutil.rmtree(analysis_dir(experiment_dir, run_id), ignore_errors=True)
+    removal.remove_folder(
+        analysis_dir(experiment_dir, run_id), f"analysis run {run_id}"
+    )

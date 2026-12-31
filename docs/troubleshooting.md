@@ -21,6 +21,20 @@ One file of that item is damaged, or a newer Detail made it. The rest of the exp
 - *Made by a newer Detail*: update Detail on this computer.
 - *Cannot be read*, with a line number: the file is damaged. Restore it from a backup, or delete the item and make it again.
 
+## Could not delete: a file is open in another window or program {#delete-refused}
+
+`Could not delete run run_003: a file in it is open in another window or program (worker.log). Nothing was deleted. Close it and try again.` Windows does not let a program delete a file that another one has open. Detail deletes all of an item or none of it, so the run is still complete.
+
+- Close the file named in parentheses: a log in an editor, a table in Excel, or the item's folder in a terminal. Then delete again.
+- If you find nothing open, wait a minute and try again: a backup, a sync program or a virus scanner may have been reading the file.
+- *a file in it is open in another window or program, or your account may not change its folder*: Detail found no open file in the time it looks. If nothing has the folder open, look at the folder's permissions.
+- *your account may not change `<folder>`, which belongs to `<name>`*: the item is someone else's in a shared folder. Ask them or an administrator to delete it, or to give you write access.
+- *the drive it is on did not let Detail lock a file*: some network drives do not support locks. Delete the item from a computer that has the folder on its own disk.
+- *Deleted what run run_003 had made, but not run run_003 itself*: its outputs are gone and the run is still listed. Delete it again.
+- *Part of it could not be put back*: the message says which folder is where. Close what is using it, then delete the item again, or move the folder back by hand.
+
+A folder whose name starts with `.removed-` or `.removing-` inside an experiment is left from a delete. Detail does not list, export or check it, and clears it at a later delete. One that stays holds a file your account may not delete, and still takes up space: `.removed-` folders can be deleted by hand at any time.
+
 ## This experiment is in use on another computer {#in-use}
 
 An experiment is open on one computer at a time, so that two computers never write to it at once. The message names the computer that has it and since when.

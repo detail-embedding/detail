@@ -556,6 +556,10 @@ _HEAVY_IMPORTS = {
 #: is about time and an unmeasured "it is fine" is how the promise erodes. Checked against
 #: the live scan, so an entry that stops being tripped fails.
 UNIT_EXEMPTIONS = {
+    "tests/api/test_run_delete.py": (
+        "one short child process per case: a delete whose process dies is the case, and a "
+        "process cannot die in its own test"
+    ),
     "tests/api/test_put_video_back.py": "cv2.VideoWriter writes 32x24 stub clips of 5 to 9 "
     "frames, because putting a video back reads a real file's frame times and copies it; the "
     "16 tests take about 4 s together.",
