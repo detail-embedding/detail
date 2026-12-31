@@ -3141,8 +3141,13 @@ class Experiment:
             r.own_folder(*emptied, sdir)
             r.gone_before = "its place in the runs and its grouping variables"
             for record in pruned:
-                runs_store.write_run(self._dir, record["id"], record)
-            metadata_store.remove_row(self._dir, recording_id)  # grouping vars (§11)
+                folder = runs_store.run_dir(self._dir, record["id"])
+                with r.editing(folder / runs_store.RUN_FILENAME):
+                    runs_store.write_run(self._dir, record["id"], record)
+            with r.editing(metadata_store.metadata_path(self._dir)):
+                metadata_store.remove_row(
+                    self._dir, recording_id
+                )  # grouping vars (§11)
 
     def _active_runs_reading(self, recording_id: str) -> list[str]:
         """One line per run still using ``recording_id`` — empty when it may be deleted.
@@ -4704,7 +4709,8 @@ class Experiment:
                 *(rec.run_output_dir(module_id, stage) for rec, stage in made)
             )
             for rec, stage in made:
-                rec.forget_run(module_id, stage)
+                with deleting.editing(rec.dir / recording_store.RECORDING_FILENAME):
+                    rec.forget_run(module_id, stage)
 
     def _active_analysis_blockers(
         self, module_id: str, per_recording: dict

@@ -20,6 +20,7 @@ from detail.storage import removal
 from detail.storage import runs
 from detail.storage import skeleton_library
 from detail.storage import streams
+from tests import full_disk
 from tests.api.test_recording_streams import _src_files
 from tests.api.test_run_delete import _run
 from tests.api.test_run_delete import held  # noqa: F401 — a fixture
@@ -259,3 +260,53 @@ def test_an_item_with_a_file_open_stays_whole(tmp_path, held, kind):  # noqa: F8
     assert sorted(os.listdir(folder)) == ["a.txt", "b.txt"]
     delete()
     assert not folder.exists() and _aside(folder.parent) == []
+
+
+# --- a disk that fills up between two records --------------------------------------- #
+def _delete_run(proj):
+    proj.delete_run("run_001")
+
+
+def _delete_recording(proj):
+    proj.delete_recording(proj.recordings[0].id)
+
+
+@pytest.mark.parametrize("delete", [_delete_run, _delete_recording])
+@pytest.mark.parametrize("refused", [0, 1])
+def test_a_record_that_cannot_be_written_puts_everything_back(
+    tmp_path, monkeypatch, delete, refused
+):
+    """The disk has no room for one record. The ones written before it get their text
+    back, so *Nothing was deleted* is true."""
+    proj = Experiment.create("p", tmp_path)
+    _run(proj)
+    metadata.upsert_row(proj.dir, proj.recordings[0].id, {"group": "a"})
+    before = _bytes(proj.dir)
+    with monkeypatch.context() as full:
+        asked = full_disk.fill(full, lambda n: n == refused)
+        with pytest.raises(ItemInUseError) as said:
+            delete(proj)
+    assert refused in asked
+    assert "the disk is full" in str(said.value)
+    assert "Nothing was deleted" in str(said.value)
+    assert _bytes(proj.dir) == before and _aside(proj.dir) == []
+    delete(proj)
+    assert _aside(proj.dir) == []
+
+
+def test_a_record_that_cannot_be_put_back_is_named_and_the_delete_can_finish(
+    tmp_path, monkeypatch
+):
+    proj = Experiment.create("p", tmp_path)
+    outputs, _own = _run(proj)
+    with monkeypatch.context() as full:
+        full_disk.fill(full, lambda n: n >= 1)
+        with pytest.raises(ItemInUseError) as said:
+            _delete_run(proj)
+    assert "Nothing was deleted" not in str(said.value)
+    assert "Its files are all still there" in str(said.value)
+    assert recording_store.RECORDING_FILENAME in str(said.value)
+    assert all(out.is_dir() for out in outputs)
+    assert [r["id"] for r in proj.processing_runs] == ["run_001"]
+    _delete_run(proj)
+    assert proj.processing_runs == [] and not any(out.exists() for out in outputs)
