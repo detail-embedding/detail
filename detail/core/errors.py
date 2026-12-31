@@ -17,6 +17,12 @@ class UserInputError(ValueError):
     """An ordinary input mistake: the message names the thing and says how to fix it."""
 
 
+class ItemInUseError(UserInputError):
+    """An item could not be deleted, because a file in it is open or its folder may not be
+    changed (``storage/removal.py``). The message says why and what became of the item.
+    """
+
+
 class StoredFormatError(UserInputError):
     """A stored file this Detail cannot read as its format (``DESIGN_PLAN.md`` §2).
 

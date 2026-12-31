@@ -60,7 +60,7 @@ _ORPHANS_WITH_REASONS = {
     # callers.
     # #286 builds the queue's actions in two parts. The first is the API: the rest of
     # `Queue`, the sentences both surfaces say, and the listing. The second is the
-    # `detail queue` commands, which call the Start anyway question and its figures. The
+    # `detail queue` commands, which call the one offer of Start anyway. The
     # out-of-memory sentence was the last line here: the three commands that run a model
     # in their own process and the app's window say it now, so nothing of the queue is
     # left in this list.
