@@ -7,6 +7,7 @@ cannot lose a race, be killed, or be taken from. Each child here is a fresh inte
 its own ``DETAIL_COMPUTER_ID``.
 """
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -185,8 +186,10 @@ def _kill(proc: subprocess.Popen) -> None:
 def _wait_for(path: Path, proc: subprocess.Popen | None = None) -> str:
     deadline = time.monotonic() + _TIMEOUT_S
     while time.monotonic() < deadline:
-        if path.exists() and path.read_text(encoding="utf-8-sig"):
-            return path.read_text(encoding="utf-8-sig")
+        # Windows refuses the read while the child moves its answer into place.
+        with contextlib.suppress(FileNotFoundError, PermissionError):
+            if said := path.read_text(encoding="utf-8-sig"):
+                return said
         if proc is not None and proc.poll() not in (None, 0):
             raise AssertionError(f"child failed: {proc.stdout.read().decode()}")
         time.sleep(0.01)

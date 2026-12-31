@@ -548,23 +548,24 @@ def test_a_slow_writer_whose_file_was_taken_does_not_hold(exp, monkeypatch):
     stalls in between finds, once its file is closed, another computer's lock or none.
     """
     _no_hard_links(monkeypatch)
-    real_fsync = os.fsync
     path = el._lock_path(exp)
+    make = core_records.atomic.create_exclusive
 
     for taker in ("another", None):
         path.unlink(missing_ok=True)
 
-        def stalled(fd, taker=taker):
-            real_fsync(fd)
-            if path.exists():  # the lock itself, not the sibling file made first
-                monkeypatch.setattr(core_records.os, "fsync", real_fsync)
-                path.unlink()
-                if taker:
-                    path.write_bytes(b"schema_version: 1\ncomputer_id: x\ntoken: t\n")
+        def taken_meanwhile(made, data, taker=taker):
+            # Once it is closed: Windows lets nobody take a file that is being written,
+            # and what the writer then finds is the same.
+            make(made, data)
+            path.unlink()
+            if taker:
+                path.write_bytes(b"schema_version: 1\ncomputer_id: x\ntoken: t\n")
 
-        monkeypatch.setattr(core_records.os, "fsync", stalled)
-        with pytest.raises(FileExistsError):
-            el._create_lock(exp, HERE, "here-pc")
+        with monkeypatch.context() as stalled:
+            stalled.setattr(core_records.atomic, "create_exclusive", taken_meanwhile)
+            with pytest.raises(FileExistsError):
+                el._create_lock(exp, HERE, "here-pc")
 
 
 @pytest.mark.parametrize("taken", [True, False], ids=["taken-meanwhile", "still-free"])
