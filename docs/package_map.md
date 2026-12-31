@@ -439,7 +439,7 @@ detail/
 │   │                     # backstops and a handle's `waiting`; readers_of is what every delete
 │   │                     # asks first. THE one place of three sentences both surfaces say:
 │   │                     # gpu_memory_text (the run it names from gpu_memory_holder),
-│   │                     # start_anyway_question (figures from start_anyway_figures) and
+│   │                     # start_anyway_offer (the question and the GPU it is about) and
 │   │                     # remove_question. listed_runs is the one read of the queue a
 │   │                     # listing of many runs makes
 │   ├── tools.py          # experiment-free Tools API (§27): list_tools / run_tool / list|read|delete_tool_run

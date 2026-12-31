@@ -94,6 +94,7 @@ from detail.core.errors import UserInputError
 from detail.core.ids import sorted_by_id
 from detail.core.protocols import ModelNotReadyError
 from detail.core.utils import resolve_compute, seconds_to_t_ns
+from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
 from detail.storage import metadata as metadata_store
 from detail.storage import queue_store
@@ -4577,23 +4578,15 @@ def queue_start_anyway(entry: str, experiment_dir: Path | None, yes: bool) -> No
     if experiment_dir is not None:
         _open_experiment(experiment_dir)
     found = _queue_entry(entry, experiment_dir)
+    gpu = None
     if not yes:
-        # ``None`` when the queue does not say the run waits for such a GPU. Then there
-        # is no question to ask, and nothing is sent without it: the scheduler would
-        # take the request for a run that is paused, or in a paused queue, on a GPU
-        # another program uses, whose waiting text says the pause. The sentence is the
-        # one the scheduler refuses with.
-        figures = api_queue.start_anyway_figures(found.id)
-        if figures is None:
-            raise QueueError(
-                f"{found.label} is not waiting for a GPU that another program is "
-                "using."
-            )
-        # The question ends with "Start anyway?", so it is the whole prompt.
-        click.confirm(
-            api_queue.start_anyway_question(found.label, *figures), abort=True
-        )
-    api_queue.Queue.local().start_anyway(found.id)
+        # Refused here in the scheduler's own words when it does not apply. The question
+        # ends with "Start anyway?", so it is the whole prompt; the run may then take the
+        # GPU the question named, and no other.
+        offer = api_queue.start_anyway_offer(found.id)
+        click.confirm(offer.question, abort=True)
+        gpu = offer.gpu_index
+    api_queue.Queue.local().start_anyway(found.id, gpu)
     click.echo(f"start anyway: {_queued_run(found)}")
 
 
@@ -4649,9 +4642,12 @@ def queue_remove(entry: str, experiment_dir: Path | None) -> None:
 
     Nothing is left of a new run: its record is deleted. A run that was retried or
     resumed is put back as it was before, and nothing of it is deleted. Refused for a
-    run that has started or that a restart cut off: cancel that one."""
+    run that has started or that a restart cut off: cancel that one. When it stops
+    midway, the run is listed as being removed: remove it again to finish."""
     found = _queue_entry(entry, experiment_dir)
-    _open_experiment(found.experiment_dir)
+    # With the experiment's folder gone there is nothing to undo, and the entry leaves.
+    if (found.experiment_dir / experiment_store.CONFIG_FILENAME).is_file():
+        _open_experiment(found.experiment_dir)
     api_queue.Queue.local().remove(found.id)
     click.echo(f"removed from the queue: {_queued_run(found)}")
 
@@ -4683,15 +4679,15 @@ def queue_cancel(
             # closed to this computer there is none to name to the queue.
             raise
         # Every cancel tells the queue first (§6): the run's records cannot be written
-        # from here (another computer has the experiment, or its folder is gone), but
-        # nothing more of the run is to start on this computer. ``Queue.cancel`` tells
-        # the queue for exactly this case, then raises the opening's error, which the
-        # line above has already worded for a command.
+        # from here (another computer has the experiment), but nothing more of the run
+        # is to start on this computer. ``Queue.cancel`` tells the queue for exactly
+        # this case, then raises the opening's error, which the line above has already
+        # worded for a command. With the folder gone there is no record to end: it
+        # tells the queue, and that is the whole cancel.
         try:
             api_queue.Queue.local().cancel(found.id)
         except (OSError, ValueError, ExperimentInUseError, ComputerIdError):
             raise refused from None
-        # It opened at this second try: the run is cancelled after all.
         click.echo(f"cancelled: {_queued_run(found)}")
         return
     if recording_ref is None:
