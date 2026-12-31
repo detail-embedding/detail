@@ -56,8 +56,12 @@ from detail.core import atomic
 from detail.core.errors import ItemInUseError
 from detail.core.records import temporary_path
 from detail.storage import dirscan
+from detail.storage import read_cache
 
 _log = logging.getLogger(__name__)
+
+#: Makes the context manager that holds one record's lock.
+_Lock = Callable[[], contextlib.AbstractContextManager]
 
 REMOVING = ".removing-"
 REMOVED = ".removed-"
@@ -103,7 +107,8 @@ class Removal:
         self._what = what
         self._deadline = time.monotonic() + RETRY_S
         self._moved: list[tuple[Path, Path, int]] = []  # original, holder, lock fd
-        self._edited: list[tuple[Path, bytes, bytes | None]] = []  # before, after
+        #: Record, its lock, its text before the edit and after it.
+        self._edited: list[tuple[Path, _Lock, bytes, bytes | None]] = []
         self._last: list[Path] = []
         self._when_gone: list[Callable[[], object]] = []
         self._parents: set[Path] = set()  # where there may be something to clear
@@ -144,17 +149,24 @@ class Removal:
         self._when_gone.append(then)
 
     @contextlib.contextmanager
-    def editing(self, record: Path) -> Iterator[None]:
+    def editing(
+        self, record: Path, lock: _Lock = contextlib.nullcontext
+    ) -> Iterator[None]:
         """Edit one of several records in this block. When a later one cannot be written (a
-        full disk), this one gets its text back, so the item is whole again. A delete that
-        edits a single record needs none of this: that write happens or does not."""
-        before = _text_of(record)
-        try:
-            yield
-        finally:
-            after = _text_of(record)
-            if before is not None and after != before:
-                self._edited.append((record, before, after))
+        full disk, a damaged file), this one gets its text back, so the item is whole again.
+        The last record a delete edits needs none of this: that write happens or does not.
+
+        ``lock`` makes the record's own lock, one the same thread may take again. It is held
+        here and while the text is put back, so no other writer's change is in between.
+        """
+        with lock():
+            before = _text_of(record)
+            try:
+                yield
+            finally:
+                after = _text_of(record)
+                if before is not None and after != before:
+                    self._edited.append((record, lock, before, after))
 
     # --- the two ends --------------------------------------------------------- #
     def undo(self) -> str | None:
@@ -430,15 +442,17 @@ def _text_of(record: Path) -> bytes | None:
         return None
 
 
-def _rewritten(record: Path, before: bytes, after: bytes | None) -> bool:
+def _rewritten(record: Path, lock: _Lock, before: bytes, after: bytes | None) -> bool:
     """Give ``record`` its text ``before`` back; whether it has it. Not when somebody has
     written it since: their change is not ours to undo."""
-    if _text_of(record) != after:
-        return False
     staged = temporary_path(record)
     try:
-        staged.write_bytes(before)
-        atomic.replace(staged, record)
+        with lock():
+            if _text_of(record) != after:
+                return False
+            staged.write_bytes(before)
+            atomic.replace(staged, record)
+            read_cache.forget_document(record)
     except OSError as exc:
         _log.warning("could not put the text of %s back: %s", record, exc)
         with contextlib.suppress(OSError):
