@@ -88,6 +88,8 @@ SURFACE_MODULE = "tests.queue_combination_surface"
 #: Hang detector for one stretch of a scene: every case reaches the next moment in a
 #: few seconds, and a case that has not by then never will.
 WAIT_S = 60.0
+#: How long a process may take between the two steps of letting go of an experiment.
+LET_GO_S = 2.0
 #: And for a whole scene, from its start: past it no wait is longer than a moment, so a
 #: scene in which everything is stuck still ends, with each case's problem written
 #: down, before the suite's own per-test watchdog (``faulthandler_timeout``) ends the
@@ -939,6 +941,16 @@ class Scene:
             return False
         return not look.alive(case) and not _holders(case.experiment)
 
+    def what_it_waited_for_is_free(self, case: Case, look: Look) -> bool:
+        """A condition for :meth:`wait`: everything a waiting case waited for is free.
+        Its blocker has ended, the job that held the only CPU slot has ended, and the
+        scheduler reads the case's GPUs as free."""
+        for blocker in (case.blocker, self._slot_holder):
+            if blocker and self.entry(blocker["entry_id"], look.queue) is not None:
+                return False
+        use = {row["index"]: row["use"] for row in look.queue.get("gpus") or []}
+        return all(use.get(number, "free") == "free" for number in case.gpus)
+
     def wait_until_idle(self, timeout: float = WAIT_S) -> None:
         """Wait until the queue is empty and no process of the scene but its surfaces
         is alive: the scheduler has exited."""
@@ -1137,6 +1149,18 @@ def _read(scene: Scene, case: Case, queue: dict, processes: dict) -> Reading:
         for kind, procs in processes.items()
     }
     holder = experiment_lock.read_holder(experiment)
+    # A process that lets go deletes its holder file and then marks the lock, so a
+    # reading can fall between the two. One that was killed never marks it: that is
+    # looked at again for a while, and then believed.
+    settled_at = time.monotonic() + LET_GO_S
+    while (
+        holder is not None
+        and not holder.released
+        and not _holders(experiment)
+        and time.monotonic() < settled_at
+    ):
+        time.sleep(0.05)
+        holder = experiment_lock.read_holder(experiment)
     return Reading(
         entry=entry,
         gpu_use={number: use.get(number, "missing") for number in case.gpus},
@@ -1223,6 +1247,19 @@ def assert_nothing_left(
         assert reading.released is True, f"{case.name}: the lock was not let go of"
 
 
+def assert_nothing_started(case: Case, reading: Reading) -> None:
+    """The run is in the queue and nothing of it was ever given anything or started:
+    every piece waits with no GPU, no grant and no process, no worker ran in any job
+    folder, no recording lists a run of it, and its record says ``pending``."""
+    assert reading.entry is not None, f"{case.name}: its entry left the queue"
+    for piece in reading.entry["steps"][0]["pieces"]:
+        assert piece["state"] == "waiting" and piece["gpus"] == [], piece
+        assert piece["granted_at"] is None and piece["pid"] is None, piece
+    assert all(job.told == [] for job in reading.jobs), reading.jobs
+    assert all(runs == [] for runs in reading.recordings.values()), reading.recordings
+    assert reading.record["status"] == "pending", reading.record
+
+
 def assert_outputs_only_where_complete(case: Case, reading: Reading) -> None:
     """A job that completed left every file of its step; any other left none."""
     for job in reading.jobs:
@@ -1271,6 +1308,97 @@ def assert_run_complete(case: Case, reading: Reading) -> None:
     assert reading.record["status"] == "complete", (case.name, reading.record)
     assert_pieces_complete(case, reading, case.keys)
     assert_outputs_only_where_complete(case, reading)
+
+
+def assert_ran_again_by_kind(
+    case: Case, before: Reading, end: Reading, cut_off: Iterable[str]
+) -> None:
+    """A run a restart cut off was resumed, and ran again as its kind does
+    (``DESIGN_PLAN.md`` §6 *Restarts*, on the resume): each cut-off recording from
+    its start under a fresh per-recording id; a job that resumes (training) in its
+    own folder; a job that cannot (analysis) as a new run with the same settings.
+
+    Args:
+        before: What the case left while it was cut off, before the resume.
+        end: What it left once the run had ended.
+        cut_off: The pieces the restart cut off.
+    """
+    cut_off = list(cut_off)
+    if case.per_recording:
+        _recordings_ran_again(case, before, end, cut_off)
+    elif case.said["runs_again"]:
+        _ran_again_as_a_new_run(case, end)
+    else:
+        _ran_again_in_its_own_folder(case, before, end)
+
+
+def _recordings_ran_again(
+    case: Case, before: Reading, end: Reading, cut_off: list[str]
+) -> None:
+    """A run over recordings: each cut-off recording ran again from its start under a
+    fresh per-recording id, and its cut-off attempt is ``failed``."""
+    assert end.record["status"] == "complete", end.record
+    assert_pieces_complete(case, end, case.keys)
+    for key in case.keys:
+        earlier, after = before.jobs_of(key), end.jobs_of(key)
+        if key in cut_off and earlier:
+            # It had a job when it was cut off: that one failed, and a new one ran.
+            (cut,), (again_cut, again) = earlier, after
+            assert again_cut.run_dir == cut.run_dir != again.run_dir
+            assert again_cut.status == "failed", again_cut
+            assert again_cut.error == CUT_OFF_RECORDING, again_cut
+            assert [run["status"] for run in end.recordings[key]] == [
+                "failed",
+                "complete",
+            ], end.recordings[key]
+        else:
+            # It had no job yet (its check was running, or it waited), or it had
+            # finished: one job.
+            (only,) = after
+            assert [run["status"] for run in end.recordings[key]] == ["complete"]
+        assert [row["restarted"] for row in after[-1].told] == [False], after[-1]
+    for job in end.jobs:
+        # A cut-off attempt that was finishing had written its file before it was
+        # killed; nothing else that did not complete left one.
+        finishing = case.state == "finishing" and job.key == case.key
+        if job.status != "complete" and not finishing:
+            assert job.outputs == [], job
+
+
+def _ran_again_in_its_own_folder(case: Case, before: Reading, end: Reading) -> None:
+    """A job that resumes (training): the same run, in its own folder, by a worker
+    started with ``--restarted``."""
+    assert sorted(end.records) == [case.run_id], end.records
+    assert_run_complete(case, end)
+    (job,) = end.jobs
+    assert job.run_dir == case.run_dir
+    started_before = [row["restarted"] for row in before.job_of(case.key).told]
+    assert started_before in ([], [False]), started_before
+    assert [row["restarted"] for row in job.told] == [*started_before, True], job
+
+
+def _ran_again_as_a_new_run(case: Case, end: Reading) -> None:
+    """A job that cannot run again into its own folder (analysis): a new run with the
+    same settings, and the cut-off run ``failed``, naming it."""
+    (new_id,) = sorted(set(end.records) - {case.run_id})
+    said = RUN_AGAIN.format(new_id=new_id)
+    cut, again = end.jobs
+    assert Path(cut.run_dir).name == case.run_id and Path(again.run_dir).name == new_id
+    assert (cut.status, cut.error) == ("failed", said), cut
+    assert end.records[case.run_id]["status"] == "failed", end.records
+    assert end.records[case.run_id]["error"] == said, end.records
+    assert again.status == "complete" and again.error is None, again
+    assert again.outputs == sorted(case.said["parts"]), again
+    assert [row["restarted"] for row in again.told] == [True], again
+    assert_job_ran_on_what_it_was_given(case, again)
+    assert end.records[new_id]["status"] == "complete", end.records
+    # The settings are the cut-off run's.
+    same = ("module_id", "recording_ids")
+    assert {k: end.records[new_id][k] for k in same} == {
+        k: end.records[case.run_id][k] for k in same
+    }
+    if case.state != "finishing":
+        assert cut.outputs == [], cut
 
 
 def assert_copy_went_last(scene: Scene, kept: list[str]) -> None:

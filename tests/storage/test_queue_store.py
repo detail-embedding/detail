@@ -128,6 +128,7 @@ def _queue_body(**changes) -> dict:
         "paused_reason": None,
         "paused_at": None,
         "rebuilt_at": None,
+        "rebuilt_from_nothing": False,
         "settings": {"cpu_slots": 2},
         "gpus": [],
         "gpu_reading": {"state": "none", "error": None},
@@ -1747,8 +1748,9 @@ def test_a_cancel_from_a_process_whose_code_changed_returns_false_and_raises_not
     started, monkeypatch
 ):
     """No scheduler runs, none can be started from this process's code, and the send
-    says so (``CodeChangedError``). That must not stop a cancel either: the caller goes
-    on to write the run's cancel marker. Nothing was sent, so no request is left."""
+    says so (``CodeChangedError``). That must not stop a cancel of a whole entry: the
+    caller goes on to write the run's cancel marker. Nothing was sent, so no request is
+    left. (One recording of an entry is the test below.)"""
 
     def changed():
         raise CodeChangedError("Detail was updated. Restart Detail to start new runs.")
@@ -1759,7 +1761,25 @@ def test_a_cancel_from_a_process_whose_code_changed_returns_false_and_raises_not
     with pytest.raises(CodeChangedError):
         queue_store.ask("cancel", {"entry_id": "q3f9a1c"})  # the send does raise
     assert queue_store.tell_cancel("q3f9a1c") is False
-    assert queue_store.tell_cancel("q3f9a1c", recording_id="recording_002") is False
+    assert started == [] and _requests() == []
+
+
+def test_a_one_recording_cancel_from_a_process_whose_code_changed_is_an_error(
+    started, monkeypatch
+):
+    """The same send, for one recording of a run that goes on. Nothing was sent, and
+    nothing else keeps that recording from starting once a scheduler runs again: the
+    caller is told, where a ``False`` that nothing reads lost the cancel."""
+
+    def changed():
+        raise CodeChangedError("Detail was updated. Restart Detail to start new runs.")
+
+    monkeypatch.setattr(queue_store, "ensure_scheduler", _ENSURE_SCHEDULER)
+    monkeypatch.setattr(code_copies.codefiles, "require_unchanged", changed)
+    monkeypatch.setattr(code_copies, "current_copy", lambda: None)
+    with pytest.raises(CodeChangedError) as refused:
+        queue_store.tell_cancel("q3f9a1c", recording_id="recording_002")
+    assert str(refused.value) == "Detail was updated. Restart Detail to start new runs."
     assert started == [] and _requests() == []
 
 

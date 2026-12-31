@@ -240,18 +240,61 @@ def process_is_ours(pid: int, mark: str) -> bool:
 def _runs_in(pid: int, run_dir: Path) -> bool | None:
     """Whether process ``pid`` is a worker or a coordinator of ``run_dir``: it has that
     folder, whole, as one of its arguments (``… detail.executor.worker <run_dir>``).
-    ``None`` when its command line could not be read.
+    ``None`` when that could not be told: its command line could not be read, or it
+    is a worker run again whose first folder says nothing (:func:`_run_again_in`).
 
     The whole argument, so a program that has a file of the folder open (``tail -f
     <run_dir>/worker.log``), and the run whose folder's name only starts the same, are
-    not taken for it."""
+    not taken for it.
+
+    **A job run again after a restart is its new run's process too.** Its worker was
+    started on the cut-off run's folder and carries on in the new run's, where it
+    writes its pid (``executor/worker.py::_run_again``). Its command line cannot
+    change. Asked of the new folder alone, it passed for another program's: a cancel
+    recorded ``cancelled`` and stopped nothing."""
     arguments = _arguments(pid)
     if arguments is None:
         return None
     mark = str(run_dir)
-    return is_argument(mark, arguments) or is_argument(
-        os.path.realpath(mark), arguments
-    )
+    if is_argument(mark, arguments) or is_argument(os.path.realpath(mark), arguments):
+        return True
+    return _run_again_in(arguments, Path(run_dir))
+
+
+def _run_again_in(arguments: list[str], run_dir: Path) -> bool | None:
+    """Whether a worker with these arguments, started on another run's folder, went
+    on as the worker of ``run_dir``: it was started with ``--restarted`` on the folder
+    of a run of the same kind (a folder beside ``run_dir``), and that run's
+    ``job.json`` says that it was run again as this one (``rundir.RUN_AGAIN_TEXT``,
+    which the worker writes before it writes its pid in the new folder).
+
+    Returns:
+        ``None`` when the folder it was started on can no longer say: it is gone, or
+        its ``job.json`` cannot be read. A caller that asks whether the process lives
+        takes that as yes, and one that asks whether it may stop it as no.
+    """
+    if rundir.RESTARTED_FLAG not in arguments:
+        return False
+    beside = _fold_path(os.path.realpath(run_dir.parent))
+    this = _fold_path(os.path.realpath(run_dir))
+    said = rundir.RUN_AGAIN_TEXT.format(new_id=run_dir.name)
+    cannot_tell = False
+    for argument in arguments:
+        if not os.path.isabs(argument):
+            continue  # the scheduler names a worker's folder in full
+        started_on = os.path.realpath(argument)
+        if _fold_path(os.path.dirname(started_on)) != beside:
+            continue
+        if _fold_path(started_on) == this:
+            continue
+        try:
+            error = rundir.read_envelope(started_on).get("error")
+        except (OSError, StoredFormatError):
+            cannot_tell = True
+            continue
+        if error == said:
+            return True
+    return None if cannot_tell else False
 
 
 def _is_our_worker(pid: int, run_dir: Path) -> bool:
@@ -783,6 +826,32 @@ def kill_coordinator(run_dir: Path | str, pid: int | None) -> None:
 
 #: How long a process is given to go after each way of stopping it: asked, then forced.
 _STOP_WAIT_S = {False: 2.0, True: 10.0}
+#: How long a worker that has written how it ended is given to leave by itself. From when
+#: that is seen, not what is left of the cancel's own wait: a worker that stopped at the
+#: end of that wait had a tenth of a second left, and was killed on its way out.
+_LEAVE_WAIT_S = 5.0
+
+
+def _still_there(pid: int) -> bool:
+    """Whether a process with that number is running. One that has ended and was not
+    collected by its parent yet is not, though its number still answers: a worker's parent
+    is the queue's scheduler, which collects it at its next tick."""
+    return _alive(pid) and processes.process_start(pid) is not None
+
+
+def _wait_until_gone(pid: int, started: float | None, timeout_s: float) -> None:
+    """Wait for the process that has ``pid`` and started at ``started`` to be gone, at
+    most ``timeout_s``.
+
+    By its start, not by its command line: a process that is going has none any more, and
+    still reads as alive to everyone who asks, the experiment's lock included."""
+    deadline = time.monotonic() + timeout_s
+    while _still_there(pid) and time.monotonic() < deadline:
+        now = processes.process_start(pid)
+        told = not (processes.start_unknown(now) or processes.start_unknown(started))
+        if told and now != started:
+            return  # another process has the number now
+        time.sleep(0.05)
 
 
 def _stop_and_wait(
@@ -801,13 +870,12 @@ def _stop_and_wait(
     """
     for force in forces:
         with processes.held(pid):
-            if not (_alive(pid) and ours()):
+            if not (_still_there(pid) and ours()):
                 break
+            started = processes.process_start(pid)
             _kill_tree(pid, force=force)
-        deadline = time.monotonic() + _STOP_WAIT_S[force]
-        while _alive(pid) and ours() and time.monotonic() < deadline:
-            time.sleep(0.05)
-    if not _alive(pid):
+        _wait_until_gone(pid, started, _STOP_WAIT_S[force])
+    if not _still_there(pid):
         return
     if ours():
         raise StillRunningError(
@@ -863,6 +931,10 @@ def cancel_run_dir(
     if it's still alive (a blocking training call ignores the flag), kill the
     worker's process group (SIGTERM, then SIGKILL). Writes ``cancelled`` only if
     the worker didn't already land a terminal status (preserves a clean partial).
+
+    **A final status does not end the wait; only the worker's exit does.** A worker that
+    has written how it ended still has things to write, and lets go of the experiment
+    last. It has :data:`_LEAVE_WAIT_S` for that, and is stopped after it.
 
     ``pid`` is for the process that spawned the worker (:meth:`LocalExecutor.cancel`), which
     knows it without reading the envelope. Then a worker whose ``job.json`` cannot be read is
@@ -923,6 +995,7 @@ def cancel_run_dir(
             pids = _processes_of(run_dir)
     deadline = time.monotonic() + max(grace_s, 0.0)
     for each in pids:
+        started = processes.process_start(each) if ours(each) else None
         while (
             time.monotonic() < deadline
             and _alive(each)
@@ -930,6 +1003,8 @@ def cancel_run_dir(
             and ours(each)
         ):
             time.sleep(0.1)
+        if started is not None and _status_or_none(run_dir) in _TERMINAL:
+            _wait_until_gone(each, started, _LEAVE_WAIT_S)
         _stop_and_wait(
             each, functools.partial(ours, each), run_dir, forces=(False, True)
         )
@@ -1095,6 +1170,25 @@ def added_as(run_dir: Path | str) -> str | None:
         return None
     entry_id = None if reference is None else reference.get("entry")
     return entry_id if isinstance(entry_id, str) and entry_id else None
+
+
+def launched_as(run_dir: Path | str, entry_id: str) -> bool | None:
+    """Whether the run in ``run_dir`` is still the one that was added as ``entry_id``:
+    what tells the launch of an entry from a newer one of the same run, or of a new run
+    that was given the same id.
+
+    Returns:
+        ``False`` when the folder is gone, or its libraries reference is missing or names
+        another entry. ``None`` when the reference is there and cannot be read.
+    """
+    path = Path(run_dir) / run_facts.LIBRARIES_FILENAME
+    try:
+        reference = run_facts.read_libraries(path)
+    except FileNotFoundError:
+        return False
+    except (OSError, StoredFormatError):
+        return None
+    return reference is not None and reference.get("entry") == entry_id
 
 
 def not_started_reason(
