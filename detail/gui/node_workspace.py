@@ -736,7 +736,7 @@ class NodeInterpretTab(QWidget):
         # is the row's tooltip. Find sits in the row's spare width rather than a row of its
         # own (user, 2026-11-16: ~580px of it went unused at 1440 wide), and wraps onto a
         # second line only while more ids are listed than fit.
-        key_row = QWidget()
+        key_row = self._key_bar = QWidget()
         key_line = QHBoxLayout(key_row)
         key_line.setContentsMargins(0, 0, 0, 0)
         self._key_row = TreeKeyRow()
@@ -859,6 +859,7 @@ class NodeInterpretTab(QWidget):
         self._fit_pending = False
         main.installEventFilter(self)
         self._label_bar.installEventFilter(self)
+        self._icicle.installEventFilter(self)
         layout.addWidget(self._split, 1)
         self._restore_dock()
         self._sync_zoom_buttons()
@@ -1345,11 +1346,16 @@ class NodeInterpretTab(QWidget):
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 — Qt's name
         # The bar grows a line (the AUDIT line) without the column changing size, and that
         # height comes out of the tree's room as much as a window resize does.
+        # The tree itself: the row above it grows a line when its labels wrap, inside the
+        # height the two share, so that line came out of the tree's rows. A fit that
+        # changes nothing resizes nothing, so this ends.
         # The event's type first: the hides of a teardown reach this filter after the page's
         # Python half is gone (``live_montage.LiveMontage._sync_clock``), and only a resize
         # needs the page's widgets.
         if event.type() == QEvent.Type.Resize and (
-            watched is self._main or watched is self._label_bar
+            watched is self._main
+            or watched is self._label_bar
+            or watched is self._icicle
         ):
             self._schedule_tree_fit()
         return super().eventFilter(watched, event)
