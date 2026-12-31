@@ -975,6 +975,7 @@ def test_an_add_that_fails_before_its_request_is_written_leaves_nothing_and_says
     )
     code = code_stand_in.session_copy()
     entry = queue_stand_in.run_entry(queued, ("recording_001",))
+    queue_stand_in.env_file(entry).unlink()  # the stand-in's: `add_run` saves its own
     run_dir = queue_stand_in.make_run_dirs(entry)
     env_written = []
     write_launch_env = queue_store.write_launch_env
@@ -992,16 +993,24 @@ def test_an_add_that_fails_before_its_request_is_written_leaves_nothing_and_says
     assert type(failed.value) is OSError
     assert str(failed.value) == "[Errno 28] No space left on device"
     assert queue_store.request_paths() == []
-    # The environment file was there, and is gone: nothing will ever read it.
-    assert env_written == [True]
+    # The environment file is the last thing written before the request. Where the
+    # reference failed there was none yet; where the request did, the file was there,
+    # and is gone: nothing will ever read it.
+    assert env_written == ([True] if fails == "the request" else [])
     assert list((queue_store.queue_dir() / "env").iterdir()) == []
 
 
-def test_add_run_writes_the_environment_then_the_reference_and_returns_the_entrys_id(
+def test_add_run_writes_the_reference_then_the_environment_and_returns_the_entrys_id(
     queued, monkeypatch
 ):
     """A run that a coordinator runs is added by ``add_run``: the same steps as for a
-    single job, on the run's own folder, and nothing is started."""
+    single job, on the run's own folder, and nothing is started.
+
+    **The environment file comes last before the request**, with nothing slow between
+    the two: a scheduler that starts takes an environment file that no ``add`` names
+    for five seconds as a killed launch's, and deletes it
+    (``test_scheduler.py::test_a_launch_that_is_slow_before_its_add_does_not_lose_its_environment_file``).
+    """
     code = code_stand_in.session_copy()
     entry = queue_stand_in.run_entry(queued, ("recording_001", "recording_002"))
     run_dir = queue_stand_in.make_run_dirs(entry)
@@ -1027,7 +1036,7 @@ def test_add_run_writes_the_environment_then_the_reference_and_returns_the_entry
 
     assert local_mod.add_run(run_dir, entry, code=code) == entry["id"]
 
-    assert order == ["environment", "reference", "add"]
+    assert order == ["reference", "environment", "add"]
     reference = run_facts.read_libraries(run_dir / run_facts.LIBRARIES_FILENAME)
     assert reference["entry"] == entry["id"]
     # Where the run waits, for another account of this computer: this computer, this

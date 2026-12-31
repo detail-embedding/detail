@@ -25,6 +25,7 @@ from detail.api.experiment import Experiment
 from detail.storage import experiment_lock as el
 from detail.storage import export as export_store
 from tests.file_handles import delete_refused_for
+from tests.module_clock import patch_module_time
 
 HERE = "aaaaaaaaaaaa"
 OTHER = "bbbbbbbbbbbb"
@@ -39,6 +40,7 @@ def _one_computer(monkeypatch):
     yield
     with el._state_lock:
         el._holds.clear()
+    el._moved_seen.clear()
     el.set_process_kind("script")
     el.on_hold_lost(None)
 
@@ -286,6 +288,107 @@ def test_a_renamed_lock_left_by_a_taker_that_died_is_cleared(exp, monkeypatch):
     ), "it did not wait for the take-over to finish"
     assert _lock(exp)["computer_id"] == HERE
     assert not moved.exists()
+
+
+# --- a caller that must not stand still: hold(wait=False) -------------------- #
+# The job queue's scheduler asks at every tick, and a tick that waits answers nobody:
+# five seconds for each experiment whose lock file was empty, at every tick. For such a
+# caller its own next call is the second look, so nothing is read again inside one.
+def _own_clock(monkeypatch) -> tuple[list[float], list[float]]:
+    """The module's own clock, which only the test moves, and every sleep it asks for."""
+    now, slept = [50.0], []
+    patch_module_time(monkeypatch, el, monotonic=lambda: now[0], sleep=slept.append)
+    return now, slept
+
+
+def test_a_hold_that_does_not_wait_refuses_an_empty_lock_file_at_once(exp, monkeypatch):
+    el.lock_dir(exp).mkdir()
+    el._lock_path(exp).write_bytes(b"")
+    _now, slept = _own_clock(monkeypatch)
+    with pytest.raises(
+        el.ExperimentInUseError, match="being opened on another computer"
+    ) as refused:
+        el.hold(exp, wait=False)
+    assert slept == [] and refused.value.holder.state == "unreadable"
+    assert el._lock_path(exp).read_bytes() == b""
+    # The next call is the second look: the file has its bytes by then, or is gone.
+    el._lock_path(exp).unlink()
+    el.hold(exp, wait=False)
+    assert _lock(exp)["computer_id"] == HERE and el.held_here(exp) and slept == []
+
+
+def test_a_hold_that_does_not_wait_counts_the_wait_for_a_renamed_lock_over_its_calls(
+    exp, monkeypatch
+):
+    """A renamed lock is a take-over between its steps, and not a free experiment, for
+    this caller too. Left by a taker that died, it is cleared once this caller has met
+    it for as long as a waiting call waits, and the experiment is taken in that call."""
+    el.lock_dir(exp).mkdir()
+    moved = el.lock_dir(exp) / "lock.yaml.old-1a2b3c4d"
+    moved.write_text("schema_version: 1\ncomputer_id: x\ntoken: t\n", encoding="utf-8")
+    now, slept = _own_clock(monkeypatch)
+    for later in (0.0, el.UNREADABLE_WAIT_S - 0.1):
+        now[0] = 50.0 + later
+        with pytest.raises(el.ExperimentInUseError, match="being opened") as refused:
+            el.hold(exp, wait=False)
+        assert refused.value.holder is None and moved.exists()
+        assert not el._lock_path(exp).exists()
+    now[0] = 50.0 + el.UNREADABLE_WAIT_S
+    el.hold(exp, wait=False)
+    assert _lock(exp)["computer_id"] == HERE and not moved.exists()
+    assert slept == [] and el._moved_seen == {}
+
+
+def test_a_renamed_lock_that_cannot_be_deleted_is_refused_and_not_asked_about_for_ever(
+    exp, monkeypatch
+):
+    """The delete of a dead taker's file can fail (a program has it open). A caller
+    that does not wait is refused once more, and the count starts again: it never
+    stands in the call trying."""
+    el.lock_dir(exp).mkdir()
+    moved = el.lock_dir(exp) / "lock.yaml.old-1a2b3c4d"
+    moved.write_text("schema_version: 1\ncomputer_id: x\ntoken: t\n", encoding="utf-8")
+    now, slept = _own_clock(monkeypatch)
+    with pytest.raises(el.ExperimentInUseError, match="being opened"):
+        el.hold(exp, wait=False)
+    now[0] += el.UNREADABLE_WAIT_S
+
+    def refused(path):
+        raise PermissionError(13, "in use", str(path))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(el.atomic, "unlink", refused)
+        with pytest.raises(el.ExperimentInUseError, match="being opened"):
+            el.hold(exp, wait=False)
+    assert moved.exists() and slept == [] and list(el._moved_seen) == [moved]
+    assert el._moved_seen[moved] == now[0]  # counted again from that call
+    now[0] += el.UNREADABLE_WAIT_S
+    el.hold(exp, wait=False)
+    assert _lock(exp)["computer_id"] == HERE and not moved.exists()
+
+
+def test_a_renamed_lock_whose_take_over_was_finished_is_forgotten(exp, monkeypatch):
+    """Else a later take-over's renamed file of the same name would be cleared at
+    once, as one met long ago."""
+    el.lock_dir(exp).mkdir()
+    moved = el.lock_dir(exp) / "lock.yaml.old-1a2b3c4d"
+    moved.write_text("schema_version: 1\ncomputer_id: x\ntoken: t\n", encoding="utf-8")
+    now, _slept = _own_clock(monkeypatch)
+    with pytest.raises(el.ExperimentInUseError, match="being opened"):
+        el.hold(exp, wait=False)
+    assert list(el._moved_seen) == [moved]
+    el._create_lock(exp, OTHER, "other-pc")  # the take-over's last two steps
+    moved.unlink()
+    now[0] += 3600
+    with pytest.raises(el.ExperimentInUseError, match="in use on other-pc"):
+        el.hold(exp, wait=False)
+    assert el._moved_seen == {}
+
+
+def test_a_forced_take_over_cannot_be_asked_not_to_wait(exp):
+    with pytest.raises(ValueError, match="cannot be asked with wait=False"):
+        el.hold(exp, take_over=True, force=True, wait=False)
+    assert not el.lock_dir(exp).exists()
 
 
 # --- the two ways of judging age -------------------------------------------- #

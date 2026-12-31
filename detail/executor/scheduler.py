@@ -46,6 +46,7 @@ its own process. The one call that starts a process is a name of this module's o
 from __future__ import annotations
 
 import contextlib
+import enum
 import json
 import os
 import shutil
@@ -170,8 +171,23 @@ _COORDINATORS = {
 
 
 def _say(text: str) -> None:
-    """One line in ``scheduler.log``: this process's output goes there."""
-    print(f"{utc_timestamp()} {text}", file=sys.stderr, flush=True)
+    """One line in ``scheduler.log``: this process's output goes there.
+
+    A line the system refuses is lost and raises nothing. The log is on the disk
+    ``queue.json`` is on, so the line that says a full disk stopped a write would
+    otherwise end the scheduler that had just survived it.
+    """
+    with contextlib.suppress(OSError):
+        print(f"{utc_timestamp()} {text}", file=sys.stderr, flush=True)
+
+
+class _Written(enum.Enum):
+    """What came of :meth:`Scheduler._write_if_changed`. The last two are told apart
+    by every caller: one ends the scheduler and the other must not."""
+
+    YES = "the file holds what this scheduler holds"
+    TAKEN = "another scheduler took the queue: this one stops"
+    REFUSED = "the system refused the write: the next tick writes again"
 
 
 def _on_windows() -> bool:
@@ -551,6 +567,9 @@ class Scheduler:
         self._idle_exit_s = float(SCHEDULER_IDLE_EXIT_S)
         self._idle_since: float | None = None
         self._restart_pass = False
+        # Whether the queue was put back from an earlier copy (:meth:`_rebuild`):
+        # only then can the file be older than the processes of its runs.
+        self._rebuilt = False
         self._watch: _GpuWatch | None = None
         self._reading = gpu_state.READ_TOO_LONG
         # Experiments: those this scheduler holds, those another computer has (with
@@ -593,6 +612,8 @@ class Scheduler:
         self._cut_order: dict[str, int] = {}
         self._resumed_first: set[str] = set()
         self._said: set[str] = set()
+        # Whether the last write of ``queue.json`` failed: said once, not every tick.
+        self._write_failing = False
         self._stopped = False
 
     # ------------------------------------------------------------------ start
@@ -727,6 +748,7 @@ class Scheduler:
                 f"copy of it was found. It is kept as {aside.name}."
             )
         self.queue["rebuilt_at"] = rebuilt_at
+        self._rebuilt = True
 
     def _fill_top(self) -> None:
         """The top of the file, for a new queue or one an older scheduler left."""
@@ -902,15 +924,21 @@ class Scheduler:
         self._describe()
         self._drop_old_answers()  # 6
         self._drop_old_not_started()
-        if not self._write_if_changed(force=bool(applied)):
-            return False
+        written = self._write_if_changed(force=bool(applied))
+        if written is not _Written.YES:
+            # Refused: the tick stops here. No request is deleted and nothing is
+            # started, since neither is in the file; the next tick finds both as they
+            # are and writes again.
+            return written is _Written.REFUSED
         for path in applied:  # 7
             with contextlib.suppress(OSError):
                 atomic.unlink(path)
         if self._start_given():  # 8
             self._describe()
-            if not self._write_if_changed():  # 9
-                return False
+            written = self._write_if_changed()  # 9
+            if written is not _Written.YES:
+                # Refused: the pids stay in memory and the next tick writes them.
+                return written is _Written.REFUSED
         return not self._exit_if_idle(had_requests=bool(applied))
 
     def stop(self) -> None:
@@ -953,10 +981,13 @@ class Scheduler:
         """Where the launch of an entry saved its environment."""
         return self.dir / queue_store.ENV_DIRNAME / f"{entry_id}.json"
 
-    def _once(self, text: str) -> None:
-        """Log ``text`` the first time only: a tick repeats what it finds."""
-        if text not in self._said:
-            self._said.add(text)
+    def _once(self, text: str, key: str | None = None) -> None:
+        """Log ``text`` the first time only: a tick repeats what it finds. ``key`` is
+        what makes it the same, where the text is not the same each time: the system's
+        words for a refused write name a staged file, whose name is random."""
+        key = text if key is None else key
+        if key not in self._said:
+            self._said.add(key)
             self._log(text)
 
     @staticmethod
@@ -982,8 +1013,18 @@ class Scheduler:
         """
         answers = self.queue["answers"]
         applied: list[Path] = []
+        try:
+            paths = queue_store.request_paths()
+        except OSError as refused:
+            # As a write that fails (:meth:`_write_if_changed`): it ends no
+            # scheduler. No request is read in this tick, and what the last listing
+            # found stays noted, so no answer of a request still in the folder goes.
+            self._once(
+                "could not list the requests folder, trying again at each tick: "
+                f"{refused}"
+            )
+            return applied
         self._seen_requests = set()
-        paths = queue_store.request_paths()
         there = {path.name for path in paths}
         self._listed_requests = frozenset(there)
         self._refused_reads = {
@@ -1691,6 +1732,9 @@ class Scheduler:
     def _restart_job(self, entry: dict) -> None:
         for step, piece in _all_pieces(entry):
             state = piece.get("state")
+            if state == "waiting" and self._rebuilt:
+                self._started_since_the_copy(entry, step, piece)
+                continue
             if state not in _ACTIVE:
                 continue
             mark = self._worker_mark(entry, step, piece)
@@ -1703,6 +1747,25 @@ class Scheduler:
             else:
                 self._settle_or_cut(entry, step, piece)
 
+    def _started_since_the_copy(self, entry: dict, step: Mapping, piece: dict) -> None:
+        """A single job's waiting piece in a queue that was put back from an earlier
+        copy. The copy is up to ``QUEUE_PREV_S`` old, and the job may have been
+        started since: a worker that is at work in the run folder is taken as the
+        piece's own, and a job that has ended since ends with what its ``job.json``
+        says. Without this look the job was started a second time, in a folder its
+        first worker was still writing. A launch writes ``job.json`` as ``pending``
+        before its ``add``, so a terminal status there is this attempt's.
+        """
+        run_dir = self._run_dir(entry, step.get("run_dir"))
+        pid = self._find_worker(run_dir)
+        if pid is not None:
+            self._take_as_running(step, piece, pid)
+            self._log(f"{entry.get('id')}: its worker ({pid}) was found running")
+            return
+        wrote = self._terminal(run_dir)
+        if wrote is not None:
+            self._end_piece(piece, *wrote)
+
     @staticmethod
     def _take_as_running(step: Mapping, piece: dict, pid: int) -> None:
         piece["pid"] = pid
@@ -1714,6 +1777,10 @@ class Scheduler:
     def _restart_run(self, entry: dict) -> None:
         active = [p for _s, p in _all_pieces(entry) if p.get("state") in _ACTIVE]
         if not active:
+            if self._rebuilt and self._coordinator_pid(entry) is None:
+                # The copy the queue was put back from may be older than the run's
+                # coordinator: a live one is taken, not joined by a second.
+                self._adopt_coordinator(entry)
             self._forget_coordinator(entry)
             return
         if self._coordinator_pid(entry) is None:
@@ -1986,21 +2053,31 @@ class Scheduler:
     def _hold_experiments(self) -> None:
         """Hold the experiment of every unfinished entry, a paused one included, and
         let go of one that has no entry left. A hold that is refused or was lost is
-        tried again at each tick."""
+        tried again at each tick.
+
+        **No hold waits inside a tick** (``wait=False``). ``hold`` reads a
+        ``lock.yaml`` that is empty, or renamed for a take-over, again for five
+        seconds before it refuses it, and asked at every tick that was five seconds a
+        tick for each such experiment, in which no request of anyone was answered. The
+        next tick is the second look.
+        """
         wanted = {str(entry.get("experiment_dir")) for entry in self._acted()}
         with self._lost_lock:
             lost, self._lost = self._lost, set()
         self._held -= lost
         for key in sorted(wanted - self._held):
             try:
-                experiment_lock.hold(key)
+                experiment_lock.hold(key, wait=False)
             except experiment_lock.ExperimentInUseError as refused:
                 holder = refused.holder or self._holder(key)
                 self._elsewhere[key] = (
                     holder.computer if holder is not None else "another computer"
                 )
             except (OSError, experiment_lock.ComputerIdError) as failed:
-                self._once(f"could not hold the experiment {key}: {failed}")
+                self._once(
+                    f"could not hold the experiment {key}: {failed}",
+                    f"hold {key} {getattr(failed, 'errno', None)}",
+                )
                 self._elsewhere[key] = "another computer"
             else:
                 self._held.add(key)
@@ -2389,19 +2466,23 @@ class Scheduler:
             return None
         return pid if abs(started - created) <= _START_SLACK_S else None
 
-    def _write_if_changed(self, *, force: bool = False) -> bool:
+    def _write_if_changed(self, *, force: bool = False) -> _Written:
         """Write ``queue.json`` when what is held differs from what was last written.
 
         Before the write, the file's ``scheduler`` member is read: when it names
         another live scheduler, this one writes nothing and stops. A file that cannot
         be read at this check is still this scheduler's alone, and is written over.
 
-        Returns:
-            False when another scheduler took the queue.
+        **A write the system refuses does not end the scheduler** (a full disk, a
+        folder that is away for a moment). Nothing that waits in the queue starts
+        another one, so a scheduler that ended there left its runs waiting until
+        Detail was next opened. The file is as it was, what was to be written is
+        still held in memory, and the caller stops its tick: the next tick writes
+        again. It is said in the log when it begins and when it is over.
         """
         now = json.dumps(self.queue, sort_keys=True)
         if now == self._written and not force:
-            return True
+            return _Written.YES
         path = self.dir / queue_store.QUEUE_FILENAME
         try:
             on_disk = records.read_record(path, _QUEUE_FORMAT)
@@ -2409,7 +2490,7 @@ class Scheduler:
             self._log(
                 "a newer Detail's scheduler took this queue; this one is stopping"
             )
-            return False
+            return _Written.TAKEN
         except (OSError, StoredFormatError):
             on_disk = None
         if on_disk is not None:
@@ -2419,11 +2500,22 @@ class Scheduler:
                     f"another scheduler took this queue ({other}); this one is "
                     "stopping"
                 )
-                return False
+                return _Written.TAKEN
             self._keep_previous(path)
-        write_queue_file(path, self.queue)
+        try:
+            write_queue_file(path, self.queue)
+        except OSError as failed:
+            if not self._write_failing:
+                self._write_failing = True
+                self._log(
+                    f"could not write {path.name}, trying again at each tick: {failed}"
+                )
+            return _Written.REFUSED
+        if self._write_failing:
+            self._write_failing = False
+            self._log(f"{path.name} was written again")
         self._written = now
-        return True
+        return _Written.YES
 
     def _keep_previous(self, path: Path) -> None:
         """Keep the queue as it is on disk, just read, as ``queue.prev.json``, when
@@ -2441,7 +2533,7 @@ class Scheduler:
             shutil.copyfile(path, staged)
             atomic.replace(staged, prev)
         except OSError as failed:
-            self._once(f"could not keep {prev.name}: {failed}")
+            self._once(f"could not keep {prev.name}: {failed}", f"keep {prev.name}")
             with contextlib.suppress(OSError):
                 os.unlink(staged)
 
@@ -2613,17 +2705,37 @@ class Scheduler:
             self._idle_since = now
         if now - self._idle_since < self._idle_exit_s:
             return False
-        with atomic.file_lock(self.dir / queue_store.START_LOCK_FILENAME):
-            if queue_store.request_paths():
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(
+                    atomic.file_lock(self.dir / queue_store.START_LOCK_FILENAME)
+                )
+                waiting = queue_store.request_paths()
+            except OSError as refused:
+                # What waits is not known, so this is no moment to exit.
+                self._once(
+                    f"could not look whether to exit, trying again at each tick: {refused}",
+                    "look whether to exit",
+                )
+                return False
+            if waiting:
                 self._idle_since = None
                 return False
+            rebuilt_at = self.queue["rebuilt_at"]
             if all(knows(entry) for entry in self._entries()):
                 self.queue["scheduler"]["exited_at"] = utc_timestamp()
             # Else an entry this scheduler does not act on remains, and no scheduler
             # that acts on it saw what became of its processes: with no ``exited_at``
             # the one that follows makes the pass after a restart for it.
             self.queue["rebuilt_at"] = None
-            if not self._write_if_changed(force=True):
+            written = self._write_if_changed(force=True)
+            if written is _Written.REFUSED:
+                # The exit was not written, so this scheduler has not exited: it
+                # must not say it has in a later write.
+                self.queue["scheduler"].pop("exited_at", None)
+                self.queue["rebuilt_at"] = rebuilt_at
+                return False
+            if written is _Written.TAKEN:
                 return True
             self._log(f"scheduler {self._me['pid']} exits: the queue is empty")
             self.stop()
