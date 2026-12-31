@@ -40,6 +40,7 @@ are cleared, because its lock on them went with it. No item is ever hidden and n
 """
 
 import contextlib
+import errno
 import logging
 import os
 import re
@@ -53,6 +54,7 @@ from pathlib import Path
 
 from detail.core import atomic
 from detail.core.errors import ItemInUseError
+from detail.core.records import temporary_path
 from detail.storage import dirscan
 
 _log = logging.getLogger(__name__)
@@ -60,13 +62,14 @@ _log = logging.getLogger(__name__)
 REMOVING = ".removing-"
 REMOVED = ".removed-"
 _MARKER = "detail-delete.lock"
-_MARKER_TEXT = b"Detail is deleting the folder beside this file.\n"
 _HOLDER_NAME = re.compile(r"(\.removing-|\.removed-)(.+)-[0-9a-f]{6}")
 
 #: How long one delete waits, in all, for files that are about to be closed: a reader's, or
 #: those of a worker on its way out.
 RETRY_S = 1.0
 _RETRY_DELAY_S = 0.02
+#: The disk, or this account's share of it, is full.
+_FULL = (errno.ENOSPC, errno.EDQUOT)
 #: How long the search for the name of the open file may take. It tries one file at a time.
 _NAME_SEARCH_S = 0.3
 
@@ -100,6 +103,7 @@ class Removal:
         self._what = what
         self._deadline = time.monotonic() + RETRY_S
         self._moved: list[tuple[Path, Path, int]] = []  # original, holder, lock fd
+        self._edited: list[tuple[Path, bytes, bytes | None]] = []  # before, after
         self._last: list[Path] = []
         self._when_gone: list[Callable[[], object]] = []
         self._parents: set[Path] = set()  # where there may be something to clear
@@ -139,13 +143,36 @@ class Removal:
         minutes for an experiment with its videos."""
         self._when_gone.append(then)
 
+    @contextlib.contextmanager
+    def editing(self, record: Path) -> Iterator[None]:
+        """Edit one of several records in this block. When a later one cannot be written (a
+        full disk), this one gets its text back, so the item is whole again. A delete that
+        edits a single record needs none of this: that write happens or does not."""
+        before = _text_of(record)
+        try:
+            yield
+        finally:
+            after = _text_of(record)
+            if before is not None and after != before:
+                self._edited.append((record, before, after))
+
     # --- the two ends --------------------------------------------------------- #
     def undo(self) -> str | None:
-        """Put every moved folder back. Returns what to tell the user when one could not
-        be: exactly where it is."""
+        """Put every moved folder and edited record back. Returns what to tell the user when
+        one could not be: exactly where it is."""
         moved, self._moved = self._moved, []
         failed = self._put_back(list(reversed(moved)))
-        return self._not_put_back(failed) if failed else None
+        edited, self._edited = self._edited, []
+        records = [r for r, *text in reversed(edited) if not _rewritten(r, *text)]
+        if failed:
+            return self._not_put_back(failed)
+        if records:
+            return (
+                f"Could not delete {self._what}. Its files are all still there, but it is "
+                f"no longer named in {', '.join(map(str, records))}, which could not be "
+                "put back. Make sure the disk is not full, then delete it again."
+            )
+        return None
 
     def finish(self) -> None:
         """The records are updated: move the item's own folder, then clear everything."""
@@ -187,12 +214,19 @@ class Removal:
         holder = folder.with_name(f"{state}{folder.name}-{secrets.token_hex(3)}")
         try:
             holder.mkdir()
+            try:
+                # Empty, so that a full disk has room for it: a delete is how it gets space.
+                (holder / _MARKER).touch()
+            except BaseException:
+                holder.rmdir()  # without a marker nobody would know it for ours
+                raise
         except OSError as exc:
+            if exc.errno in _FULL:
+                raise self._disk_full() from exc
             raise ItemInUseError(
                 f"Could not delete {self._what}: Detail may not change the folder it is in "
                 f"({folder.parent}): {exc.strerror}. Nothing was deleted."
             ) from exc
-        (holder / _MARKER).write_bytes(_MARKER_TEXT)
         return holder
 
     def _aside(self, folder: Path) -> tuple[Path, Path, int]:
@@ -288,6 +322,12 @@ class Removal:
             "again."
         )
 
+    def _disk_full(self) -> ItemInUseError:
+        return ItemInUseError(
+            f"Could not delete {self._what}: the disk is full, and a delete has to write a "
+            "little first. Nothing was deleted. Free some space on it, then try again."
+        )
+
     def _not_put_back(self, failed: list[tuple[Path, Path]]) -> str:
         where = "; ".join(f"{original} is now at {at}" for original, at in failed)
         return (
@@ -316,6 +356,8 @@ def removing(what: str) -> Iterator[Removal]:
         moved_wrong = removal.undo()
         if moved_wrong:
             raise ItemInUseError(moved_wrong) from exc
+        if isinstance(exc, OSError) and exc.errno in _FULL:
+            raise removal._disk_full() from exc
         raise
     try:
         removal.finish()
@@ -324,9 +366,15 @@ def removing(what: str) -> Iterator[Removal]:
             raise
         # A moment ago the item's own folder agreed to go. The records no longer name the
         # outputs, so those are not put back; the item stays listed and can be deleted.
+        cause = exc.__cause__
+        why = (
+            "the disk is full. Free some space on it"
+            if isinstance(cause, OSError) and cause.errno in _FULL
+            else "a file in it was opened meanwhile in another window or program. Close it"
+        )
         raise ItemInUseError(
-            f"Deleted {removal.gone_before}, but not {what} itself: a file in it was opened "
-            "meanwhile in another window or program. Close it and delete it again."
+            f"Deleted {removal.gone_before}, but not {what} itself: {why} and delete it "
+            "again."
         ) from exc
 
 
@@ -373,6 +421,30 @@ def _owner(folder: Path) -> str | None:
     with contextlib.suppress(OSError, KeyError, NotImplementedError):
         return folder.owner()
     return None
+
+
+def _text_of(record: Path) -> bytes | None:
+    try:
+        return atomic.retry_on_lock(record.read_bytes, path=record)
+    except OSError:
+        return None
+
+
+def _rewritten(record: Path, before: bytes, after: bytes | None) -> bool:
+    """Give ``record`` its text ``before`` back; whether it has it. Not when somebody has
+    written it since: their change is not ours to undo."""
+    if _text_of(record) != after:
+        return False
+    staged = temporary_path(record)
+    try:
+        staged.write_bytes(before)
+        atomic.replace(staged, record)
+    except OSError as exc:
+        _log.warning("could not put the text of %s back: %s", record, exc)
+        with contextlib.suppress(OSError):
+            staged.unlink(missing_ok=True)
+        return False
+    return True
 
 
 def _exists(folder: Path) -> bool:

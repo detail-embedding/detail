@@ -31,6 +31,7 @@ One file of that item is damaged, or a newer Detail made it. The rest of the exp
 - *your account may not change `<folder>`, which belongs to `<name>`*: the item is someone else's in a shared folder. Ask them or an administrator to delete it, or to give you write access.
 - *the drive it is on did not let Detail lock a file*: some network drives do not support locks. Delete the item from a computer that has the folder on its own disk.
 - *Deleted what run run_003 had made, but not run run_003 itself*: its outputs are gone and the run is still listed. Delete it again.
+- *the disk is full, and a delete has to write a little first*: deleting a run or a recording also updates the files that name it. Free a little space, or delete a dataset or a model first: those need none.
 - *Part of it could not be put back*: the message says which folder is where. Close what is using it, then delete the item again, or move the folder back by hand.
 
 A folder whose name starts with `.removed-` or `.removing-` inside an experiment is left from a delete. Detail does not list, export or check it, and clears it at a later delete. One that stays holds a file your account may not delete, and still takes up space: `.removed-` folders can be deleted by hand at any time.

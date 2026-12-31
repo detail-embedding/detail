@@ -14,6 +14,7 @@ first.
 
 import ast
 import contextlib
+import errno
 import os
 import re
 import time
@@ -32,6 +33,7 @@ from detail.storage import export_runs
 from detail.storage import models
 from detail.storage import removal
 from detail.storage import video
+from tests import full_disk
 from tests.experiments import write_video
 
 import_runner_modules(PIPELINE_RUNNERS)
@@ -512,3 +514,43 @@ def test_the_scan_finds_a_delete_in_place():
     assert (
         _deletes_in_place("def delete_x():\n    removal.remove_folder(p, w)\n") == set()
     )
+
+
+# --- a full disk ------------------------------------------------------------------ #
+def test_an_item_can_be_deleted_on_a_full_disk(tmp_path, monkeypatch):
+    """Deleting is how a user gets space back, so it may not need any."""
+    item = tmp_path / "item"
+    item.mkdir()
+    (item / "a").write_text("x", encoding="utf-8")
+    with monkeypatch.context() as full:
+        full_disk.fill(full)
+        with pytest.raises(OSError):  # the stand-in does refuse
+            (tmp_path / "probe").write_bytes(b"x")
+        removal.remove_folder(item, "x")
+    assert os.listdir(tmp_path) == ["probe"]
+
+
+def test_a_marker_that_cannot_be_made_leaves_no_folder_behind(tmp_path, monkeypatch):
+    item = tmp_path / "item"
+    item.mkdir()
+
+    def touch(self, *_a, **_k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(Path, "touch", touch)
+    with pytest.raises(ItemInUseError, match="the disk is full.*Nothing was deleted"):
+        removal.remove_folder(item, "x")
+    assert os.listdir(tmp_path) == ["item"]
+
+
+def test_a_record_somebody_wrote_since_is_not_put_back_over(tmp_path):
+    record = tmp_path / "record"
+    record.write_bytes(b"old")
+    with pytest.raises(ItemInUseError, match="no longer named in .*record"):
+        with removal.removing("x") as deleting:
+            with deleting.editing(record):
+                record.write_bytes(b"edited")
+            record.write_bytes(b"somebody else's")
+            raise RuntimeError("a later record failed")
+    assert record.read_bytes() == b"somebody else's"
+    assert os.listdir(tmp_path) == ["record"]
