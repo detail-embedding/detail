@@ -81,6 +81,7 @@ from detail.api.queue import QueueEntry
 from detail.api.queue import QueueState
 from detail.configs.queue import QueueSettings
 from detail.core.dataclasses import JobStatus
+from detail.gui import run_queue
 from detail.gui import unreadable as unreadable_ui
 from detail.gui._pydantic_form import field_meta
 from detail.gui._pydantic_form import field_widget
@@ -108,8 +109,9 @@ from detail.storage import experiment_lock
 from detail.storage import queue_store
 
 #: How often the page reads the queue's state while it is shown, in seconds
-#: (``DESIGN_PLAN.md`` §6 *The listing*).
-QUEUE_POLL_S = 2
+#: (``DESIGN_PLAN.md`` §6 *The listing*): the one number, also a waiting run's page's
+#: (``gui/run_queue.py``, which this module imports and which cannot import this one).
+QUEUE_POLL_S = run_queue.QUEUE_POLL_S
 
 #: How long a failed run stays in the Runs table, in days (:func:`_belongs_here`). It stays
 #: on its experiment's own page until it is deleted.
@@ -141,8 +143,9 @@ _IMPORT_KIND = "import"
 #: preview builds. It opens nothing.
 _PREVIEW_ROW = "preview builds"
 
-#: The title of the box a refusal of the queue is shown in.
-QUEUE_TITLE = "Queue"
+#: The title of the box a refusal of the queue is shown in: the one a waiting run's page
+#: uses.
+QUEUE_TITLE = run_queue.REFUSAL_TITLE
 #: The queue's line above the Runs table.
 QUEUE_RUNNING = "Queue running"
 QUEUE_PAUSED = "Queue paused"
@@ -159,9 +162,8 @@ HAS_ENDED = "This run has ended."
 #: A run of a kind ``pages.CANCEL_QUESTIONS`` or ``RUN_KINDS`` names no cancel for. No kind
 #: the app lists is one: ``tests/gui/test_active_processes.py`` holds both tables together.
 NO_CANCEL = "Detail has no cancel for this kind of run."
-#: While a request waits for the queue's answer: the busy label, and why every button of
-#: the queue is greyed meanwhile.
-WAITING_FOR_QUEUE = "Waiting for the queue…"
+#: The one text of a wait for the queue, also a waiting run's page's.
+WAITING_FOR_QUEUE = run_queue.WAITING_FOR_QUEUE
 #: What Queue settings says when it is closed while its request still waits.
 STILL_WAITING = (
     "Still waiting for the queue to answer. This window closes when it does."
@@ -1102,27 +1104,17 @@ class ActiveProcessesPage(QWidget):
     def _cancel_or_remove(self) -> None:
         run, entry = self._selected()
         if row_buttons(run, entry, len(self._entries)).removes:
-            self._read_remove_question(entry)
+            self._set_busy(True)
+            run_queue.remove_from_queue(
+                self,
+                self._runs,
+                entry.id,
+                removed=lambda _nothing: self._answered(),
+                declined=lambda: self._set_busy(False),
+                refused=self._refused,
+            )
         else:
             self._cancel_run()
-
-    def _read_remove_question(self, entry: QueueEntry) -> None:
-        """Remove from queue asks first. What it would undo is in the queue's file, so the
-        question is read off the UI thread before it is shown."""
-        self._set_busy(True)
-        run_busy(
-            self._runs,
-            lambda: api_queue.remove_question(entry.id),
-            lambda question: self._confirm_remove(entry.id, str(question)),
-            label=WAITING_FOR_QUEUE,
-            on_error=self._refused,
-        )
-
-    def _confirm_remove(self, entry_id: str, question: str) -> None:
-        self._set_busy(False)
-        answer = QMessageBox.question(self, "Remove from queue", question)
-        if answer == QMessageBox.StandardButton.Yes:
-            self._ask(lambda: Queue.local().remove(entry_id))
 
     def _cancel_run(self) -> None:
         """Cancel the selected run, after the question its own page asks: through the

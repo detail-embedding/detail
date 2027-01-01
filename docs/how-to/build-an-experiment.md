@@ -61,7 +61,7 @@ described.
 | # | Control | What it does |
 |---|---|---|
 | 1 | **Experiments** | This screen. Every experiment shows as a card. Double-click a card to open it. |
-| 2 | **Active processes** | Everything running now in any experiment, such as a detection run or a video import, and anything that failed. |
+| 2 | **Active processes** | Everything running or waiting now in any experiment, such as a detection run or a video import, and anything that failed. It is where you [manage the queue](detect-and-track.md#manage-the-queue). |
 | 3 | **Configuration** | The setup checklist from [Configure Detail](../user-guides/configure.md). |
 | 4 | **Model manager** | Every model on your computer: the downloaded ones, such as SAM 3 and DINOv3, and the ones you train. |
 | 5 | **Keypoints manager** | The skeletons, the sets of body points [Orient with keypoints](keypoints.md) places on the animal. |

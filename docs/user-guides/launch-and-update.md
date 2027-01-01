@@ -65,17 +65,33 @@ the `cd` command.
 
 Runs carry on without Detail: detection, tracking, distills and the rest each run as
 their own process, so you can close the window and open it again later to see how they
-stand. **Video imports do not**: they run inside Detail, so closing it stops them, and
-those recordings are marked **failed**. Leave Detail open until every import says
-**ready**.
+stand. **Runs that wait in the queue start without Detail too**: each starts when a GPU is
+free, with Detail closed ([Manage the
+queue](../how-to/detect-and-track.md#manage-the-queue)). **Video imports do not**: they run
+inside Detail, so closing it stops them, and those recordings are marked **failed**. Leave
+Detail open until every import says **ready**.
 
-If you close Detail while something is running, it asks first, in a window called
-**Still in progress**:
+If you close Detail while something is running or waiting, it asks first, in a window called
+**Still in progress**. It counts the runs that wait on a line of their own, such as *2 runs are
+waiting in the queue. They start when a GPU is free, with Detail closed.*
 
-- **Cancel runs & quit** stops everything that is running, then closes.
-- **Leave running & quit** closes and leaves the runs going. When only imports are
-  running it says **Quit anyway**, because they stop either way.
+- **Cancel runs & quit** stops everything that is running, cancels the runs that wait, then
+  closes.
+- **Leave running & quit** closes and leaves the runs going, and the waiting runs in the
+  queue. When only imports are running it says **Quit anyway**, because they stop either way.
 - **Don't quit** keeps Detail open.
+
+### After the computer restarts
+
+Detail starts nothing when you log in. The next time you open Detail, or run a `detail`
+command:
+
+- **Runs that were waiting** carry on by themselves, in their order.
+- **A run that was going** when the computer restarted was cut off. It waits for you: Detail
+  says *1 run was cut off by a restart. Resume it to run it again.* under the top buttons.
+  Click **Show Active processes →**, then **Resume cut-off runs** to run it again, or select
+  it and click **Cancel run** to drop it. The steps are in [Manage the
+  queue](../how-to/detect-and-track.md#after-the-computer-restarts).
 
 ## Update Detail
 

@@ -182,7 +182,9 @@ def test_close_active_runs_dont_quit_ignores(qapp, tmp_path, monkeypatch):
     proj = Experiment.create("p", tmp_path)
     _write_run(proj, "run_001", "running")
     window._experiment = proj
-    monkeypatch.setattr(MainWindow, "_confirm_quit", lambda self, active: "dont")
+    monkeypatch.setattr(
+        MainWindow, "_confirm_quit", lambda self, active, waiting: "dont"
+    )
     event = QCloseEvent()
     window.closeEvent(event)
     assert not event.isAccepted()
@@ -195,7 +197,9 @@ def test_close_active_runs_leave_accepts_without_cancel(qapp, tmp_path, monkeypa
     window._experiment = proj
     called = []
     monkeypatch.setattr(proj, "cancel_run", lambda rid: called.append(rid))
-    monkeypatch.setattr(MainWindow, "_confirm_quit", lambda self, active: "leave")
+    monkeypatch.setattr(
+        MainWindow, "_confirm_quit", lambda self, active, waiting: "leave"
+    )
     event = QCloseEvent()
     window.closeEvent(event)
     assert event.isAccepted()
@@ -211,7 +215,9 @@ def test_close_active_runs_cancel_quit_cancels_then_accepts(
     window._experiment = proj
     called = []
     monkeypatch.setattr(proj, "cancel_run", lambda rid: called.append(rid))
-    monkeypatch.setattr(MainWindow, "_confirm_quit", lambda self, active: "cancel_quit")
+    monkeypatch.setattr(
+        MainWindow, "_confirm_quit", lambda self, active, waiting: "cancel_quit"
+    )
     event = QCloseEvent()
     window.closeEvent(event)
     assert event.isAccepted()
@@ -235,7 +241,9 @@ def test_close_active_analysis_run_cancel_quit_cancels(qapp, tmp_path, monkeypat
     assert window._active_runs().get("analysis_run") == ["an_01"]
     called = []
     monkeypatch.setattr(proj, "cancel_analysis", lambda rid: called.append(rid))
-    monkeypatch.setattr(MainWindow, "_confirm_quit", lambda self, active: "cancel_quit")
+    monkeypatch.setattr(
+        MainWindow, "_confirm_quit", lambda self, active, waiting: "cancel_quit"
+    )
     event = QCloseEvent()
     window.closeEvent(event)
     assert event.isAccepted()

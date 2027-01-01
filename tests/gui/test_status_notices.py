@@ -25,6 +25,14 @@ put back with its content and its time does.
 creates nothing, and by ``import_pending`` on the import queue's thread for a batch queued
 before the update, which the import notice reports recording by recording.
 
+**The queue's notice** is the second strip, under the first (§15 *The job queue in the
+API, the CLI and the app*, **In the app**): runs a restart cut off, and a queue file that
+was put back, with a button to Active processes. It is news about the computer, so it is
+the same class: it is acted on before the return for "no experiment open", and its tests
+run with an experiment open and with none. A read that failed leaves the strip as it was;
+that needs a third answer beside "this sentence" and "nothing to say", and a test for it.
+Its queue files are hand-written (``tests/queue_files.py``); no scheduler is started.
+
 The pictures are written to ``DETAIL_STATUS_RENDER_DIR`` when it is set, for the change's
 author to read (``gui-surface-change``).
 """
@@ -52,6 +60,7 @@ from PyQt6.QtWidgets import QLabel  # noqa: E402
 from PyQt6.QtWidgets import QMessageBox  # noqa: E402
 from PyQt6.QtWidgets import QPushButton  # noqa: E402
 
+from detail.api import queue as api_queue  # noqa: E402
 from detail.api.experiment import Experiment  # noqa: E402
 from detail.api.imports import ImportProgressFold  # noqa: E402
 from detail.api.imports import RecordingImportSpec  # noqa: E402
@@ -65,9 +74,12 @@ from detail.gui import requirements  # noqa: E402
 from detail.gui.app import MainWindow  # noqa: E402
 from detail.gui.status_color import warn_ink  # noqa: E402
 from detail.gui.status_notice import StatusNotice  # noqa: E402
+from detail.storage import experiment_lock  # noqa: E402
 from detail.storage import locations  # noqa: E402
 from tests import code_package  # noqa: E402
 from tests import lock_stand_in as other  # noqa: E402
+from tests import queue_files  # noqa: E402
+from tests import queue_stand_in  # noqa: E402
 from tests import waits  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
 
@@ -320,7 +332,7 @@ def test_a_code_check_that_fails_is_logged_and_hides_no_other_fact(
     monkeypatch.setattr(codefiles, "code_changed", boom)
     with caplog.at_level(logging.ERROR):
         facts = gui_app._status_facts(experiment.dir)
-    assert facts == gui_app.StatusFacts(held=True, code_changed=None)
+    assert facts == gui_app.StatusFacts(held=True, code_changed=None, queue_notice="")
     assert "could not check Detail's code for a change" in caplog.text
 
 
@@ -412,7 +424,9 @@ def test_restart_asks_about_runs_in_progress_as_quitting_does(
     asked = []
     monkeypatch.setattr(window, "_active_runs", lambda: {"run": ["run_001"]})
     monkeypatch.setattr(
-        window, "_confirm_quit", lambda active: asked.append(active) or answer
+        window,
+        "_confirm_quit",
+        lambda active, waiting: asked.append(active) or answer,
     )
     window.show()
     _click_restart(window)
@@ -632,3 +646,279 @@ def test_a_batch_queued_before_an_update_is_reported_as_not_imported(
     )
     assert window._import_bar.isHidden()
     assert window.statusBar().currentMessage() == ""
+
+
+# --- the queue's notice -------------------------------------------------------------- #
+#: The sentences, typed here so a change of wording fails a test.
+ONE_CUT_OFF = "1 run was cut off by a restart. Resume it to run it again."
+TWO_CUT_OFF = "2 runs were cut off by a restart. Resume them to run them again."
+PUT_BACK_START = "The queue's file could not be read and was put back as it was at "
+PUT_BACK_END = ". A run added after that is not in the queue: add it again."
+ROUTE = "Show Active processes →"
+
+
+@pytest.fixture
+def no_wake(monkeypatch):
+    """The app's two calls that set waiting work going are stood in for. Asked for
+    before ``window``: these tests write queue files by hand, and neither the app's
+    start nor the open of an experiment may start a scheduler on one."""
+    monkeypatch.setattr(gui_app.queue_store, "pick_up_requests", lambda: None)
+    monkeypatch.setattr(gui_app.queue_store, "wake", lambda: None)
+
+
+def _elsewhere(tmp_path) -> Path:
+    """An experiment that is not the open one: the queue is the computer's, and its
+    notice is about every experiment's runs."""
+    folder = tmp_path / "elsewhere"
+    if (folder / "config.yaml").is_file():
+        return folder
+    return queue_stand_in.experiment(folder)
+
+
+def _cut_off(tmp_path, run_id: str) -> dict:
+    """The entry of a job a restart cut off, as the next scheduler lists it."""
+    entry = queue_stand_in.job_entry(_elsewhere(tmp_path), run_id=run_id)
+    return queue_files.listed(
+        entry,
+        state="cut_off",
+        pieces={"job": {"state": "cut_off"}},
+        paused=True,
+        paused_reason="restart",
+    )
+
+
+def _waiting(tmp_path, run_id: str, **members) -> dict:
+    entry = queue_stand_in.job_entry(_elsewhere(tmp_path), run_id=run_id)
+    return queue_files.listed(entry, **members)
+
+
+@pytest.mark.parametrize(
+    "experiment_open", [False, True], ids=["none open", "one open"]
+)
+@pytest.mark.parametrize(
+    "runs, sentence", [(1, ONE_CUT_OFF), (2, TWO_CUT_OFF)], ids=["one run", "two runs"]
+)
+def test_the_queues_notice_shows_within_one_check_of_a_restart(
+    qapp, no_wake, window, tmp_path, experiment_open, runs, sentence
+):
+    if experiment_open:
+        _open_experiment(window, tmp_path)
+    assert window._queue_notice.isHidden()
+
+    cut_off = [_cut_off(tmp_path, f"an_{n:02d}") for n in range(1, runs + 1)]
+    queue_files.write_queue([*cut_off, _waiting(tmp_path, "an_09")])
+    facts = _one_check(qapp, window)
+
+    assert facts.queue_notice == sentence
+    assert window._queue_notice.text() == sentence
+    assert window._code_notice.isHidden(), "the other notice is not this one's"
+    # It reports; it closes nothing and opens nothing.
+    assert (window._experiment is not None) is experiment_open
+
+
+def test_the_queues_notice_goes_when_no_run_is_cut_off(qapp, no_wake, window, tmp_path):
+    queue_files.write_queue([_cut_off(tmp_path, "an_01")])
+    _one_check(qapp, window)
+    assert window._queue_notice.text() == ONE_CUT_OFF
+
+    queue_files.write_queue([_waiting(tmp_path, "an_01")])  # it was resumed
+    facts = _one_check(qapp, window)
+
+    assert facts.queue_notice == ""
+    assert window._queue_notice.isHidden() and window._queue_notice.text() is None
+
+
+def test_a_users_own_pause_is_not_announced(qapp, no_wake, window, tmp_path):
+    paused = _waiting(tmp_path, "an_01", paused=True, paused_reason="user")
+    queue_files.write_queue([paused], paused=True, paused_reason="user")
+    facts = _one_check(qapp, window)
+    assert facts.queue_notice == ""
+    assert window._queue_notice.isHidden()
+
+
+def test_the_queues_notice_says_that_the_queue_was_put_back(
+    qapp, no_wake, window, tmp_path
+):
+    queue_files.write_queue(
+        [_waiting(tmp_path, "an_01")], rebuilt_at="2026-12-30T10:00:00Z"
+    )
+    _one_check(qapp, window)
+
+    text = window._queue_notice.text()
+    assert text == api_queue.Queue.local().rebuilt_notice()
+    assert text.startswith(PUT_BACK_START) and text.endswith(PUT_BACK_END)
+
+
+def test_both_at_once_the_restart_is_said_first_then_the_put_back(
+    qapp, no_wake, window, tmp_path
+):
+    queue_files.write_queue(
+        [_cut_off(tmp_path, "an_01")], rebuilt_at="2026-12-30T10:00:00Z"
+    )
+    _one_check(qapp, window)
+
+    text = window._queue_notice.text()
+    assert text.startswith(f"{ONE_CUT_OFF} {PUT_BACK_START}")
+    assert text.endswith(PUT_BACK_END)
+
+
+@pytest.mark.parametrize(
+    "experiment_open", [False, True], ids=["none open", "one open"]
+)
+def test_the_queues_notice_leads_to_active_processes(
+    qapp, no_wake, window, tmp_path, experiment_open
+):
+    if experiment_open:
+        _open_experiment(window, tmp_path)
+    queue_files.write_queue([_cut_off(tmp_path, "an_01")])
+    _one_check(qapp, window)
+    window.show()
+    assert window._mode != "runs"
+
+    [button] = window._queue_notice.findChildren(QPushButton)
+    assert button.text() == ROUTE
+    for rule in requirements.for_kind("button"):
+        rule.check(button)
+    button.click()
+
+    assert window._mode == "runs"
+    assert type(window._content.currentWidget()).__name__ == "ActiveProcessesPage"
+    # The page says it itself, in its table. Still true, so still said anywhere else, and
+    # a check made on this page does not bring it back here.
+    assert window._queue_notice.isHidden()
+    _one_check(qapp, window)
+    assert window._queue_notice.isHidden()
+    window._switch_mode("config")
+    assert window._queue_notice.text() == ONE_CUT_OFF
+
+
+def test_status_facts_reads_the_queue_fact(package, tmp_path):
+    assert gui_app._status_facts(None).queue_notice == ""  # no queue file yet
+    queue_files.write_queue([_cut_off(tmp_path, "an_01"), _cut_off(tmp_path, "an_02")])
+    assert gui_app._status_facts(None).queue_notice == TWO_CUT_OFF
+
+
+def _raises(error):
+    def call(*_args, **_kwargs):
+        raise error
+
+    return call
+
+
+@pytest.mark.parametrize(
+    "how", ["a read that raises", "a queue file that cannot be read"]
+)
+def test_a_queue_read_that_fails_is_logged_and_hides_no_other_fact(
+    package, tmp_path, monkeypatch, caplog, how
+):
+    experiment = Experiment.create("study", tmp_path)
+    if how == "a read that raises":
+        queue_files.write_queue([_cut_off(tmp_path, "an_01")])
+        monkeypatch.setattr(
+            gui_app.Queue, "restart_notice", _raises(OSError("the drive went away"))
+        )
+    else:
+        # Each sentence of the API answers None for such a file, as for a queue with
+        # nothing to say. The fact must still say that nothing could be read.
+        queue_files.spoil_queue()
+        assert api_queue.Queue.local().restart_notice() is None
+    with caplog.at_level(logging.ERROR):
+        facts = gui_app._status_facts(experiment.dir)
+    assert facts == gui_app.StatusFacts(
+        held=True, code_changed=False, queue_notice=None
+    )
+    assert "could not read the job queue for its notice" in caplog.text
+
+
+def test_a_computer_with_no_id_has_no_queue_and_nothing_to_say(
+    package, monkeypatch, caplog
+):
+    """No queue folder can be named there, so nothing is queued. That is an answer,
+    not a read that failed: it is not logged at every check, for as long as the app
+    is open."""
+    monkeypatch.setattr(
+        gui_app.queue_store,
+        "read_queue",
+        _raises(experiment_lock.ComputerIdError("this computer has no id")),
+    )
+    with caplog.at_level(logging.WARNING):
+        facts = gui_app._status_facts(None)
+    assert facts.queue_notice == ""
+    assert "job queue" not in caplog.text
+
+
+@pytest.mark.parametrize("showing", [False, True], ids=["hidden", "showing"])
+def test_a_check_that_could_not_read_the_queue_leaves_its_notice_as_it_is(
+    qapp, no_wake, window, tmp_path, showing
+):
+    if showing:
+        queue_files.write_queue([_cut_off(tmp_path, "an_01")])
+        _one_check(qapp, window)
+    said = ONE_CUT_OFF if showing else None
+    assert window._queue_notice.text() == said
+
+    queue_files.spoil_queue()
+    facts = _one_check(qapp, window)
+
+    assert facts.queue_notice is None
+    assert window._queue_notice.text() == said
+    # The same answer by hand, with no experiment open: nothing read, nothing changed.
+    window._on_status_facts(None, gui_app.StatusFacts(held=None, code_changed=None))
+    assert window._queue_notice.text() == said
+
+
+def test_both_notices_and_the_import_bar_fit_at_1440_by_810(
+    qapp, no_wake, window, package, tmp_path
+):
+    """Every line the window can show about itself, at once, with an experiment open:
+    the update line, the queue's line at its longest, and the import bar in the status
+    bar. Nothing is cut off, and nothing pushes the window."""
+    _open_experiment(window, tmp_path)
+    window.resize(1440, 810)
+    window.show()
+    _update(package)
+    queue_files.write_queue(
+        [_cut_off(tmp_path, "an_01"), _cut_off(tmp_path, "an_02")],
+        rebuilt_at="2026-12-30T10:00:00Z",
+    )
+    _one_check(qapp, window)
+    window._import_bar.setValue(400)
+    window._import_bar.show()
+    window.statusBar().showMessage("Importing cam_a (1/2) — Copying")
+    qapp.processEvents()
+
+    if _RENDER_DIR:
+        window.grab().save(str(Path(_RENDER_DIR) / "window_1440x810_both_notices.png"))
+    assert (window.width(), window.height()) == (1440, 810), "the window was pushed"
+    code, queue = window._code_notice, window._queue_notice
+    assert queue.text().startswith(f"{TWO_CUT_OFF} {PUT_BACK_START}")
+    [code_button] = code.findChildren(QPushButton)
+    [queue_button] = queue.findChildren(QPushButton)
+    [queue_label] = queue.findChildren(QLabel)
+    for widget in (code, queue, queue_button, queue_label, window._import_bar):
+        assert widget.isVisible(), f"{type(widget).__name__} is not on screen"
+    top = _box(window._version_history, window)
+    first, second = _box(code, window), _box(queue, window)
+    assert top.bottom() < first.top(), "the update line is not under the top buttons"
+    assert (
+        first.bottom() < second.top()
+    ), "the queue's line is not under the update line"
+    assert second.bottom() < _box(window._scroll, window).top(), "it covers the page"
+    assert second.height() <= 2 * queue_button.height(), "a strip, not a panel"
+    # The two buttons end at the same place, and each is as wide as its text.
+    assert (
+        abs(_box(queue_button, window).right() - _box(code_button, window).right()) <= 2
+    )
+    assert queue_button.width() <= queue_button.sizeHint().width()
+    assert queue_label.height() >= queue_label.heightForWidth(
+        queue_label.width()
+    ), "the queue's line is cut short"
+    inside = window.rect()
+    for widget in (queue_button, queue_label, window._import_bar):
+        assert inside.contains(_box(widget, window)), "cut off by the window's edge"
+
+
+def test_the_queues_notice_wraps_in_a_narrow_window_rather_than_widening_it(qapp):
+    notice = StatusNotice(ROUTE)
+    notice.set_text(f"{TWO_CUT_OFF} {PUT_BACK_START}10:00{PUT_BACK_END}")
+    assert notice.minimumSizeHint().width() < 350

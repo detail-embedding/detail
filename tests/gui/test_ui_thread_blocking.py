@@ -55,6 +55,12 @@ GPU driver. A function that runs off the UI thread as a whole says so on the lin
 (``# off-thread``), like every other seam here.
 ``tests/gui/test_active_processes.py`` is the behaviour: each button's request is spied and
 the spy records its thread.
+
+The question before Remove from queue reads the queue file too (``remove_question(``), and
+the quit prompt's second look at the open experiment's records costs what its first does
+(``waiting_ids(``): both are seams. ``tests/gui/test_run_queue.py`` and
+``tests/gui/test_status_notices.py`` are the behaviour for a waiting run's page and for the
+queue's notice.
 """
 
 import re
@@ -244,6 +250,10 @@ _SEAMS = (
     # One reading of the computer's GPUs asks the driver, which can take a while and can
     # hang (#283). A window takes it once, in a `BackgroundCall`.
     "read_gpus(",
+    # The question before Remove from queue reads the queue file for its answer.
+    "remove_question(",
+    # The quit prompt's second look at the open experiment's records, beside `active_ids(`.
+    "waiting_ids(",
 )
 
 #: Launch methods this scan does not look for, and why. An entry that is no longer a launch
@@ -315,6 +325,9 @@ ALLOWED: set[tuple[str, str]] = {
     # *then* discovering there was a distill run to offer to cancel. Kept declared rather than
     # migrated, and kept visible rather than dropped when the read moved into `api.active`.
     ("app.py", "active_ids("),
+    # The same moment, the same records, read a second time to tell the runs that wait in
+    # the job queue from those that run (`MainWindow._waiting_runs`).
+    ("app.py", "waiting_ids("),
     ("comparison.py", ".recordings"),
     ("fit.py", ".processing_runs"),
     ("fit.py", ".recordings"),
@@ -507,6 +520,43 @@ def test_the_scan_would_catch_a_queue_call_inside_an_open_or_a_click():
     assert _seams_in("            queue_store.wake()  # off-thread") == set()
     # Another object's `wake(` is not the queue's.
     assert _seams_in("        self._timer.wake()") == set()
+
+
+def test_the_scan_would_catch_the_queue_reached_inside_a_click():
+    """Each button of a waiting run's page as it would read written inside its slot, and
+    the status check's read as it would read on the UI thread."""
+    inline = (
+        "        Queue.local().pause_entry(entry.id)",
+        "        Queue.local().resume_entry(self._entry.id)",
+        "        Queue.local().remove(entry_id)",
+        "        entry = Queue.local().find(self._experiment_dir, kind, run_id)",
+        "        queue = Queue.local()",
+        "        text = api_queue.Queue.local().restart_notice()",
+    )
+    for line in inline:
+        # Each reaches the queue, which is enough to be caught; a line that also names
+        # a method whose name is the queue's own (`pause_entry(`) is caught twice.
+        assert "Queue.local(" in _seams_in(line), line
+    assert _seams_in("        text = api_queue.remove_question(entry_id)") == {
+        "remove_question("
+    }
+    assert _seams_in("        return api_active.waiting_ids(self._experiment)") == {
+        "waiting_ids("
+    }
+    # ...and not on the ways the app does reach it: inside the function a thread runs,
+    assert (
+        _seams_in(
+            "            lambda: Queue.local().find(experiment_dir, kind, run_id), "
+            "receiver=self"
+        )
+        == set()
+    )
+    assert (
+        _seams_in("            Queue.local().remove(entry_id)  # off-thread") == set()
+    )
+    # nor on a list's `remove(`, a path's or a dict's method of the same name.
+    assert _seams_in("        self._rows.remove(row)") == set()
+    assert _seams_in("        found = self._index.find(text)") == set()
 
 
 def test_every_launch_method_is_a_seam():

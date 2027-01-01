@@ -49,6 +49,7 @@ documentation.
     [Use a detector in other experiments](detect-and-track.md#use-a-detector-in-other-experiments) ·
     [Detect the animal on every frame](detect-and-track.md#detect-the-animal-on-every-frame) ·
     [Track the animal](detect-and-track.md#track-the-animal) ·
+    [Manage the queue](detect-and-track.md#manage-the-queue) ·
     [Save the tracks as files](detect-and-track.md#save-the-tracks-as-files)
 
 -   **<span class="n">4</span>[Orient with keypoints](keypoints.md)**
@@ -137,5 +138,6 @@ documentation.
 
 1 to 5 build on each other. 6 needs only 1 to 3. 7 and 8 both start from 5: do either or both. 9 starts from 6, 7 or 8. Steps tagged
 <span class="where where-gpu">GPU</span> run for a while, from minutes for a short video to hours
-for a large experiment; you can keep using Detail while they run.
+for a large experiment; you can keep using Detail while they run. Start as many as you like:
+they wait their turn for the GPU ([Manage the queue](detect-and-track.md#manage-the-queue)).
 { .order-note }

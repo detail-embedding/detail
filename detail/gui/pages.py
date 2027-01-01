@@ -105,6 +105,7 @@ from detail.gui.tables import SortCell, num_cell
 from detail.gui.tables import MIN_VISIBLE_ROWS
 from detail.gui import requirements
 from detail.api import models as api_models
+from detail.api import queue as api_queue
 from detail.api import skeletons as api_skeletons
 from detail.api.spatial_categories import CATEGORIES_BY_KEY, SPATIAL_CATEGORIES
 from detail.gui.arena import SPATIAL_KINDS
@@ -137,6 +138,8 @@ from detail.gui.modules.registry import ANALYSIS_GUI_MODULES, GUI_MODULES
 from detail.gui.result_views import ResultView, result_views
 from detail.gui.notes import NotesBox, place_notes
 from detail.gui.run_activity import LiveRunPanel
+from detail.gui.run_queue import QueueRunRow
+from detail.gui.run_queue import run_row
 from detail.gui.scroll import PageScroll
 from detail.gui.tools.registry import TOOL_GUIS, import_tool_uis
 from detail.gui import sections as gui_sections
@@ -6461,6 +6464,9 @@ class RunDetailPage(QWidget):
         self._on_run_launched = on_run_launched
         self._layout = QVBoxLayout(self)
         self._layout.addWidget(_heading(f"Run: {run_id}"))
+        # The job queue's line for this run, shown while the queue lists it.
+        self._queue_row = run_row(self, experiment, "run", run_id)
+        self._layout.addWidget(self._queue_row)
         from detail.storage import runs as runs_store
 
         self._panel = LiveRunPanel()
@@ -6492,7 +6498,11 @@ class RunDetailPage(QWidget):
         copies drifted: Retry never connected `progress`, so a retried run's per-recording rows
         sat still under a moving bar.
         """
-        self._worker = RunProgressWorker(handle, receiver=self)
+        self._worker = RunProgressWorker(
+            handle,
+            receiver=self,
+            record_dir=api_queue.run_folder(self._experiment.dir, "run", self._run_id),
+        )
         self._worker.tick.connect(self._on_tick)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_run.connect(self._on_done)
@@ -6607,6 +6617,7 @@ class RunDetailPage(QWidget):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel run")
             cancel.clicked.connect(self._cancel)
+            self._queue_row.hide_until_started(cancel)
             self._add(cancel)
         else:
             # Every recording that isn't complete — failed, cancelled, or never launched
@@ -7157,6 +7168,12 @@ class _FitDetailPage(QWidget):
         super().__init__()
         self._layout = QVBoxLayout(self._content_widget())
         self._layout.addWidget(_heading(title))
+        # The job queue's line for this run, shown while the queue lists it.
+        self._queue_row: QueueRunRow | None = None
+        queued_as = self._queue_run()
+        if queued_as is not None:
+            self._queue_row = run_row(self, self._experiment, *queued_as)
+            self._layout.addWidget(self._queue_row)
         self._panel = LiveRunPanel()
         self._panel.set_live(live is not None)
         self._layout.addWidget(self._panel)
@@ -7192,7 +7209,12 @@ class _FitDetailPage(QWidget):
         # A new attempt (Resume) counts epochs afresh; the last one seen belongs to the old run
         # and would swallow the first redraw of this one if it happened to match.
         self._curve_epoch_key = None
-        self._worker = FitProgressWorker(handle, receiver=self)
+        run = self._queue_run()
+        self._worker = FitProgressWorker(
+            handle,
+            receiver=self,
+            record_dir=run and api_queue.run_folder(self._experiment.dir, *run),
+        )
         self._worker.tick.connect(self._on_tick)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_run.connect(self._on_done)
@@ -7328,6 +7350,21 @@ class _FitDetailPage(QWidget):
     def _render(self, record: dict) -> None:
         raise NotImplementedError
 
+    def _queue_run(self) -> tuple[str, str] | None:
+        """The run this page shows, as the job queue names it: its kind in
+        ``api/active.py::RUN_KINDS`` and its id. ``None`` for a page that shows no run
+        of an experiment. No default: a page that did not say would get no queue line,
+        and nothing would fail."""
+        raise NotImplementedError
+
+    def _once_started(self, button: QPushButton) -> QPushButton:
+        """Hand a button that acts on a run that goes (Cancel, Stop and keep) to the
+        queue's line, which hides it while the run only waits
+        (``QueueRunRow.hide_until_started``)."""
+        if self._queue_row is not None:
+            self._queue_row.hide_until_started(button)
+        return button
+
     def _add_notes(self, kind: str, entry_id: str) -> None:
         """The entry's Notes box, below its details and above its results (`gui/notes.py`).
 
@@ -7357,6 +7394,9 @@ class DatasetDetailPage(_FitDetailPage):
     def _record(self) -> dict:
         return self._experiment.dataset_record(self._dataset_id)
 
+    def _queue_run(self) -> tuple[str, str]:
+        return "dataset", self._dataset_id
+
     def _render(self, record: dict) -> None:
         holder = QWidget()
         form = QFormLayout(holder)
@@ -7382,7 +7422,7 @@ class DatasetDetailPage(_FitDetailPage):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel dataset")
             cancel.clicked.connect(self._cancel)
-            self._add(cancel)
+            self._add(self._once_started(cancel))
         else:
             delete = QPushButton("Delete dataset")
             delete.clicked.connect(self._delete)
@@ -7450,6 +7490,9 @@ class ExportRunDetailPage(_FitDetailPage):
 
     def _record(self) -> dict:
         return self._experiment.export_record(self._run_id)
+
+    def _queue_run(self) -> tuple[str, str]:
+        return "export", self._run_id
 
     def _render(self, record: dict) -> None:
         holder = QWidget()
@@ -7520,7 +7563,7 @@ class ExportRunDetailPage(_FitDetailPage):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel export")
             cancel.clicked.connect(self._cancel)
-            self._add(cancel)
+            self._add(self._once_started(cancel))
         else:
             delete = QPushButton("Delete export record")
             delete.clicked.connect(self._delete)
@@ -7567,6 +7610,9 @@ class ModelDetailPage(_FitDetailPage):
 
     def _record(self) -> dict:
         return self._experiment.model_record(self._model_id)
+
+    def _queue_run(self) -> tuple[str, str]:
+        return "model", self._model_id
 
     def _render(self, record: dict) -> None:
         holder = QWidget()
@@ -7619,11 +7665,11 @@ class ModelDetailPage(_FitDetailPage):
                 "The run may take a few minutes to reach that point."
             )
             stop.clicked.connect(self._stop)
-            self._add(stop)
+            self._add(self._once_started(stop))
             cancel = QPushButton("Cancel model")
             cancel.setToolTip("Stop now and discard this training run.")
             cancel.clicked.connect(self._cancel)
-            self._add(cancel)
+            self._add(self._once_started(cancel))
         else:
             if record.get("status") in RESUMABLE_TRAINING_STATUSES:
                 self._resume_btn = QPushButton("Resume training")
@@ -7754,6 +7800,9 @@ class DistillRunDetail(_FitDetailPage):
 
     def _record(self) -> dict:
         return self._experiment.distill_run_record(self._run_id)
+
+    def _queue_run(self) -> tuple[str, str]:
+        return "distill", self._run_id
 
     def _on_tick(self, permille: int, status: str) -> None:
         """Track the stage rows to the run, not to the moment the page opened.
@@ -7892,7 +7941,7 @@ class DistillRunDetail(_FitDetailPage):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel distill")
             cancel.clicked.connect(self._cancel)
-            self._add(cancel)
+            self._add(self._once_started(cancel))
         else:
             if record.get("status") in ("failed", "cancelled"):
                 self._resume_btn = QPushButton("Resume distill")
@@ -8338,6 +8387,9 @@ class AnalysisRunDetailPage(_FitDetailPage):
         self._stack.addWidget(self._view_host)
         return self._landing
 
+    def _queue_run(self) -> tuple[str, str]:
+        return "analysis_run", self._run_id
+
     def _record(self) -> dict:
         # One `job.json` read before the record is believed. The experiment-wide sweep runs
         # when the experiment is opened, which is too early for a run that fails *during* the
@@ -8604,7 +8656,8 @@ class AnalysisRunDetailPage(_FitDetailPage):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel analysis")
             cancel.clicked.connect(self._cancel)
-            self._add(self._live_only(cancel))
+            # After `_live_only`: a button greyed for a snapshot stays greyed for it.
+            self._add(self._once_started(self._live_only(cancel)))
         else:
             delete = QPushButton("Delete analysis")
             delete.clicked.connect(self._delete)

@@ -7,11 +7,20 @@ build just embeds them (no Qt at build time).
 
     python scripts/gen_docs_screens.py user-guides   # install + Configure DETAIL
     python scripts/gen_docs_screens.py more-ways     # chapter 1's optional steps
+    python scripts/gen_docs_screens.py queue         # Active processes as the job queue
+    python scripts/gen_docs_screens.py gpus          # the Advanced Settings with a GPUs row
     python scripts/gen_docs_screens.py single-animal <chapter> <demo experiment folder>
                                                      # one chapter of the user guide
 
-``user-guides`` and ``more-ways`` need nothing outside the repository. The chapter targets
-read the guide's demo experiment, whose videos are too large to commit.
+``user-guides``, ``more-ways``, ``queue`` and ``gpus`` need nothing outside the repository:
+they draw a throwaway workspace on a stand-in computer (:func:`_stand_in_machine`), so no
+picture shows the GPUs or the job queue of the computer that drew it. The chapter targets
+read the guide's demo experiment, whose videos are too large to commit, on the computer as
+it is: they run real models.
+
+``gpus`` draws four pictures the chapters ``detect``, ``keypoints`` and ``embedding`` draw
+too (each form's Advanced Settings, where the Backend and GPUs rows are), from a stand-in
+of the demo: the way to make them again where the demo is not at hand.
 
 Offscreen Qt needs no display: ``QT_QPA_PLATFORM=offscreen`` is set before any Qt
 import, exactly as ``tests/gui/conftest.py`` does.
@@ -27,6 +36,7 @@ if sys.platform == "win32":
     # Offscreen Qt on Windows finds no fonts of its own and draws every glyph as a box.
     os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
 
+import dataclasses
 import json
 import shutil
 import tempfile
@@ -60,6 +70,7 @@ from detail.api import previews
 from detail.api.experiment import Experiment
 from detail.api.readiness import ReadinessSignals
 from detail.checks import commands
+from detail.core import gpu_state
 from detail.core import hostinfo
 from detail.core.dataclasses import CheckResult, CheckStatus, ComputeTarget
 from detail.gui import app as app_module
@@ -67,7 +78,10 @@ from detail.gui import arena
 from detail.gui import cuda_doctor, pages, streams
 from detail.gui.__main__ import configure_application
 from detail.gui.app import MainWindow
+from detail.gui.compute_target import GpuChoice
 from detail.storage import locations
+from detail.storage import models as models_store
+from detail.storage import queue_store
 
 _ROOT = Path(__file__).resolve().parent.parent
 _SAMPLE = _ROOT / "docs" / "assets" / "sample-data"
@@ -90,6 +104,55 @@ _DISPLAY_WORKSPACE = Path(
 
 def _noop(*args: object, **kwargs: object) -> None:
     return None
+
+
+def _stand_in_reading() -> gpu_state.GpuReading:
+    """The GPUs of the computer the stand-in pictures are drawn on: two of one model, as
+    ``nvidia-smi`` would number them."""
+    return gpu_state.GpuReading(
+        gpu_state.GpuReadingState.READ,
+        gpus=tuple(
+            gpu_state.GpuState(
+                index=index,
+                uuid=f"GPU-{index:08x}-d72c-4106-c12f-20bd9faed9f6",
+                name="NVIDIA RTX A6000",
+                memory_total_bytes=48 * 2**30,
+                memory_used_bytes=0,
+                display_memory_bytes=0,
+                compute_processes=(),
+            )
+            for index in (0, 1)
+        ),
+    )
+
+
+def _stand_in_machine(folder: Path) -> None:
+    """Draw on a stand-in computer, never the one running this script: its GPUs are
+    :func:`_stand_in_reading` (through the reader's own seam, so every GPUs row and the
+    GPU / CUDA page show them), and its job queue is an empty folder under ``folder``.
+
+    Nothing wakes that queue: a picture's queue file is written by hand, and a wake of a
+    queue that holds work starts a scheduler, which would act on it.
+
+    Only for a target that draws a throwaway workspace. A chapter target opens the real
+    demo experiment and runs real models: it reads the computer's own GPUs, and it must
+    ask the computer's own queue before it settles a run that waits there.
+    """
+    reading = _stand_in_reading()
+    state = folder / "gpus.json"
+    state.write_text(
+        json.dumps(
+            {
+                "state": reading.state.value,
+                "error": None,
+                "gpus": [dataclasses.asdict(gpu) for gpu in reading.gpus],
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.environ[gpu_state.STATE_FILE_ENV] = str(state)
+    os.environ[queue_store.QUEUE_DIR_ENV] = str(folder / "queue")
+    queue_store.wake = _noop
 
 
 #: How many numbered markers each written image carries, keyed by its path under
@@ -335,7 +398,9 @@ def _in_reading_order(root: QWidget, base: QWidget) -> list[QWidget]:
 
     A field's **?** help buttons are left out: they are one legend line of their own, the
     group :func:`_help_buttons` returns. So is a control inside another one, such as a spin
-    box's own text field: the reader sees one field, so it gets one number.
+    box's own text field: the reader sees one field, so it gets one number. The GPUs row
+    is one field too, of as many tick boxes as the computer has GPUs: one number, whatever
+    the computer.
     """
 
     def position(widget):
@@ -343,6 +408,7 @@ def _in_reading_order(root: QWidget, base: QWidget) -> list[QWidget]:
         return (p.y() // 12, p.x())  # one row per line of controls
 
     found = [w for w in _controls(root) if not _is_help(w)]
+    found += [w for w in root.findChildren(GpuChoice) if w.isVisible()]
     outermost = [
         w for w in found if not any(o is not w and o.isAncestorOf(w) for o in found)
     ]
@@ -438,11 +504,12 @@ def _fresh_machine() -> None:
     otherwise land in a committed image.
     """
     pages._fresh_signals = lambda: _signals(gpu=False, done=False)
-    # A CPU-only PyTorch beside a working driver: what a first Windows install has.
+    # A CPU-only PyTorch beside a working driver: what a first Windows install has. The
+    # driver lists the GPUs whatever PyTorch can do, so the page's list has them.
     cuda_doctor.probe = lambda: cuda_doctor.ProbeResult(
         cuda=False,
         mps=False,
-        cuda_devices=[],
+        cuda_devices=hostinfo.gpu_lines(_stand_in_reading()),
         gpu_reason=None,
         torch_installed=True,
         torch_cuda_build=None,
@@ -2366,6 +2433,234 @@ def _render_clustering_chapter(demo_dir: Path) -> None:
     _render_clustering_views(demo_dir)
 
 
+def _render_queue(parent: Path) -> None:
+    """Active processes as the job queue's screen, and a run's page while the run waits."""
+    # The queue the screens' tests read: one of each thing a row can be, under the names of
+    # the guide's experiments. No scheduler runs on it (:func:`_stand_in_machine`).
+    if str(_ROOT) not in sys.path:
+        sys.path.insert(0, str(_ROOT))
+    from detail.storage.code_copies import CodeCopy
+    from tests import code_stand_in
+    from tests.gui import queue_rows
+
+    # What an entry says its run starts from. Nothing starts here, so no copy is made.
+    code_stand_in._session_copy = CodeCopy("0" * 16, "", _ROOT, sys.executable, "")
+    out = "queue"
+    demo = queue_rows.full_queue(parent, ("Top-down demo", "Home cage")).open_field
+    window = MainWindow()
+    window._build_label.hide()
+    window.resize(1240, 760)
+    window.show()
+    _settle()
+    window._switch_mode("runs")
+    page = _page(window)
+    _wait_until(
+        lambda: page._scanned is not None
+        and page._scanned == page._signature
+        and not (page._scanning or page._reading_queue)
+    )
+    # The run that waits for a GPU another program is using: Start anyway is live for it.
+    runs = page._runs
+    runs.select(next(run for run in runs.runs() if run.run_id == "run_004"))
+    _settle()
+    shot = window.grab()
+    _number_screen(shot, window, page, f"{out}/active-processes.png")
+
+    window._open_experiment(demo)
+    _settle()
+    window._open_run("run_022")
+    page = _page(window)
+    _wait_until(lambda: page.findChild(pages.QueueRunRow).isVisible())
+    _settle()
+    shot = window.grab()
+    _number_screen(shot, window, page, f"{out}/waiting-run.png")
+    window.close()
+
+
+def _stand_in_demo(parent: Path) -> Experiment:
+    """A throwaway experiment that reads like the guide's demo wherever a launch form names
+    it: three recordings with video, and a trained detector. It holds no run."""
+    experiment = Experiment.create("Top-down demo", parent_dir=parent)
+    for n, clip in enumerate(("boxA_am.mp4", "boxA_pm.mp4", "boxB.mp4"), start=1):
+        recording = experiment.add_recording(f"box{n}")
+        recording.add_video_part(_SAMPLE / clip, storage="reference")
+    model_dir = models_store.model_dir(experiment.dir, "model_001")
+    (model_dir / "run").mkdir(parents=True)
+    (model_dir / "run" / "best.pt").write_bytes(b"")
+    models_store.write_model_yaml(
+        model_dir,
+        {
+            "id": "model_001",
+            "name": "mouse detector",
+            "status": "complete",
+            "model_family": "yolo",
+            "classes": [{"id": 0, "name": "mouse"}],
+            "weights": {"best": "run/best.pt", "last": None},
+        },
+    )
+    return experiment
+
+
+def _advanced_shot(
+    dialog: QWidget,
+    toggle: QPushButton,
+    rel_path: str,
+    *,
+    above: QWidget | None = None,
+    helps: bool = False,
+    boxed: QWidget | None = None,
+    section_only: bool = False,
+) -> None:
+    """Write the picture of a form's open Advanced Settings, a number on each setting, and
+    print its legend.
+
+    Args:
+        dialog: The window, with Advanced Settings open.
+        toggle: The Advanced Settings header: the settings are what sits under it.
+        rel_path: Where the picture goes, under the guides' folder.
+        above: The first control under the settings that is not one of them. Without it,
+            they run down to the window's buttons.
+        helps: Whether the settings' **?** buttons get one number of their own.
+        boxed: A setting to draw the highlight box around.
+        section_only: Cut the picture down to the section, from its header to its last
+            setting: for a form whose rows above it the stand-in experiment cannot fill
+            (they name runs it does not hold).
+    """
+    area = dialog.findChild(QScrollArea)
+    if area is not None:
+        # The dialog scrolls; bring Advanced Settings to its top so every row shows.
+        area.verticalScrollBar().setValue(
+            toggle.mapTo(area.widget(), QPoint(0, 0)).y() - 6
+        )
+        _settle()
+    shot = dialog.grab()
+    top = toggle.mapTo(dialog, QPoint(0, 0)).y()
+    bottom = dialog._ok_button.mapTo(dialog, QPoint(0, 0)).y()
+    if above is not None:
+        bottom = min(bottom, above.mapTo(dialog, QPoint(0, 0)).y())
+    if area is not None:
+        bottom = min(
+            bottom,
+            area.viewport().mapTo(dialog, QPoint(0, area.viewport().height())).y(),
+        )
+    advanced = _below(_in_reading_order(dialog, dialog), dialog, top, bottom)
+    marks: list = list(advanced)
+    if helps:
+        marks.append(_below(_help_buttons(dialog), dialog, top, bottom))
+    if boxed is not None:
+        _box_widget(dialog, shot, boxed)
+    _number(shot, dialog, marks)
+    if section_only:
+        last = max(w.mapTo(dialog, QPoint(0, 0)).y() + w.height() for w in advanced)
+        if last > bottom:
+            raise RuntimeError(f"{rel_path}: the window is too short for its settings")
+        whole = shot
+        shot = whole.copy(QRect(0, top - 10, whole.width(), last + 4 - (top - 10)))
+        _marker_counts[id(shot)] = _marker_counts.pop(id(whole))
+    _write(shot, rel_path, _GUIDES_OUT)
+    print(f"--- legend for {rel_path}")
+    for n, w in enumerate(advanced, start=1):
+        print(f"  {n}. {_describe(w)}")
+
+
+def _render_gpus(parent: Path) -> None:
+    """The Advanced Settings of each form that says where its run runs: the detection and
+    embedding launch windows, and the two Distill windows.
+
+    The chapters draw these four from the demo experiment. Here they come from a stand-in
+    of it (:func:`_stand_in_demo`), on the stand-in computer's two GPUs, so they can be
+    made again wherever the demo is not at hand. The detection window and the detector's
+    Distill window are drawn as the chapter draws them. The embedding window and the
+    keypoint Distill window name runs and an example set above their Advanced Settings,
+    which the stand-in does not hold, so those two pictures are the section alone.
+    """
+    from detail.gui.fit import DistillDialog
+    from detail.gui.launch import LaunchRunDialog
+
+    demo = _stand_in_demo(parent)
+    window = MainWindow()
+    window._build_label.hide()
+    window.resize(*_WIN_SIZE)
+    window.show()
+    window._open_experiment(demo)
+    _settle()
+
+    launch = LaunchRunDialog(demo, parent=window)
+    launch.show()
+    _settle()
+    launch._select_all_recordings()
+    _choose_item(launch._config._model, "model_001")
+    _settle()
+    toggle = _open_advanced(launch)
+    launch.resize(launch.width(), min(launch.sizeHint().height(), 1400))
+    _settle()
+    _advanced_shot(launch, toggle, "single-animal/detect/launch-detection-advanced.png")
+    launch.reject()
+
+    launch = LaunchRunDialog(demo, parent=window)
+    launch.show()
+    _settle()
+    module = launch._module_combo
+    module.setCurrentIndex(module.findData("embedding"))
+    _settle()
+    form = launch._config
+    # As the chapter's run has it: turned by its keypoints, which is what the heading
+    # settings under Advanced Settings are for.
+    form._align.setCurrentIndex(form._align.findData("rotate"))
+    _settle()
+    toggle = _open_advanced(launch)
+    launch.resize(launch.width(), min(launch.sizeHint().height(), 1600))
+    _settle()
+    _advanced_shot(
+        launch,
+        toggle,
+        "single-animal/embedding/launch-embedding-advanced.png",
+        section_only=True,
+    )
+    launch.reject()
+
+    dialog = DistillDialog(demo, parent=window)
+    dialog._name.setText("mouse detector")
+    dialog._class_rows[0][0].setText("mouse")
+    dialog._class_rows[0][1].setText("mouse")
+    dialog._n_frames.setValue(500)
+    dialog.show()
+    _settle()
+    toggle = _open_advanced(dialog)
+    dialog._hparams["batch_size"].setValue(8)
+    _settle()
+    _advanced_shot(
+        dialog,
+        toggle,
+        "single-animal/detect/distill-advanced.png",
+        above=dialog._class_rows[0][0],
+        helps=True,
+        boxed=dialog._hparams["batch_size"],
+    )
+    dialog.reject()
+
+    dialog = DistillDialog(demo, parent=window, model_type="keypoints")
+    dialog._name.setText("mouse keypoints")
+    form = dialog.keypoint_form()
+    dialog.show()
+    _pump(3)
+    form._fields["n_frames"].setValue(300)
+    _settle()
+    toggle = _open_advanced(dialog)
+    form._hparams["batch_size"].setValue(8)
+    dialog.resize(dialog.width(), 1100)
+    _settle()
+    _advanced_shot(
+        dialog,
+        toggle,
+        "single-animal/keypoints/distill-keypoints-advanced.png",
+        helps=True,
+        section_only=True,
+    )
+    QDialog.reject(dialog)
+    window.close()
+
+
 def main() -> None:
     app = QApplication.instance() or QApplication([])
     configure_application(app)
@@ -2383,16 +2678,18 @@ def main() -> None:
         # The fonts a real Windows session would resolve; offscreen Qt picks neither itself.
         app.setFont(QFont("Segoe UI", 9))
         QFont.insertSubstitution("Monospace", "Consolas")
-    if sys.argv[1:] in (["user-guides"], ["more-ways"]):
-        render = (
-            _render_user_guides if sys.argv[1] == "user-guides" else _render_more_ways
-        )
+    if len(sys.argv) == 2 and sys.argv[1] in _STAND_ALONE:
         with tempfile.TemporaryDirectory() as tmp:
-            parent = Path(tmp)
+            machine = Path(tmp) / "machine"
+            machine.mkdir()
+            _stand_in_machine(machine)
+            parent = Path(tmp) / "workspace"
+            parent.mkdir()
             locations.experiments_root = (
                 lambda: parent
             )  # the home screen lists only this
-            render(parent)
+            _STAND_ALONE[sys.argv[1]](parent)
+        _save_callouts()
         return
     if sys.argv[1:2] == [
         "single-animal"
@@ -2403,6 +2700,15 @@ def main() -> None:
         return
     raise SystemExit(__doc__)
 
+
+#: The targets that need nothing outside the repository: each draws a throwaway workspace
+#: on the stand-in computer.
+_STAND_ALONE: dict = {
+    "user-guides": _render_user_guides,
+    "more-ways": _render_more_ways,
+    "queue": _render_queue,
+    "gpus": _render_gpus,
+}
 
 #: The user guide's chapters, each rendered from the demo experiment's folder.
 _SINGLE_ANIMAL: dict = {

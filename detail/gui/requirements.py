@@ -1751,6 +1751,10 @@ _CONFIRMATIONS: dict[str, str] = {
     "pages.py:RecordingDetailPage._delete_stream": "deletes a stream and its files",
     "pages.py:RunDetailPage._delete": "deletes a run and its outputs",
     "pages.py:ToolRunDetailPage._delete": "deletes a tool run",
+    # Remove from queue, on a run's page and in Active processes: the record goes with its
+    # entry, or, for a retry or a resume, the entry alone. The question says which
+    # (`remove_question`).
+    "run_queue.py:remove_from_queue.confirm": "drops queued work and its settings",
     # --- overwrites: a delete wearing a different verb ------------------------ #
     "pages.py:HomePage._on_import_failed": "replaces an existing experiment with an imported one",
     "streams.py:AddStreamDialog._save_preset": "replaces a saved setup of the same name",
@@ -1778,9 +1782,6 @@ _CONFIRMATIONS: dict[str, str] = {
     # changing one's mind: the choice lasts for the rest of that run.
     "active_processes.py:ActiveProcessesPage._confirm_start_anyway": (
         "starts a run on a GPU another program is using"
-    ),
-    "active_processes.py:ActiveProcessesPage._confirm_remove": (
-        "deletes the record and the settings of a run that waits in the queue"
     ),
 }
 

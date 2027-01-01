@@ -117,6 +117,9 @@ def _fit_page(qapp, child: QWidget):
             self._add(QLabel("Results"))
             self._add(child)
 
+        def _queue_run(self):
+            return None  # a scaffold with no run: no line of the job queue
+
     page = _Page("Analysis: an_03")
     page.resize(900, 1000)
     page.show()

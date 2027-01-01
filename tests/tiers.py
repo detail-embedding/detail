@@ -112,6 +112,9 @@ FILE_TIER = {
     # The queue's screen beside a real scheduler: the page's own buttons send their
     # requests to it, and it runs stand-in jobs as real worker processes.
     "tests/gui/test_queue_screen.py": "slow",
+    # A waiting run's page in the app, its buttons sending their requests to a real
+    # scheduler. The queue is paused first, so no worker is started.
+    "tests/gui/test_run_queue_scheduler.py": "slow",
     # The `detail queue` commands: six of its tests let a real scheduler answer, and
     # three of those start stand-in jobs as real worker processes. ~12s of tests.
     "tests/test_cli_queue.py": "slow",

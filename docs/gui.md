@@ -41,7 +41,7 @@ A **mode banner** across the top, the current **screen** below it. The banner is
 [ Experiments ]  [ Active processes ]  [ Configuration ]  [ Model manager ]  [ Keypoints manager ]  [ Quick tools ]  [ Docs ]
 
 Experiments     every experiment in the workspace: double-click a card to open
-Active processes  everything in flight across every experiment, plus what failed
+Active processes  the job queue: what runs and what waits, in every experiment, plus what failed
 Configuration   machine-global setup checklist; each step opens its own screen:
                   GPU / CUDA             accelerator status + a CUDA "doctor"
                   Hugging Face access    token for gated model downloads
@@ -114,22 +114,124 @@ Until you restart:
   reason. A recording without video is still created.
 - Everything else works as before: results, previews, the interactive tools, installing models.
 
+### The queue's notice {#queue-notice}
+
+A second line under the top buttons is about this computer's job queue
+([Active processes](#active-processes)). It shows on every screen but that one, which says the
+same itself, with an experiment open or with none, within about 10 seconds, and stays for as
+long as what it says is true. It says one
+or both of:
+
+- *1 run was cut off by a restart. Resume it to run it again.* (with several runs, *3 runs
+  were cut off by a restart. Resume them to run them again.*): the computer restarted, or
+  Detail stopped, while those runs were going.
+- *The queue's file could not be read and was put back as it was at {time}. A run added after
+  that is not in the queue: add it again.* When there was no earlier copy to go back to, it
+  reads *The queue's file could not be read, and no earlier copy of it was found. Runs that
+  were waiting are not in the queue: add them again.*
+
+**Show Active processes →**, at its right end, goes to **Active processes**, where **Resume
+cut-off runs** is. A queue you paused yourself is not announced here. What to do about each
+is on Troubleshooting: [a run was cut off by a restart](troubleshooting.md#cut-off-by-a-restart),
+and [the queue's file was put back](troubleshooting.md#queue-put-back).
+
 ### Active processes {#active-processes}
 
-**Active processes** lists everything in flight across every experiment (what it is, which experiment it belongs to, and when it started), plus anything that failed or was canceled, which is the other thing you came looking for. Double-click a row to open that run's own page, where its bars are. Quick tools runs are not listed here: they run inside the window that started them, so watch one on its own page under **Quick tools**. Nothing is started from here; runs are launched from an experiment, and exports from **Export…** on any screen.
+**Active processes** is this computer's job queue. Every run you start, in any experiment, joins the queue and starts when a GPU is free; a run that needs no GPU starts beside the GPU work ([Compute](concepts.md#compute-target)). The screen lists what is running and what waits, in order, plus what failed in the last week, which is the other thing you came looking for. Double-click a row to open that run's own page, where its bars are. Runs wait and start with Detail closed. Quick tools runs are not listed here: they are not queued, and they run inside the window that started them, so watch one on its own page under **Quick tools**. Nothing is started from here; runs are launched from an experiment, and exports from **Export…** on any screen. The steps for what you do here are on [Manage the queue](how-to/detect-and-track.md#manage-the-queue).
 
 Three sections, because they answer different questions:
 
-- **Runs** is processing, analysis, distill, datasets and models. It lists what is going and
-  what failed or was canceled; a finished run is on its experiment's own page. A failed or
-  canceled run stays listed until you delete it (or retry it to completion), however many times
-  you have looked at it. The caption counts canceled runs separately from failed and finished
-  ones.
+- **Runs** is the queue: processing, analysis, distill, datasets and models. It lists what is
+  going and what waits, in the order they start, then what failed in the last 7 days. A run
+  that finished or that you canceled, and one that failed longer ago, is on its experiment's
+  own page.
 - **Exports** says what each export wrote and the folder it wrote to, and keeps your recent
   finished ones. An export's files land outside the experiment, so this is the only place that
-  remembers where they went.
+  remembers where they went. An export waits in the queue like any run. While it waits it is
+  listed here, with the status `pending`; its own page has the queue's line and buttons
+  ([While it runs](#while-it-runs)).
 - **Imports** is video being copied in, plus your ten most recent finished imports. On a local
-  disk an import is usually done before you get here.
+  disk an import is usually done before you get here. Imports are not queued.
+
+**The queue's line**, above the Runs table, says `Queue running`, or `Queue paused` while you
+have paused it. Beside it:
+
+- **Pause queue**: nothing more starts. What is running finishes; nothing is stopped
+  part-way. The button then reads **Resume queue**, which lets runs start again, in order, and
+  also runs again every run a restart cut off.
+- **Resume cut-off runs**, shown only while a restart has cut runs off: runs each of them
+  again, at the front of the queue. It does not end a pause of your own.
+- **Queue settings…**: a window with the queue's one setting, **Runs without a GPU at once**:
+  how many runs that need no GPU may run at once, beside GPU work. Point at the label for its
+  help. **OK** sends the number, and the window closes when the queue has answered.
+
+While the queue's file was put back from an earlier copy, that sentence shows under the line
+([The queue's notice](#queue-notice)). If the queue's file cannot be read, the line says
+`The queue file could not be read (…).` in red, with the reason in the brackets, and its
+buttons are grayed with that sentence. The rows stay listed
+([Troubleshooting](troubleshooting.md#queue-file-unreadable)).
+
+**The Runs table** has seven columns:
+
+| Column | What it shows |
+|---|---|
+| **order** | The run's place in the queue, from 1. Blank for a run that is not in the queue: one that failed. |
+| **experiment** | The experiment the run belongs to. |
+| **what** | What it is, such as `detection`. |
+| **run** | Its id. |
+| **status** | For a run in the queue: why it waits (`waiting for a GPU`), or how far along it is (`detection · 14 of 50`, counted in recordings). For any other run, its status, such as `failed`. |
+| **GPU** | The GPUs the run is on, by the numbers `nvidia-smi` shows. |
+| **started** | When the run started. Blank while it waits. |
+
+Rows come in queue order, then the runs that are not in the queue, newest first. Click a
+header to sort by it. While the screen is shown it reads the queue every 2 seconds, so a row's
+order, status and GPU follow the queue, and a run that finishes leaves the list. The selected
+row stays selected.
+
+**Why a run waits** is its status:
+
+| Status | What it means |
+|---|---|
+| `waiting for a GPU` | Another of Detail's runs is on every GPU this run may use. It starts when one is free. |
+| `waiting for GPU 0, in use by another program` | Every GPU this run may use is free of Detail's runs, and something else is using it. **Start anyway** is for this ([Troubleshooting](troubleshooting.md#gpu-in-use-by-another-program)). |
+| `waiting for GPU 0: a process of a run that ended is still on it (pid 4242)` | A run ended or was canceled, and its process has not gone yet. It usually goes within seconds. |
+| `waiting for run_014, which runs detection on the same recording` | One run of a stage works on a recording at a time. This one starts when the other is done with that recording. |
+| `waiting for a free slot (8 runs without a GPU are running)` | The run needs no GPU, and as many such runs as **Queue settings…** allows are going. |
+| `waiting: the queue is paused` | You paused the queue. **Resume queue** lets it start. |
+| `paused` | You paused this run. **Resume** lets it start. |
+| `cut off by a restart; resume it to run it again` | The computer restarted, or Detail stopped, while the run was going. **Resume**, **Resume cut-off runs** or **Cancel run**. |
+| `paused: this experiment is now open on LAB-PC-2` | Another computer has the run's experiment open ([One computer at a time](#one-computer)). The run waits until this computer has it again. |
+| `waiting: Detail cannot read this computer's GPUs (…)` | See [Troubleshooting](troubleshooting.md#gpus-cannot-be-read). |
+| `waiting for a newer Detail: …` | See [Troubleshooting](troubleshooting.md#waiting-for-a-newer-detail). |
+
+**The buttons under the Runs table** act on the selected row. Each one sends a request to the
+queue, which answers within seconds; until then every button of the queue is grayed and says
+`Waiting for the queue…`. A button that does not apply is grayed: point at it for the reason.
+With no row selected, each says `Select a run in the list first.`
+
+| Button | What it does | Grayed when |
+|---|---|---|
+| **Move up**, **Move down** | Moves the run one place, which changes which run gets the next free GPU. What is already running is not touched. | The run is not in the queue: `Only work in the queue can be moved.` It is at that end already: `Already first in the queue.`, `Already last in the queue.` |
+| **Pause** | Nothing more of the run starts; what is running of it finishes. On a paused run the button reads **Resume**: the run takes its place again, and a run a restart cut off goes to the front and runs again. | The run is not in the queue: `Only work in the queue can be paused.` |
+| **Start anyway** | Lets a run that waits for a GPU another program is using start on that GPU. It asks first (below). | The run waits for anything else, or does not wait: `detection is not waiting for a GPU that another program is using.`, with the run's own name. |
+| **Remove from queue** | For a run that has not started: takes it out of the queue, after asking. *Remove detection from the queue? Nothing has run; its settings are not kept.* A retry or a resume that waits is taken out too, and its run stays as it was. | Never. |
+| **Cancel run** | The same button, once anything of the run has started: cancels the run, after the question its own page asks. | The run has ended: `This run has ended.` |
+
+**Start anyway asks first.** *GPU 0 is being used by another program (11.2 of 48.0 GB in use).
+Starting detection there may make it, or the other program, run out of memory. Start anyway?*
+Answer **Yes** and the run may take that GPU, for the rest of that run. It is still one of
+Detail's runs per GPU, and a retry of the run waits again.
+{: #start-anyway }
+
+**A removal that could not finish** (another program had a file of the run open, say) leaves the
+run in the list as `being removed`. Nothing of it starts. Click **Remove from queue** again to
+finish.
+
+What the queue refuses is shown in a box titled **Queue**, in the queue's own words.
+
+**Preview builds are listed.** While the open experiment's video previews build
+([Configuration](#configuration)), **Imports** has one more row: the experiment's name, and
+`building previews · 3 of 12` as its status. It opens nothing.
 
 A row names the recording; double-click it to open that recording. When a batch of imports
 finishes, the strip under **Export…** names the recordings that came in and any that failed,
@@ -138,7 +240,7 @@ with a button to **Active processes**.
 An experiment that cannot be read leaves out only its own runs. If the listing as a whole
 cannot be read, each section says so and why, in place of *Reading every experiment…*.
 
-**Imports stop when you quit.** Runs do not: their workers are separate processes, which is why quitting offers to leave them going. An import is part of the app, so closing the window ends it and the recording is marked `failed` the next time you open that experiment; there is no resume. The quit prompt says which of the two you have in flight.
+**Imports stop when you quit.** Runs do not: their workers are separate processes, which is why quitting offers to leave them going, and a run that waits stays in the queue and starts with Detail closed. An import is part of the app, so closing the window ends it and the recording is marked `failed` the next time you open that experiment; there is no resume. The quit prompt says which of the two you have in flight.
 
 Open an experiment from **Experiments** to see its **overview** (identity, **Export…**, **Delete**, one summary row per section): it becomes the active target for new runs, and its sections list in the left rail under **Overview**, which is the overview screen itself and takes you back to it whenever you want it. Each collection screen is a table: **double-click a row** to open its detail or results.
 
@@ -321,7 +423,7 @@ A step still to do carries a dismissable amber banner on its own screen, naming 
 
 **Previews are built once per video on each computer, so keep them.** Building takes a while, so a long experiment can take hours, and clip montages wait until their recordings are built. Clearing is safe, but you wait for that again. Updating Detail keeps the previews you have; an update that needs to rebuild them says so before it starts, with what is rebuilt and roughly how long.
 
-**GPU / CUDA** shows the detected accelerator. When CUDA is broken on an NVIDIA box, the *CUDA doctor* names the gap and gives a copyable fix command plus the driver and PyTorch links. It shows how it chose the build: the newest CUDA your driver supports, and the newest PyTorch build at or below it (CUDA 13.2 gives `cu132`). Under the command it reminds you to restart Detail once the install finishes. If the NVIDIA driver is there but won't say its version, the page says so with the driver's error, and offers a command that lets uv read the driver and pick the build. On a machine without an NVIDIA GPU the panel is grayed, not hidden.
+**GPU / CUDA** shows the detected accelerator. Under it, **GPUs** lists this computer's GPUs, one to a line (`GPU 0: NVIDIA RTX A6000 (48 GB)`), then `PyTorch can use CUDA` or `PyTorch cannot use CUDA`. The numbers are the ones `nvidia-smi` shows, and the ones you tick under **GPUs** when you start a run ([Launching a run](#launching-a-run)). When the GPUs cannot be read, no GPU is given a number and the list says why instead: `no NVIDIA driver library (NVML) was found`, the driver's own error, or `none found by the NVIDIA driver`. On a Mac there is no list. When CUDA is broken on an NVIDIA box, the *CUDA doctor* names the gap and gives a copyable fix command plus the driver and PyTorch links. It shows how it chose the build: the newest CUDA your driver supports, and the newest PyTorch build at or below it (CUDA 13.2 gives `cu132`). Under the command it reminds you to restart Detail once the install finishes. If the NVIDIA driver is there but won't say its version, the page says so with the driver's error, and offers a command that lets uv read the driver and pick the build. On a machine without an NVIDIA GPU the panel is grayed, not hidden.
 {: #gpu-cuda }
 
 **SAM 3 backend** gives the full copy-paste sequence to install SAM 3 into your environment, from opening a terminal to verifying: SAM 3 ships off PyPI, so it must be cloned and installed from source, and the detail package needs its `sam3` extra. Each OS gets one block, every command under a short `#` description; the block for the machine you're on uses the **real paths** the tool detects (your detail folder, your environment), the other OS's shows the relative forms. The macOS / Linux block switches the environment on first. The Windows block never does (PowerShell and security software can block the activation script): `uv` installs into the `.venv` of your detail folder, or into the environment the app runs from, named with `--python`, when that is somewhere else; it installs the `sam3` extra's libraries with `-r pyproject.toml --extra sam3` instead of reinstalling detail, so it runs with the app open (Windows won't let a reinstall replace the running `detail-gui.exe`); the check runs `detail.exe` by its path; and a Triton line is added. The block for your OS has an **Open Terminal** / **Open PowerShell** button (named for your platform's shell) next to **Copy** (it drops that terminal into your detail folder so you can paste the commands (grayed on Linux, where you open a terminal yourself). Run the sequence, then click **Check readiness** and the status flips without restarting the app. When the machine has no NVIDIA GPU, a note above the status says so) SAM 3 needs one to run, though the commands are still shown.
@@ -529,16 +631,29 @@ If you've typed into a table or a form and navigate away without saving, you're 
 2. Select the **recording(s)**. Only recordings whose upstream dependency is satisfied are eligible. **Select all** / **Clear** toggle every eligible one.
 3. Fill the module's **config** form, then run. The run fans out per recording.
 
-Before the run starts, every selected recording is checked, and over many recordings that takes a
-while. The line under the form says **Validating** and names the recording being checked with its
-place in the selection, for example `Rat 12 (3/48)`. An embedding run reads each recording once
-more beforehand for the settings the whole selection shares, such as its background color
-(**Resolving shared settings**).
+**Run is grayed until the form can be launched.** With no recording ticked it says
+`Select at least one recording.`; otherwise it gives the form's own reason, such as a setting
+that is missing. The reason is the button's tooltip and the line under the form.
+
+Before the run is added, every selected recording is checked, and over many recordings that
+takes a while. The line under the form says **Validating** and names the recording being checked
+with its place in the selection, for example `Rat 12 (3/48)`. An embedding run reads each
+recording once more beforehand for the settings the whole selection shares, such as its
+background color (**Resolving shared settings**). The last step reads **Adding to the queue**:
+the run joins this computer's job queue ([Active processes](#active-processes)). The window then
+closes and the run's page opens, while the run still waits its turn
+([While it runs](#while-it-runs)).
 
 While it checks, the form is grayed and **Cancel** reads **Stop**. **Stop**, Esc or closing the
 window stops the check before the run starts, and the window closes once it has. If the run had
-already been started, it cannot be stopped from here: the window closes and the run's page opens,
-where **Cancel run** stops it.
+already been added, it cannot be stopped from here: the window closes and the run's page opens,
+where **Remove from queue** takes it out again, or **Cancel run** stops it once it is going.
+
+**If the queue does not answer**, the window says so and closes: *detection was added, but the
+queue on this computer has not answered yet. It starts once the queue answers: do not add it
+again. See {log} for why.*, with the run's own name and the path of the queue's log. No run
+page opens. The run is in the list, as `pending`, and starts once the queue answers
+([Troubleshooting](troubleshooting.md#queue-did-not-answer)).
 
 **Advanced Settings.** Every config form shows the parameters you are likely to change and
 keeps the rest behind one **▶ Advanced Settings** toggle at the bottom, under a divider and
@@ -546,6 +661,28 @@ labeled with how many are inside. Click it and they all appear at once; a form w
 settings sub-divides them under headings, *Segmentation*, *Clustering*, *Tracker parameters*.
 The window opens tall enough to show every setting outside **Advanced Settings**, and grows
 when you pick a module with a longer form, up to the height of your screen.
+
+**Backend and GPUs.** A form whose run uses a model has two rows under **Advanced Settings**
+that say where it runs: detection, embedding, keypoint detect, the windows that label a
+dataset, train a model or distill one, and Quick segment.
+{: #gpus }
+
+- **Backend** is what runs the model: `cuda` (an NVIDIA GPU), `mps` (an Apple GPU) or `cpu`.
+  It opens on the fastest one this computer has that the model can run on.
+- **GPUs** is which GPUs the run may use: **Any free GPU**, which is where it starts, or a
+  tick box for each GPU of this computer, such as **GPU 0 · NVIDIA RTX A6000**. The numbers
+  are the ones `nvidia-smi` and the [GPU / CUDA](#gpu-cuda) screen show. Ticking a GPU unticks
+  **Any free GPU**; unticking the last GPU ticks it again. The run waits in the queue until
+  one of its GPUs is free.
+- When this computer's GPUs cannot be read, only **Any free GPU** is offered, with the reason
+  beside it: `no NVIDIA driver library (NVML) was found`, or the driver's own error.
+- **GPUs** is grayed while **Backend** is not `cuda`, and says `GPUs apply to the cuda
+  backend.` On a Mac the row is not shown.
+- A distill has the rows twice: **Label backend** and **Label GPUs**, **Train backend** and
+  **Train GPUs**. Tick the same GPUs for both, or leave one on **Any free GPU**: two
+  different sets are refused.
+- Point at a label for its help. **Start from** does not bring a run's backend or GPUs: where
+  a run runs belongs to the computer you are at.
 
 When a hidden value differs from what the form opened with the header says so
 (**▶ Advanced Settings (11 · 2 changed)**), and the section opens itself when **Start from**
@@ -806,6 +943,36 @@ and [IoU single tracker](modules/iou_single_tracker.md).
 
 ### While it runs
 
+**While it waits.** A run's page opens as soon as the run is added, and the run may still wait
+in the queue ([Active processes](#active-processes)). Under the page's heading, a line says why
+it waits and where it is: `waiting for a GPU · number 3 in the queue`; for a run you paused,
+`paused · number 3 in the queue`. The reasons are listed under
+[Active processes](#active-processes). The page reads the queue every 2 seconds. Its own bar
+stays empty until the run starts: nothing is drawn for the wait. The line shows on the page of every
+kind of run the queue lists: a processing run, an analysis, a dataset, a model, a distill and
+an export. Until the queue has answered for a run just added, there is no line.
+{: #while-it-waits }
+
+- **Remove from queue** takes out a run nothing of which has started. It asks first. For a
+  run you just added: *Remove detection from the queue? Nothing has run; its settings are not
+  kept.* The run's record is deleted and the app goes back to the list of runs. For a retry
+  or a resume that waits: *Remove detection from the queue? Nothing of this retry has run; the
+  run stays as it was.* The run and its results stay, and so does its page.
+- **Pause** keeps the run from starting. The button then reads **Resume**, which gives the
+  run its place back.
+- The page's own buttons for a run that is going (**Cancel run**, **Cancel model**, **Stop and
+  keep** and the others) show once something of the run has started.
+
+Once something of the run has started, the line stays for as long as the queue lists the run,
+with the run's place alone (`number 1 in the queue`) when nothing of it waits. **Pause** then
+lets what is running finish and starts nothing more of the run. **Remove from queue** is
+grayed, and says `detection has started, so it cannot be removed. Cancel it instead.` (or, when
+one of its recordings was canceled while it waited, `detection has a cancelled recording, so it
+cannot be removed. Cancel the run instead.`). A run a restart cut off reads `cut off by a
+restart; resume it to run it again`: **Resume** runs it again and the cancel button ends it.
+A line too long for the window is cut short and shows whole when you point at it. What the
+queue refuses is shown in a box titled **Queue**.
+
 **Monitor.** While a run is active its page shows aggregate and per-recording progress; on completion, a results summary. On failure the per-recording table shows which recordings failed and why.
 
 **Export… → Performance report** writes what the run cost: the GPU, driver, CPU, RAM and versions
@@ -823,9 +990,9 @@ Every run also writes `activity.csv` beside itself: a timestamped line per updat
 
 **Retry.** A finished run with incomplete recordings shows **Retry N incomplete recordings**. It re-runs only those (failed, canceled, or never started) into the same run, leaving completed recordings alone; the bar resumes where the run stands. A recording re-runs from the start. If a recording can no longer run (say its detection run was deleted), the retry stops and names each one. While it re-checks them, the status line names the recording it is on.
 
-**Cancel.** An active run's page shows **Cancel run**. It stops the workers and marks the run `cancelled`, even a run left over from a previous session.
+**Cancel.** An active run's page shows **Cancel run**. It stops the workers and marks the run `cancelled`, even a run left over from a previous session. It shows once something of the run has started; until then, use **Remove from queue** (above).
 
-**Quitting with runs in flight.** Workers are detached and keep running if you close the window. If the open experiment has an active run, quitting prompts **Cancel runs & quit** / **Leave running & quit** / **Don't quit**. An **import** is the exception: it runs inside the app, so it stops either way and cannot be resumed; the prompt says so when one is in flight, and **Cancel runs & quit** marks it `cancelled` rather than leaving it to be found as `failed`.
+**Quitting with runs in flight.** Workers are detached and keep running if you close the window. If the open experiment has an active run, quitting prompts **Cancel runs & quit** / **Leave running & quit** / **Don't quit**. Runs that wait are counted on a line of their own: *1 run is waiting in the queue. It starts when a GPU is free, with Detail closed.* (or *3 runs are waiting in the queue. They start when a GPU is free, with Detail closed.*). **Leave running & quit** leaves them in the queue; **Cancel runs & quit** cancels them too. An **import** is the exception: it runs inside the app, so it stops either way and cannot be resumed; the prompt says so when one is in flight, and **Cancel runs & quit** marks it `cancelled` rather than leaving it to be found as `failed`.
 
 ### Reading the results
 
@@ -1174,7 +1341,7 @@ can be edited or deleted again. A preset always saves as new.
 
 ## Quick tools {#tools}
 
-One-off runs that need no experiment ([Tools](tools.md)). The **Quick tools** screen lists each tool, and a left **rail** lists them too, expand a tool to see its saved runs, oldest first, and click one to open its result. Open a tool to launch a run and browse its saved runs.
+One-off runs that need no experiment ([Tools](tools.md)). The **Quick tools** screen lists each tool, and a left **rail** lists them too, expand a tool to see its saved runs, oldest first, and click one to open its result. Open a tool to launch a run and browse its saved runs. A tool run is not queued: it starts at once, beside whatever the job queue is running ([Active processes](#active-processes)). The same holds for the tools inside a form: **Test prompts**, **Test detection**, **Test keypoints** and **Preview input images**.
 
 **Quick segment** runs a segmentation model on raw clips so you can judge it on real footage ([Tools](tools.md)). **Add** one or more videos, pick **Sample evenly across each video** (the default (the opening frames of a clip often show nothing) or **Consecutive from the start**, add one or more **prompts**, then **Run**. A sampled run compares every prompt on the same frames: the **Compare** tab is the prompt × frame grid) **double-click any cell** to open that frame full size and zoom into it (and **Play** steps through them full size) and plays them, where the sampled positions are evenly spaced, at the speed that spacing really represents (`source fps ÷ the gap`), so a run sampled every 30th frame plays a minute of footage in two seconds rather than pretending to be real time. Both share one **Detection confidence threshold** slider that re-draws and re-counts the saved run at any threshold; until the frames are drawn at the new setting they are covered, so the count is never read against pictures drawn at another one. A consecutive run plays the overlay clip and offers **Export mp4**; tick **whole video** to segment every frame with no limit: it confirms first, and **Stop** ends it while keeping what it finished. Runs are saved and managed like project data. SAM 3 needs an NVIDIA GPU; your own imported or distilled models run anywhere.
 
@@ -1304,6 +1471,15 @@ The same catalog is on the command line as `detail export`, see the
   finds it too.
 
 An experiment exported without its source video still works for analysis; only the frame-preview panes need the video.
+
+## Not in the app {#not-in-the-app}
+
+What Python or the command line can do and the app cannot, with what the app does instead:
+
+- **Canceling one recording of a run that is going.** Python's
+  `Queue.cancel(entry, recording_id=…)` and the command `detail queue cancel ENTRY --recording
+  REC` cancel one recording and leave the rest of the run going. In the app a run is canceled
+  whole, from [Active processes](#active-processes) or from its own page.
 
 ## CLI vs GUI
 

@@ -67,8 +67,6 @@ _ORPHANS_WITH_REASONS = {
     "a surface knows that a model run failed for lack of GPU memory, or on which GPU. "
     "Its callers will be the three commands that run a model in their own process and "
     "the app's dialog (#287)",
-    "waiting_ids": "the pending runs of one experiment (§6 *The listing*); its caller "
-    "is the app's quit prompt (#287), which tells waiting work from running work",
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",
