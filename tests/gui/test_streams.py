@@ -19,6 +19,13 @@ any unclaimed file as a time-series CSV: the bouts were offered as channels and 
 file was BORIS's in the wrong shape. An importer now claims a file of its own kind even when it
 will refuse it (``StreamImporter.can_import``), so the refusal shown under the form is the one
 the CLI prints, from the same check (``boris._check_columns``).
+
+**A choice's value that outlives the choice.** A saved mapping may carry an alignment offset.
+Choosing one set the box; choosing another without an offset, or "none", changed nothing,
+because the code acted only on a value it was given. The next stream was imported that many
+seconds out of line with its video. What a choice put in is taken out when the choice goes,
+and what the user set (typed, or Sync to video) stays. The import queue had the same shape
+(#217): "off" read as "no change".
 """
 
 import pytest
@@ -1192,3 +1199,89 @@ def test_a_chosen_mapping_applies_to_the_next_file_picked(qapp, tmp_path):
     assert dialog._band.config()["channels"] == [{"column": "elbow", "name": "elbow"}]
     assert dialog._band.problem() is None
     assert dialog._name.text() == "dlc", "the stream keeps the mapping's name"
+
+
+def _dialog_with_offset_setups(tmp_path):
+    """A dialog on time-series CSV, with one saved mapping that carries 5 s and one that
+    carries no offset (only a script or an imported file saves one that does)."""
+    from detail.gui.streams import AddStreamDialog
+
+    proj = Experiment.create("p", tmp_path)
+    recording = proj.create_recording("s1")
+    config = {
+        "time_column": "t_sec",
+        "time_kind": "seconds",
+        "channels": [{"column": "nose_x", "name": "nose_x"}],
+    }
+    proj.save_stream_preset("late", "timeseries_csv", config, offset_ns=5_000_000_000)
+    proj.save_stream_preset("plain", "timeseries_csv", config)
+    dialog = AddStreamDialog(recording)
+    dialog._data.set_path(str(_pose_csv(tmp_path)))
+    return recording, dialog
+
+
+def _choose_setup(dialog, name):
+    index = dialog._preset.findData(name) if name is not None else 0
+    assert index >= 0 and dialog._preset.itemData(index) == name
+    dialog._preset.setCurrentIndex(index)
+
+
+@pytest.mark.parametrize("then", ["plain", None])
+def test_a_setups_offset_goes_when_another_choice_is_made(qapp, tmp_path, then):
+    """The stream was imported 5 s out of line with its video, on the last setup's offset."""
+    recording, dialog = _dialog_with_offset_setups(tmp_path)
+    _choose_setup(dialog, "late")
+    assert dialog._offset.value() == 5.0
+
+    _choose_setup(dialog, then)
+
+    assert dialog._offset.value() == 0.0
+    dialog._name.setText("pose")
+    dialog._import()
+    assert recording.streams[0]["alignment"]["offset_ns"] == 0
+
+
+def test_a_setups_offset_goes_when_the_importer_changes(qapp, tmp_path):
+    """Changing the importer empties "Reuse a mapping" without a choice being made."""
+    _recording, dialog = _dialog_with_offset_setups(tmp_path)
+    _choose_setup(dialog, "late")
+
+    dialog._importer.setCurrentIndex(dialog._importer.findData("events_csv"))
+
+    assert dialog._preset.currentData() is None
+    assert dialog._offset_ns == 0 and dialog._offset.value() == 0.0
+
+
+@pytest.mark.parametrize("first", ["late", None])
+def test_an_offset_the_user_typed_survives_choosing_a_setup(qapp, tmp_path, first):
+    """Typed over a setup's offset, or with no setup chosen: either way it is the user's."""
+    _recording, dialog = _dialog_with_offset_setups(tmp_path)
+    _choose_setup(dialog, first)
+    dialog._offset.setValue(3.48)
+
+    _choose_setup(dialog, "plain")
+
+    assert dialog._offset_ns == 3_480_000_000 and dialog._offset.value() == 3.48
+
+
+def test_an_offset_from_sync_to_video_survives_choosing_a_setup(
+    qapp, tmp_path, monkeypatch
+):
+    """Even when it lands on the setup's own number, where the box does not change."""
+    from types import SimpleNamespace
+
+    from PyQt6.QtWidgets import QDialog
+
+    from detail.gui import streams
+
+    _recording, dialog = _dialog_with_offset_setups(tmp_path)
+    _choose_setup(dialog, "late")
+    synced = SimpleNamespace(
+        exec=lambda: QDialog.DialogCode.Accepted, offset_ns=5_000_000_000
+    )
+    monkeypatch.setattr(streams.SyncStreamDialog, "for_rows", lambda *a, **k: synced)
+    dialog._open_sync_dialog(([], []))
+
+    _choose_setup(dialog, "plain")
+
+    assert dialog._offset_ns == 5_000_000_000 and dialog._offset.value() == 5.0

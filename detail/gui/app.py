@@ -1301,9 +1301,9 @@ class MainWindow(QMainWindow):
         )
 
     # -- import queue (§3, non-blocking) ------------------------------------- #
-    def _submit_import(self, specs, part_kwargs) -> None:
+    def _submit_import(self, specs) -> None:
         if self._import_queue is not None:
-            self._import_queue.submit(specs, part_kwargs)  # shells created here
+            self._import_queue.submit(specs)  # shells created here
             self._refresh_active_experiment()  # queued + empty recordings appear at once
             self._refresh_shown()
 
