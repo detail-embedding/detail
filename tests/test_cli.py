@@ -61,6 +61,7 @@ from detail.models.hf_access import HFHubModel
 from detail.storage import experiment as experiment_store
 from detail.storage import recording as recording_store
 from detail.storage.zarr_io import DetectionPartWriter
+from tests import queue_files
 
 H, W = 24, 32
 
@@ -3183,6 +3184,48 @@ def test_detection_prompt_test_cli_summary_and_save(tmp_path):
         / "try01"
     )
     assert (save_dir / "test.json").is_file()
+
+
+@pytest.mark.parametrize("ending", sorted(queue_files.MODEL_RUN_ENDINGS))
+def test_detection_prompt_test_tells_the_queue_it_is_there(
+    tmp_path, monkeypatch, ending
+):
+    """An interactive tool is not queued: it says ``hello`` before its model runs and
+    ``bye`` when it stops, also after an error and after Ctrl-C (§6 *Interactive
+    tools*). ``tests/tools/test_quick_segment.py`` and
+    ``tests/pipeline/test_keypoint_preview.py`` hold the other two commands."""
+    from detail.api.recording import Recording
+
+    proj_dir = _make_detection_recording(tmp_path)
+    told = queue_files.watch_model_run(
+        monkeypatch,
+        Recording,
+        "run_prompt_test",
+        fails=queue_files.MODEL_RUN_ENDINGS[ending],
+    )
+    with _registered():
+        result = _runner().invoke(
+            main,
+            [
+                "detection",
+                "prompt-test",
+                "--experiment",
+                str(proj_dir),
+                "--recording",
+                "recording_001",
+                "--model",
+                "fake_check",
+                "--backend",
+                "cpu",
+                "--class",
+                "mouse",
+                "--prompt",
+                "a mouse",
+                "--n",
+                "2",
+            ],
+        )
+    queue_files.assert_hello_then_bye(told, result, ending)
 
 
 def test_detection_prompt_test_cli_rejects_zero_frames(tmp_path):

@@ -1782,6 +1782,9 @@ _CONFIRMATIONS: dict[str, str] = {
     "active_processes.py:ActiveProcessesPage._confirm_start_anyway": (
         "starts a run on a GPU another program is using"
     ),
+    "active_processes.py:ActiveProcessesPage._confirm_remove": (
+        "deletes the record and the settings of a run that waits in the queue"
+    ),
 }
 
 #: Dialogs deliberately opened non-modally, and why. A run config is modal so the window it

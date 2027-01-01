@@ -165,7 +165,13 @@ def full_queue(root: Path) -> FullQueue:
             "run_021",
             state="running",
             status_text="detection · 14 of 50",
-            pieces={"recording_001": {"state": "running", "gpus": [0]}},
+            pieces={
+                "recording_001": {
+                    "state": "running",
+                    "gpus": [0],
+                    "started_at": "2026-12-28T09:12:00Z",
+                }
+            },
         ),
         waiting=entry(open_field, "run_022", "tracking"),
         busy_gpu=entry(
@@ -193,7 +199,12 @@ def full_queue(root: Path) -> FullQueue:
             paused_reason="restart",
             waiting_for=CUT_OFF,
             status_text=CUT_OFF["text"],
-            pieces={"recording_001": {"state": "cut_off"}},
+            pieces={
+                "recording_001": {
+                    "state": "cut_off",
+                    "started_at": "2026-12-27T22:01:00Z",
+                }
+            },
         ),
     )
     made.write()
