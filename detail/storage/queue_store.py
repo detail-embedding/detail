@@ -355,7 +355,10 @@ def read_queue() -> dict | None:
     """``queue.json`` as the scheduler last wrote it, or ``None`` when there is no file.
 
     Read through the record doorway, which rides out the moment another process is
-    replacing the file. Takes no lock and creates nothing.
+    replacing the file. No file is an empty queue to every caller, and a run an empty
+    queue does not list is failed, so on Windows, where the name can be missing for some
+    milliseconds of a replace, a missing file is looked for again first. Takes no lock and
+    creates nothing.
 
     Raises:
         StoredFormatError: the file is damaged, or a newer Detail's scheduler wrote it
@@ -363,8 +366,9 @@ def read_queue() -> dict | None:
         OSError: the system refused the read.
         ComputerIdError: the queue folder cannot be named.
     """
+    path = queue_file_path()
     try:
-        return _read_queue_file(queue_file_path())
+        return atomic.look_again_when_missing(lambda: _read_queue_file(path), path)
     except FileNotFoundError:
         return None
 
