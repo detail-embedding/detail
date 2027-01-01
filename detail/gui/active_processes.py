@@ -1105,27 +1105,17 @@ class ActiveProcessesPage(QWidget):
     def _cancel_or_remove(self) -> None:
         run, entry = self._selected()
         if row_buttons(run, entry, len(self._entries)).removes:
-            self._read_remove_question(entry)
+            self._set_busy(True)
+            run_queue.remove_from_queue(
+                self,
+                self._runs,
+                entry.id,
+                removed=lambda _nothing: self._answered(),
+                declined=lambda: self._set_busy(False),
+                refused=self._refused,
+            )
         else:
             self._cancel_run()
-
-    def _read_remove_question(self, entry: QueueEntry) -> None:
-        """Remove from queue asks first. What it would undo is in the queue's file, so the
-        question is read off the UI thread before it is shown."""
-        self._set_busy(True)
-        run_busy(
-            self._runs,
-            lambda: api_queue.remove_question(entry.id),
-            lambda question: self._confirm_remove(entry.id, str(question)),
-            label=WAITING_FOR_QUEUE,
-            on_error=self._refused,
-        )
-
-    def _confirm_remove(self, entry_id: str, question: str) -> None:
-        self._set_busy(False)
-        answer = QMessageBox.question(self, "Remove from queue", question)
-        if answer == QMessageBox.StandardButton.Yes:
-            self._ask(lambda: Queue.local().remove(entry_id))
 
     def _cancel_run(self) -> None:
         """Cancel the selected run, after the question its own page asks: through the

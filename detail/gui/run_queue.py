@@ -14,17 +14,18 @@ page's own bar, log and per-recording detail start when the run starts. When the
 entry starts, changes or leaves, the row says so (``changed``) and the page reads its
 record again.
 
-**Remove from queue is here, not under the queue's table.** It deletes a waiting run's
-record and its settings, and a delete lives on the page of what it deletes
-(``docs/gui_design.md`` §1.1). The API answers which of two things a remove does, and
-the row asks the question that fits (``api.queue.remove_question``): a run whose record
-the launch created is deleted, and the page is left (``removed``); a retry's or a
-resume's entry is dropped and the run's record put back as it was, and the page stays.
+**Remove from queue is one flow, for this row and for Active processes**
+(:func:`remove_from_queue`): the question, the removal and the refusal. The API answers
+which of two things a remove does, and the question says it
+(``api.queue.remove_question``): a run whose record the launch created is deleted, and its
+page is left (``removed``); a retry's or a resume's entry is dropped and the run's record
+put back as it was, and the page stays.
 
-**The page's own cancel button is the row's to grey** (:meth:`QueueRunRow.govern_cancel`).
-A run nothing of which has started is taken out with Remove from queue, so its Cancel
-button is greyed and says so. Only the app does this: the API and the command line
-still cancel a run that has not started.
+**A page shows its own Cancel, and Stop and keep, once the run has started**
+(:meth:`QueueRunRow.hide_until_started`). Until then there is nothing to stop: the way out
+of a run that waits is Remove from queue, and two buttons for one thing, one of them
+greyed, only asked which. Only the app does this: the API and the command line still cancel
+a run that has not started.
 
 **Nothing here is read or asked on the UI thread.** The row reads no file when it is
 built. While the page that holds it is shown, a timer every :data:`QUEUE_POLL_S`
@@ -41,6 +42,7 @@ so the row stays hidden for it until the scheduler has listed the run.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 from PyQt6.QtCore import QEvent
@@ -78,9 +80,6 @@ REFUSAL_TITLE = "Queue"
 NOT_IN_QUEUE = "This run is not in the queue."
 #: Why Pause is greyed for a run the queue does not list.
 NOT_PAUSABLE = "Only work in the queue can be paused."
-#: Why a page's own cancel button is greyed for an entry nothing of which has started
-#: (§6 *The checks and their messages*, *Nothing started*).
-NOTHING_STARTED = "Nothing has started yet; Remove from queue takes it out."
 #: Why both buttons are greyed between a click and the scheduler's answer.
 ASKING = "Waiting for the queue to answer."
 
@@ -102,6 +101,61 @@ def _facts(entry: QueueEntry | None) -> tuple | None:
     if entry is None:
         return None
     return entry.id, entry.state, entry.why_not_removed is None
+
+
+def remove_from_queue(
+    parent: QWidget,
+    cover: QWidget,
+    entry_id: str,
+    *,
+    removed: Callable[[object], None],
+    declined: Callable[[], None],
+    refused: Callable[[BaseException], None],
+    then: Callable[[], object] | None = None,
+) -> None:
+    """Ask the question that fits an entry, then take the entry out of the queue.
+
+    The one flow behind **Remove from queue**, on a run's page and under Active
+    processes' table. The question is the queue's (what a remove would undo is in its
+    file), so it is read off the UI thread before it is shown, and the removal runs off
+    it too. The caller greys its buttons before, and gives them back in the three
+    answers; none is called once ``parent`` is gone.
+
+    Args:
+        parent: What the question belongs to.
+        cover: What the wait covers.
+        entry_id: The queue entry's id.
+        removed: Called with what ``then`` returned once the entry is out.
+        declined: Called when the user says no.
+        refused: Called with the error when the queue refuses, or cannot be asked.
+        then: Run off the UI thread right after the removal.
+    """
+
+    def remove() -> object:
+        Queue.local().remove(entry_id)  # off-thread: `run_busy` runs this
+        return None if then is None else then()
+
+    def confirm(question: object) -> None:
+        if not alive(parent):
+            return
+        answer = QMessageBox.question(parent, "Remove from queue", str(question))
+        if answer != QMessageBox.StandardButton.Yes:
+            declined()
+            return
+        run_busy(
+            cover,
+            remove,
+            removed,
+            label="Removing from the queue…",
+            on_error=refused,
+        )
+
+    run_busy(
+        cover,
+        lambda: api_queue.remove_question(entry_id),
+        confirm,
+        on_error=refused,
+    )
 
 
 class _Line(QLabel):
@@ -173,8 +227,9 @@ class QueueRunRow(QWidget):
         #: The last read of the queue failed: ``_entry`` is the last good reading's.
         self._unread = False
         self._watched: QWidget | None = None
-        self._cancel: QPushButton | None = None
-        self._cancel_was: tuple[bool, str] = (True, "")
+        #: The page's own buttons for a run that goes, and those of them hidden here.
+        self._once_started: list[QPushButton] = []
+        self._hidden: list[QPushButton] = []
 
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
@@ -273,14 +328,14 @@ class QueueRunRow(QWidget):
         """The queue could not be read for this run: the row stays as it was. Logged
         once for each reason, not once for each read.
 
-        The page's own cancel button is given back all the same. "Nothing has started
-        yet" was what the last good reading said, and the run may have started since;
-        the page's cancel does not go through the queue, so it must not wait for it.
+        The page's own buttons are shown all the same. That nothing had started was what
+        the last good reading said, and the run may have started since; the page's cancel
+        does not go through the queue, so it must not wait for it.
         """
         if self._gone or self._landed_out_of_date():
             return
         self._unread = True
-        self._grey_cancel()
+        self._sync_once_started()
         text = f"{type(error).__name__}: {error}"
         if text != self._read_error:
             self._read_error = text
@@ -313,34 +368,34 @@ class QueueRunRow(QWidget):
                 removing = entry.state == "removing"
                 why = queue_store.BEING_REMOVED_TEXT if removing else ""
                 sizing.set_available(self._pause, not removing, why)
-        self._grey_cancel()
+        self._sync_once_started()
 
-    def govern_cancel(self, button: QPushButton) -> None:
-        """Take the page's own cancel button, each time the page builds one: it is
-        greyed, with its reason, while the queue lists the run with nothing started.
+    def hide_until_started(self, button: QPushButton) -> None:
+        """Take one of the page's own buttons for a run that goes, each time the page
+        builds one: it is hidden while the queue lists the run with nothing started."""
+        self._once_started = [b for b in self._once_started if alive(b)] + [button]
+        self._sync_once_started()
 
-        The button's own state and tooltip are kept and given back when that no
-        longer holds, so a button its page greyed for a reason of its own stays so.
-        """
-        self._cancel = button
-        self._cancel_was = (button.isEnabled(), button.toolTip())
-        self._grey_cancel()
-
-    def _grey_cancel(self) -> None:
-        button = self._cancel
-        if button is None or not alive(button):
-            return
-        # Greyed only on a reading that is the queue's now (`_not_read`).
-        if (
+    def _sync_once_started(self) -> None:
+        # Hidden only on a reading that is the queue's now (`_not_read`).
+        waits = (
             self._entry is not None
             and not self._unread
             and self._entry.why_not_removed is None
-        ):
-            sizing.set_available(button, False, NOTHING_STARTED)
-            return
-        enabled, tip = self._cancel_was
-        button.setEnabled(enabled)
-        button.setToolTip(tip)
+        )
+        # Only what was hidden here is shown again: a button the page has not put in its
+        # layout yet would open as a window of its own.
+        hidden = [button for button in self._hidden if alive(button)]
+        for button in self._once_started:
+            if not alive(button):
+                continue
+            if waits and button not in hidden:
+                button.hide()
+                hidden.append(button)
+            elif not waits and button in hidden:
+                button.show()
+                hidden.remove(button)
+        self._hidden = hidden
 
     # -- the two buttons: one request each, off the UI thread ---------------- #
     def _cover(self) -> QWidget:
@@ -391,41 +446,26 @@ class QueueRunRow(QWidget):
         )
 
     def _ask_to_remove(self) -> None:
-        """Read the question that fits the entry, off the UI thread, then ask it."""
         entry = self._entry
         if entry is None or self._asking:
             return
-        entry_id = entry.id
-        self._set_asking(True)
-        run_busy(
-            self._cover(),
-            lambda: api_queue.remove_question(entry_id),
-            lambda question: self._confirm_remove(entry_id, str(question)),
-            on_error=self._refused,
-        )
-
-    def _confirm_remove(self, entry_id: str, question: str) -> None:
-        if not alive(self):
-            return
-        answer = QMessageBox.question(self, "Remove from queue", question)
-        if answer != QMessageBox.StandardButton.Yes:
-            self._answered()
-            return
         experiment_dir, kind, run_id = self._experiment_dir, self._kind, self._run_id
 
-        def remove() -> bool:
-            """Remove the entry. Whether the run's record went with it: it does for a
-            run whose record the launch created, and not for a retry or a resume."""
-            Queue.local().remove(entry_id)  # off-thread: `run_busy` runs this
+        def record_gone() -> bool:
+            """Whether the run's record went with the entry: it does for a run whose
+            record the launch created, and not for a retry or a resume."""
             folder = api_queue.run_folder(experiment_dir, kind, run_id)
             return folder is not None and not folder.exists()
 
-        run_busy(
+        self._set_asking(True)
+        remove_from_queue(
+            self,
             self._cover(),
-            remove,
-            lambda deleted: self._removed(bool(deleted)),
-            label="Removing from the queue…",
-            on_error=self._refused,
+            entry.id,
+            removed=lambda deleted: self._removed(bool(deleted)),
+            declined=self._answered,
+            refused=self._refused,
+            then=record_gone,
         )
 
     def _removed(self, record_deleted: bool) -> None:
@@ -442,3 +482,47 @@ class QueueRunRow(QWidget):
         self._entry = None
         self._show_entry()
         self.removed.emit()
+
+
+#: A run's kind in ``api/active.py::RUN_KINDS`` -> the ``Experiment`` method that gives
+#: a handle for a run of that kind while it is still going, and ``None`` once it has
+#: ended. One for each kind the job queue lists (``api/queue.py::STEP_KINDS``).
+ATTACH_ACTIVE = {
+    "run": "attach_active_run",
+    "analysis_run": "attach_active_analysis_run",
+    "distill": "attach_active_distill_run",
+    "dataset": "attach_active_dataset_run",
+    "model": "attach_active_model_run",
+    "export": "attach_active_export_run",
+}
+
+
+def run_row(page, experiment, kind: str, run_id: str) -> QueueRunRow:
+    """The job queue's line for the run a page shows, wired to the page: both run-page scaffolds (``gui/pages.py``) build theirs here."""
+    row = QueueRunRow(experiment, kind, run_id)
+    row.changed.connect(lambda: _queue_changed(page, experiment, kind, run_id))
+    row.removed.connect(lambda: _removed_from_queue(page))
+    return row
+
+
+def _queue_changed(page, experiment, kind: str, run_id: str) -> None:
+    """The queue's entry for a page's run started, changed or left: the page reads its
+    record again, and streams the run when it is going and nothing streams it yet (a
+    run that was queued again from somewhere else while its page was open)."""
+    worker = getattr(page, "_worker", None)
+    streaming = alive(worker) and worker.isRunning()
+    live = None if streaming else getattr(experiment, ATTACH_ACTIVE[kind])(run_id)
+    if live is not None:
+        page._start_live(live)
+    else:
+        page._build()
+
+
+def _removed_from_queue(page) -> None:
+    """Remove from queue deleted the record of a page's run: leave for the run's
+    index, as the page's own delete does."""
+    on_deleted = getattr(page, "_on_deleted", None)
+    if on_deleted is not None:
+        on_deleted()
+    else:
+        page._build()
