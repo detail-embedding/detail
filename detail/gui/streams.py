@@ -144,6 +144,8 @@ class AddStreamDialog(Dialog):
         self._recording = recording
         self.stream_name: str | None = None
         self._offset_ns = 0
+        #: The offset showing came from the chosen mapping, not from the user.
+        self._offset_from_preset = False
         self._auto_name = ""
         self._band: ConfigBand | None = None
         self._worker: BackgroundCall | None = None
@@ -327,6 +329,7 @@ class AddStreamDialog(Dialog):
         # importer change rebuilds -- not reloading it left the previous importer's
         # mappings on offer under the new one, which is the whole defect.
         self._reload_presets()
+        self._drop_preset_offset()  # the reload leaves no mapping chosen
         self._suggest_name()
         self._refresh()
 
@@ -462,7 +465,13 @@ class AddStreamDialog(Dialog):
                 self._preset.setCurrentIndex(index)
         self._preset.blockSignals(False)
 
+    def _drop_preset_offset(self) -> None:
+        """Zero an offset the mapping chosen until now put in; one the user set stays."""
+        if self._offset_from_preset:
+            self._offset.setValue(0.0)  # `_on_offset_typed` clears the flag
+
     def _on_preset_chosen(self) -> None:
+        self._drop_preset_offset()
         name = self._preset.currentData()
         if name is None:
             return
@@ -477,7 +486,10 @@ class AddStreamDialog(Dialog):
         if self._band is not None and preset.get("config"):
             self._band.set_config(preset["config"])
         if preset.get("offset_ns"):
+            before = self._offset_ns
             self._offset.setValue(preset["offset_ns"] / 1e9)
+            # A box that already held this number holds the user's own.
+            self._offset_from_preset = self._offset_ns != before
         # The preset's name beats the importer id as a stream name: it is the user's own
         # word for this kind of stream, and it is the same on every recording the preset is
         # applied to, which is what makes the streams comparable later. Both charsets are
@@ -530,6 +542,7 @@ class AddStreamDialog(Dialog):
 
     def _on_offset_typed(self, seconds: float) -> None:
         self._offset_ns = round(seconds * 1e9)
+        self._offset_from_preset = False
 
     def _sync_to_video(self) -> None:
         """Scrub the video to where this stream starts, before anything is written.
@@ -574,6 +587,7 @@ class AddStreamDialog(Dialog):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._offset_ns = dialog.offset_ns
             self._offset.setValue(self._offset_ns / 1e9)
+            self._offset_from_preset = False  # no signal when the number is unchanged
 
     # -- submit -------------------------------------------------------------- #
 
