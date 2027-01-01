@@ -783,7 +783,12 @@ def test_the_queues_notice_leads_to_active_processes(
 
     assert window._mode == "runs"
     assert type(window._content.currentWidget()).__name__ == "ActiveProcessesPage"
-    # Still true, so still said: the line goes when no run is cut off, not on a click.
+    # The page says it itself, in its table. Still true, so still said anywhere else, and
+    # a check made on this page does not bring it back here.
+    assert window._queue_notice.isHidden()
+    _one_check(qapp, window)
+    assert window._queue_notice.isHidden()
+    window._switch_mode("config")
     assert window._queue_notice.text() == ONE_CUT_OFF
 
 
