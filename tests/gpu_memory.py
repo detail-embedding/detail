@@ -245,7 +245,7 @@ def assert_the_one_error_line(result, text: str, *, held: bool) -> None:
     assert "Traceback" not in result.output, result.output
     me = os.getpid()
     said = queue_files.said_to_the_queue()
-    assert said == [("hello", "command", me), ("bye", "command", me)], said
+    assert said == [("hello", "command", me), ("bye", None, me)], said
 
 
 def _NAME_IN(text: str) -> str:
