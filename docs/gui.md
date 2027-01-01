@@ -1353,10 +1353,10 @@ A tool runs at once, beside the runs in the queue, so its model can fail to fit 
 | Button | What it does |
 |---|---|
 | **Pause queue** | Pauses the queue ([Active processes](#active-processes)) and closes the window. A pause stops nothing midway: the GPU is free once what is running on it has finished. Run the tool again then, and resume the queue in **Active processes** when you are done. |
-| **Choose another GPU** | Shows the computer's other GPUs, with a free one ticked, and **OK**. **OK** runs the tool again on the GPU ticked, and the tool keeps that GPU for its next runs. With **Any free GPU** ticked it is the free one; with several ticked, the lowest-numbered. |
+| **Another GPU**, **Run again** | The list has the computer's other GPUs, with a free one picked. **Run again** runs the tool on the GPU picked, and the tool keeps that GPU for its next runs. |
 | **Close** | Closes the window. Nothing runs again. |
 
-When no run of the queue is on that GPU, the sentence names none and **Pause queue** is grayed: the memory is another program's, and pausing would free nothing. On a computer with one GPU, **Choose another GPU** is grayed. The window is for NVIDIA GPUs: on a Mac the tool shows the model's own error. Any other failure of a tool is shown as before. [Troubleshooting](troubleshooting.md#tool-out-of-gpu-memory) has what to do.
+When no run of the queue is on that GPU, the sentence names none and **Pause queue** is grayed: the memory is another program's, and pausing would free nothing. On a computer with one GPU, the window says so in place of the list. The window is for NVIDIA GPUs: on a Mac the tool shows the model's own error. Any other failure of a tool is shown as before. [Troubleshooting](troubleshooting.md#tool-out-of-gpu-memory) has what to do.
 
 ## Getting your data out {#export}
 

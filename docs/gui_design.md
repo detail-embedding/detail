@@ -1726,28 +1726,22 @@ Imports …        (and one row for the open experiment's preview builds)
   {experiment}. Pause the queue, or choose another GPU. The GPU is free once the running
   work finishes.` With no holder the second and the last sentence are left out.
 - **Reading, off the UI thread.** `offer` reads the holder (`api.queue.gpu_memory_holder`,
-  which is `Queue.gpu_holder`, and `None` for a queue that cannot be read) and the
-  computer's GPUs (`read_gpus`) through `run_busy` on the tool's window, then opens the
-  window with both.
+  which is `Queue.gpu_holder`, and `None` for a queue that cannot be read), the computer's
+  GPUs (`read_gpus`) and the free one among the others (`gpus.pick_free_gpu_among`) through
+  `run_busy` on the tool's window, then opens the window with all three.
 - **Pause queue:** `Queue.local().pause()` through `run_busy`, the button greyed until the
   answer. The window closes on the answer and is held open until then
   (`hold_open_while`); a refusal is shown in a box titled `Queue` and leaves it open. With
   no holder it is greyed with `No run in the queue is using GPU {n}.`
-- **Choose another GPU:** asks `gpus.pick_free_gpu_among` for the answer of
-  `utils.pick_free_gpu` among the other GPUs, off the UI thread, then shows a `GpuChoice`
-  that leaves the GPU that ran out out (`GpuChoice(leave_out=…)`), with that answer ticked,
-  and **OK** beside it. The row's label and help are `ComputeChoice`'s. **OK** closes the
-  window with `chosen_gpu` set, and the tool runs again on that GPU with a target built by
-  `ComputeChoice` (`gpu_memory.on_gpu`): the prompt test and the keypoint test keep it for
-  their window's next tests, and Quick segment ticks it in its form's GPUs row
-  (`ComputeTargetRow.choose_gpu`). One GPU comes back whatever is ticked: the lowest-numbered
-  of several, and for `Any free GPU` the answer of the pick. Greyed with `This computer has
-  no other GPU.` where there is none, and with the reading's own reason where the GPUs
-  could not be read.
-- **Close**, the default button until the GPUs are shown, so Enter never pauses the queue.
-- **The window grows** when the GPUs are shown (`fits_content`), and its sentence asks for
-  the height its wrapped lines need, so the last line of tick boxes is never under the
-  buttons on a computer with many GPUs.
+- **Another GPU:** a list (`QComboBox`) of the other GPUs, the free one picked, and **Run
+  again**. A list and not the GPUs row of a form: a tool runs its model on one GPU, and that
+  row takes several and `Any free GPU`. **Run again** closes the window with `chosen_gpu` set,
+  and the tool runs again on that GPU with a target built by `ComputeChoice`
+  (`gpu_memory.on_gpu`): the prompt test and the keypoint test keep it for their window's next
+  tests, and Quick segment ticks it in its form's GPUs row (`ComputeTargetRow.choose_gpu`).
+  With no other GPU the window says `This computer has no other GPU.` in its place, and the
+  reading's own reason where the GPUs could not be read.
+- **Close** is the default button, so Enter never pauses the queue.
 - **Apple's GPU** has no number: a tool on `mps` shows its failure as before.
 
 ### API additions §4 needed (status)

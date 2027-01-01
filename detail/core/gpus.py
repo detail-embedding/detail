@@ -230,9 +230,8 @@ def pick_free_gpu_among(numbers: Sequence[int]) -> int | None:
     """The GPU a tool of this process picks among ``numbers`` alone: the answer of
     ``utils.pick_free_gpu``, taking this process and its children as its own.
 
-    What the window an interactive tool opens when it runs out of GPU memory ticks
-    under *Choose another GPU* (``gui/gpu_memory.py``), ``numbers`` being the other
-    GPUs. Like the pick of :func:`devices_for`, it is made among the GPUs a
+    What the window an interactive tool opens when it runs out of GPU memory picks in
+    its list (``gui/gpu_memory.py``), ``numbers`` being the other GPUs. Like the pick of :func:`devices_for`, it is made among the GPUs a
     ``CUDA_VISIBLE_DEVICES`` the user set lets this process use; where those cannot be
     worked out (numbers on GPUs of different models, a MIG device), among every GPU of
     ``numbers``.

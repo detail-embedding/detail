@@ -1321,7 +1321,9 @@ def _undo_launch(experiment: "Experiment", raw: Mapping) -> None:
 # --------------------------------------------------------------------------- #
 # three sentences, each made here and nowhere else
 # --------------------------------------------------------------------------- #
-def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
+def gpu_memory_text(
+    gpu_index: int, holder: QueueEntry | None, *, for_command: bool = False
+) -> str:
     """What an interactive tool says when it runs out of memory on a GPU
     (``DESIGN_PLAN.md`` §6 *Interactive tools, and running out of GPU memory*).
 
@@ -1329,6 +1331,8 @@ def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
         gpu_index: The GPU's number, as ``nvidia-smi`` shows it.
         holder: The run of the queue that is on that GPU (:meth:`Queue.gpu_holder`),
             or ``None`` when none is: the memory is another program's.
+        for_command: The command line's text, which names ``detail queue pause``, in
+            place of the app's.
 
     Returns:
         The sentence. With no ``holder`` it names no run.
@@ -1344,7 +1348,8 @@ def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
             f"{holder.experiment_name}."
         )
         after = " The GPU is free once the running work finishes."
-    return f"{text} Pause the queue, or choose another GPU.{after}"
+    how = ' ("detail queue pause")' if for_command else ""
+    return f"{text} Pause the queue{how}, or choose another GPU.{after}"
 
 
 def gpu_memory_holder(gpu_index: int) -> QueueEntry | None:
