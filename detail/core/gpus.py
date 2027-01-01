@@ -26,9 +26,13 @@ user set keeps working.
 
 **Who gives a process its GPUs.** The queue's scheduler calls :func:`grant_env` for a
 single job's worker, and a run's coordinator (``LocalExecutor.start``) for each recording's
-worker; both set ``DETAIL_QUEUE_ENTRY`` in what they start. A process the queue did not
-start (the app running a tool, a script that calls a runner) takes the nothing-given
-branch of each function here.
+worker; both set ``DETAIL_QUEUE_ENTRY`` in what they start. Both build the grant from
+what the piece holds in the queue's file since it was given (``queue_store.granted_gpus``),
+never from a reading taken when the worker is started: that reading may have failed, and
+a grant with no GPU is no "no GPU" to the worker. It takes the nothing-given branches
+below: every GPU its run names, though it was given one of them, or a refusal for any
+free GPU. A process the queue did not start (the app running a tool, a
+script that calls a runner) takes the nothing-given branch of each function here.
 
 **Which GPUs a step may be given** is worked out when its run is added to the queue, by
 :func:`allowed_gpus`, from the run's compute choice. A ``CUDA_VISIBLE_DEVICES`` the user
@@ -422,7 +426,7 @@ def job_gpus(backend: str | None) -> list[dict]:
     """
     uuids = given_gpus()
     if uuids is not None:
-        numbers = [int(n) for n in _entries(os.environ.get(_GIVEN_ENV)) if n.isdigit()]
+        numbers = _given_numbers() or []
         reading = gpu_state.read_gpus()
         names = {gpu.index: gpu.name for gpu in reading.gpus}
         return [
@@ -438,16 +442,27 @@ def recorded_number(device: int, unread: int | None = None) -> int:
     """The GPU number Detail stores or shows for this process's CUDA device ``device``: the
     one ``nvidia-smi`` shows (``utils.shown_gpu_number``).
 
+    **Where the computer's GPUs cannot be read, a process the queue gave GPUs to still
+    knows their numbers**: ``DETAIL_GPUS`` lists them in the order given, and its own
+    devices are those GPUs in that order (:func:`given_devices`). So the number is the
+    one the queue gave at that place, not the place itself: given GPU 3 alone, a part
+    is recorded on GPU 3 and not on GPU 0 when the driver does not answer.
+
     Args:
         device: One of this process's own CUDA device numbers.
-        unread: The number to give where the computer's GPUs cannot be read; ``device``
-            when left out. A pool worker passes its parent's number, which is then the one
-            the run named.
+        unread: The device to go by where the computer's GPUs cannot be read; ``device``
+            when left out. A pool worker, which is pinned to one GPU and numbers it 0,
+            passes the number its parent has for that GPU. In a process the queue gave
+            nothing it is returned as it is, and is then the number the run named.
     """
     shown = utils.shown_gpu_number(device)
     if shown is not None:
         return shown
-    return device if unread is None else unread
+    place = device if unread is None else unread
+    given = _given_numbers()
+    if given is not None and 0 <= place < len(given):
+        return given[place]
+    return place
 
 
 def shown_device(device: str) -> str:
@@ -458,6 +473,14 @@ def shown_device(device: str) -> str:
     if not all(number.isdigit() for number in numbers):
         return device
     return ", ".join(f"GPU {recorded_number(int(number))}" for number in numbers)
+
+
+def _given_numbers() -> list[int] | None:
+    """The GPUs this process was given, as the numbers ``nvidia-smi`` shows, in the order
+    given (``DETAIL_GPUS``); ``None`` when nothing was given."""
+    if not os.environ.get(_GIVEN_ENV):
+        return None
+    return [int(n) for n in _entries(os.environ.get(_GIVEN_ENV)) if n.isdigit()]
 
 
 class GpuMemoryGuard:

@@ -20,7 +20,9 @@ follow from that order:
   request is applied at most once, and a tick that stops half way loses none;
 - a piece is ``starting`` in ``queue.json``, with its GPUs, before its process is
   started: a scheduler that dies in between leaves a ``starting`` piece with no pid,
-  never a process nothing knows about;
+  never a process nothing knows about. Each GPU is there with its uuid and its name
+  (:func:`_hold_gpus`), so a process started later is started on what was given and
+  needs no reading of that moment;
 - a ``starting`` piece with no pid is never simply started again: the scheduler first
   looks for its process.
 
@@ -56,6 +58,7 @@ import time
 from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from collections.abc import Sequence
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
@@ -70,6 +73,7 @@ from detail.core import gpus
 from detail.core import processes
 from detail.core import records as core_records
 from detail.core.errors import CodeCopyMissingError
+from detail.core.errors import GrantIdentityError
 from detail.core.errors import NewerFormatError
 from detail.core.errors import StoredFormatError
 from detail.core.utils import utc_timestamp
@@ -385,6 +389,23 @@ def _gpu_numbers(piece: Mapping) -> list[int]:
     if not isinstance(listed, list):
         return []
     return [number for number in listed if _whole(number)]
+
+
+def _hold_gpus(piece: dict, given: Sequence[gpu_state.GpuState]) -> None:
+    """Write which GPUs ``piece`` has: those of ``given``, as the reading they were
+    given by has them, or none for a piece that has none (any more).
+
+    **The one place that writes a piece's ``gpus`` and its ``granted_gpus``**, both
+    from the one list: the identity of each GPU (number, uuid, name), and the numbers
+    of those same rows, which is what every scheduler counts by and what a person is
+    shown. Written apart, the two could name different GPUs, and a worker would be
+    started on a GPU that is not counted as taken. The identity is kept because a
+    piece's worker is started after the give, when the reading may have failed
+    (``queue_store.granted_gpus``; guard: ``tests/executor/test_piece_gpus.py``).
+    """
+    held = [{"index": gpu.index, "uuid": gpu.uuid, "name": gpu.name} for gpu in given]
+    piece[queue_store.GRANTED_GPUS] = held
+    piece["gpus"] = [row["index"] for row in held]
 
 
 def _best_first(gpu: gpu_state.GpuState, interactive: set[int]) -> tuple:
@@ -1227,7 +1248,8 @@ class Scheduler:
         entry.setdefault("record_before", None)
         entry.setdefault("chain", None)
         for _step, piece in _all_pieces(entry):
-            piece.setdefault("gpus", [])
+            if "gpus" not in piece:
+                _hold_gpus(piece, ())
             for name in (
                 "pid",
                 "coordinator_pid",
@@ -1830,7 +1852,7 @@ class Scheduler:
         piece["state"] = "cut_off"
         piece["reason"] = CUT_OFF_REASON
         piece["pid"] = None
-        piece["gpus"] = []
+        _hold_gpus(piece, ())
 
     def _restart_job(self, entry: dict) -> None:
         for step, piece in _all_pieces(entry):
@@ -2304,8 +2326,8 @@ class Scheduler:
                 ]
                 if free and giving and not no_gpu_this_tick:
                     free.sort(key=lambda gpu: _best_first(gpu, interactive))
-                    given = [gpu.index for gpu in free[:wanted]]
-                    taken.update(given)
+                    given = free[:wanted]
+                    taken.update(gpu.index for gpu in given)
                     self._give(entry, step, piece, given, busy)
                     continue
                 if not free:
@@ -2350,10 +2372,18 @@ class Scheduler:
         return busy
 
     def _give(
-        self, entry: Mapping, step: Mapping, piece: dict, given: list[int], busy: dict
+        self,
+        entry: Mapping,
+        step: Mapping,
+        piece: dict,
+        given: Sequence[gpu_state.GpuState],
+        busy: dict,
     ) -> None:
+        """Give ``piece`` the GPUs ``given``, of the reading this hand-out is made by
+        (none for a piece that takes a slot): it is ``starting``, and holds each GPU
+        with its uuid and name from this moment on."""
         piece["state"] = "starting"
-        piece["gpus"] = given
+        _hold_gpus(piece, given)
         piece["granted_at"] = utc_timestamp()
         self._just_given.add((entry.get("id"), step.get("index"), piece.get("key")))
         same = self._same_work(entry, step, piece)
@@ -2704,12 +2734,19 @@ class Scheduler:
         if run_dir is None:
             self._could_not_start(entry, [piece], NO_RUN_DIR_TEXT)
             return
+        try:
+            # What the piece was given, as the piece holds it: this tick's reading is
+            # of a later moment than the give, and may list no GPU.
+            given = queue_store.granted_gpus(piece)
+        except GrantIdentityError as unknown:
+            self._could_not_start(entry, [piece], str(unknown))
+            return
         args = [str(run_dir)]
         if piece.get("reason") == CUT_OFF_REASON:
             args.append(rundir.RESTARTED_FLAG)
         env = {
             queue_store.QUEUE_PIECE_ENV: str(piece.get("key")),
-            **gpus.grant_env(self._granted(piece)),
+            **gpus.grant_env(given),
         }
         module, log_name = _WORKER
         proc = self._start(entry, step, module, args, run_dir / log_name, env)
@@ -2749,16 +2786,6 @@ class Scheduler:
         for piece in pieces:
             self._end_piece(piece, "failed", reason)
         self._keep_not_started(entry, reason)
-
-    def _granted(self, piece: Mapping) -> list[gpus.GrantedGpu]:
-        rows = {row["index"]: row for row in self.queue["gpus"]}
-        return [
-            gpus.GrantedGpu(
-                index=number, uuid=rows[number]["uuid"], name=rows[number]["name"]
-            )
-            for number in piece.get("gpus") or []
-            if number in rows
-        ]
 
     def _start(
         self,

@@ -133,6 +133,12 @@ class QueueError(ValueError):
     queue*). The message says what, and what to do."""
 
 
+class GrantIdentityError(QueueError):
+    """A piece of the queue's file lists GPUs by number and does not hold which GPUs
+    those are (``queue_store.granted_gpus``), so no process may be started for it: one
+    started all the same would have no GPU assigned, or another one than was given."""
+
+
 class QueueRefusedError(QueueError):
     """The queue's scheduler refused a request. The message is the scheduler's."""
 

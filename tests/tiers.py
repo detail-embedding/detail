@@ -220,6 +220,9 @@ FILE_TIER = {
     # Two source scans, and two fresh interpreters that only import: see its
     # UNIT_EXEMPTIONS entry.
     "tests/executor/test_scheduler_seam.py": "unit",
+    # Two source scans of `detail/`, and a function of the queue's store called on dicts
+    # the test writes: it starts no process and no scheduler.
+    "tests/executor/test_piece_gpus.py": "unit",
     # Lives under tests/gui because the package it scans is `detail/gui`, but it parses
     # source and builds no widget — so it belongs in the tier that runs on every PR, not
     # the one a GUI-only paths filter skips.
@@ -469,6 +472,10 @@ GUARD_FILES = frozenset(
         # Only the scheduler writes queue.json, and the scheduler imports no pipeline
         # module: neither has a behaviour that fails when it is broken.
         "tests/executor/test_scheduler_seam.py",
+        # A piece's GPUs and their identity are written in one place and a grant is
+        # read off the piece in one place: a start that looks the GPUs up again works
+        # for as long as the driver answers, which is every test.
+        "tests/executor/test_piece_gpus.py",
         "tests/gui/test_scroll.py",
         "tests/gui/test_dialog_close_scan.py",
         "tests/gui/test_menu_once_scan.py",

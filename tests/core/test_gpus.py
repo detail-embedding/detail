@@ -836,6 +836,25 @@ def test_recorded_number_where_the_gpus_cannot_be_read(monkeypatch, tmp_path):
     assert gpus.recorded_number(0, unread=3) == 3  # a pool worker: its parent's number
 
 
+def test_recorded_number_of_a_process_given_gpus_is_the_one_it_was_given(
+    monkeypatch, tmp_path
+):
+    """The queue gave this process GPU 3 and GPU 1, in that order, and by the time a
+    part is recorded the GPUs cannot be read. The numbers are still known: they came
+    with the grant. Read off the process's own count, a part on GPU 3 was recorded on
+    GPU 0."""
+    gpu_readings.use(monkeypatch, tmp_path, state="unreadable", error="Unknown Error")
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    _given(monkeypatch, f"{gpu_readings.uuid(3)},{gpu_readings.uuid(1)}", "3,1")
+    assert [gpus.recorded_number(device) for device in (0, 1)] == [3, 1]
+    # A pool worker, pinned to its parent's second GPU, which it numbers 0 itself.
+    assert gpus.recorded_number(0, unread=1) == 1
+    monkeypatch.setenv("DETAIL_GPUS", "3,2")
+    assert gpus.recorded_number(0, unread=1) == 2
+    # A place the grant does not have is given back as it is.
+    assert gpus.recorded_number(0, unread=5) == 5
+
+
 @pytest.mark.parametrize(
     ("device", "shown"),
     [("0", "GPU 2"), ("0,1", "GPU 2, GPU 0"), ("mps", "mps"), ("cpu", "cpu")],

@@ -154,7 +154,8 @@ detail/
 │   │                     # wait_answer / ask (a request file; never a write of queue.json),
 │   │                     # entry_for_run (THE builder of an entry), write_launch_env, and
 │   │                     # ensure_scheduler (THE one place a scheduler is started from), with
-│   │                     # pick_up_requests and wake
+│   │                     # pick_up_requests and wake; granted_gpus (THE reader of the GPUs a
+│   │                     # piece was given, off the piece: never off a later reading)
 │   ├── example_sets.py   # §26: examples/<id>/examples.yaml + content-hash PNGs; the delete guard
 │   │                     # reads detect.yaml, never a marker
 │   ├── skeleton_library.py  # §26: the machine-wide skeleton library, <model cache>/skeletons/sk_NN/
@@ -232,7 +233,8 @@ detail/
 │   ├── runners.py        # JOB_RUNNERS + ProcessingModule/PROCESSING_MODULES (§6.5) + AnalysisModule/ANALYSIS_MODULES (§16) + job_params
 │   ├── rundir.py         # run-directory + job.json envelope helpers
 │   ├── queue_link.py     # §6 *The job queue*: a coordinator's side of the queue (QueueLink): the
-│   │                     # pieces the queue gave its step, and the requests it sends about them
+│   │                     # pieces the queue gave its step, each one's grant as the piece holds
+│   │                     # it, and the requests it sends about them
 │   ├── job_records.py    # §6 *Adding work*: for each kind of single job, how its record's status
 │   │                     # is set when its worker starts (RunnerSpec.set_record_status), and how
 │   │                     # a job a restart cut off runs again as a new run (RunnerSpec.run_again)

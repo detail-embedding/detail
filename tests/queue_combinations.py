@@ -251,6 +251,9 @@ class JobReading:
     error: str | None
     gpus: list[int] | None  # the numbers of the envelope's ``gpus``; None when absent
     pid: int | None
+    #: The envelope's ``started_on``: in the new run of a job run again, the folder its
+    #: worker was started on (POSIX, from the experiment); ``None`` when absent.
+    started_on: str | None
     told: list[dict]  # one row for each worker whose runner started there
     outputs: list[str]  # the files a completed job leaves, as far as they are there
 
@@ -1100,6 +1103,10 @@ def _read(
     for each in queue.get("entries") or []:
         for step in each.get("steps") or []:
             for piece in step.get("pieces") or []:
+                # Whatever a case did to it, a piece's GPUs by number are those it
+                # holds the identity of (``tests/executor/test_piece_gpus.py``).
+                held = [gpu["index"] for gpu in piece.get("granted_gpus") or []]
+                assert held == (piece.get("gpus") or []), (case.name, piece)
                 if piece.get("state") not in ("done", "cancelled"):
                     taken.update(piece.get("gpus") or [])
     use = {row["index"]: row["use"] for row in queue.get("gpus") or []}
@@ -1141,6 +1148,7 @@ def _read(
                 error=envelope.get("error"),
                 gpus=None if given is None else [gpu["index"] for gpu in given],
                 pid=envelope.get("pid"),
+                started_on=envelope.get("started_on"),
                 told=read_json(told) if told.exists() else [],
                 outputs=sorted(
                     name for name in case.said["parts"] if (folder / name).exists()
@@ -1388,6 +1396,7 @@ def _ran_again_in_its_own_folder(case: Case, before: Reading, end: Reading) -> N
     started_before = [row["restarted"] for row in before.job_of(case.key).told]
     assert started_before in ([], [False]), started_before
     assert [row["restarted"] for row in job.told] == [*started_before, True], job
+    assert job.started_on is None, job  # its command line names its own folder
 
 
 def _ran_again_as_a_new_run(case: Case, end: Reading) -> None:
@@ -1403,6 +1412,9 @@ def _ran_again_as_a_new_run(case: Case, end: Reading) -> None:
     assert again.status == "complete" and again.error is None, again
     assert again.outputs == sorted(case.said["parts"]), again
     assert [row["restarted"] for row in again.told] == [True], again
+    # The new run says itself which folder its worker was started on: the cut-off
+    # run's, which a user may delete (``local._run_again_in``). No other job names one.
+    assert (again.started_on, cut.started_on) == (cut.run_dir, None), (cut, again)
     assert_job_ran_on_what_it_was_given(case, again)
     assert end.records[new_id]["status"] == "complete", end.records
     # The settings are the cut-off run's.

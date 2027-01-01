@@ -357,14 +357,26 @@ _QUEUE_FIRST = (
 #:
 #: A worker writes the GPUs it was given into its ``job.json`` when it starts. An older
 #: Detail reads past the key: nothing it computes depends on it.
-_JOB_GPUS = ShapeChange(
+#:
+#: The same revision holds ``started_on``, which only the new run of a job that a restart
+#: cut off has: the folder that run's worker was started on, as a POSIX path from the
+#: experiment's folder (``executor/rundir.py::set_started_on``). It is how a cancel of the
+#: new run knows its worker's process. An older Detail reads past it too, and none runs
+#: a job again as a new run, so the number stays. It is no revision of its own because
+#: this one still waits for its set: a revision is what changed between two sets. No
+#: sample build runs a job again after a restart, so the saved shape, written from a
+#: fresh build, does not list it.
+_JOB_UNDER_THE_QUEUE = ShapeChange(
     1,
     3,
     "A run's worker records the GPUs it was given in `gpus` when it starts: a list, "
-    "empty for work on the CPU.",
+    "empty for work on the CPU. The new run of a job that a restart cut off also "
+    "records the folder its worker was started on, in `started_on`: a path from the "
+    "experiment's folder.",
     raises=False,
     old_meaning="no `gpus`: made before the job queue; its GPU was what "
-    "`compute.device_indices` named, null meaning GPU 0",
+    "`compute.device_indices` named, null meaning GPU 0. No `started_on`: not the "
+    "new run of a job run again",
     sample_set=_SET_V140,
 )
 #: A run of one recording is a processing run like any other, so it has a ``run.yaml``
@@ -843,7 +855,7 @@ _ROWS: tuple[Format, ...] = (
                 "recorded",
                 sample_set=_SET_V111,
             ),
-            _JOB_GPUS,
+            _JOB_UNDER_THE_QUEUE,
         ),
         pre_release=(
             _old(_DOWNSAMPLED, _C("job", "set", "downsampling_run_id")),

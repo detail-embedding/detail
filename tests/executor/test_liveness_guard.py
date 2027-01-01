@@ -35,10 +35,28 @@ restart cut off that cannot resume in its own folder runs again as a new run: it
 started on the cut-off run's folder, makes the new run, and carries on there, where it
 writes its pid. Its command line cannot change. Asked of the new folder alone it was "any
 other process": a cancel of the new run recorded ``cancelled`` and stopped nothing, and a
-backstop would have taken a running job for a dead one. The cut-off run's ``job.json``
-names the run it was run again as, and that is what such a worker is known by
-(``local._run_again_in``). With that folder gone, it cannot be told: the process counts as
-alive, is not stopped, and the cancel says so.
+backstop would have taken a running job for a dead one.
+
+**An identity read from a neighbour's file, which its owner may delete.** The first fix of
+the fault above knew such a worker by the *cut-off* run's ``job.json``, whose error text
+names the run it was run again as (``cut off by a restart; run again as an_02``). Two
+things were wrong with where that fact was kept. The cut-off run is ``failed``, so a user
+deletes it, and the fact went with it: every cancel of the new run then raised
+``StillRunningError`` and stopped nothing, until the run ended by itself. And the fact was
+a sentence written for a person, matched as text. It hid because the test of the fix made
+both folders and deleted neither, and the one test that did delete the folder pinned the
+failure as a known limit.
+
+The rule: **what a run needs in order to know its own process is in the run's own
+folder.** The worker writes ``started_on`` (the folder its process was started on, as a
+path from the experiment's folder) into the new run's ``job.json`` before it writes its
+pid there, and the look (``local._run_again_in``) reads that file and no other: the process
+has ``--restarted`` and, as one whole argument, that folder. A text a record shows to a
+person is written and never read back to decide what something is
+(``test_the_text_of_a_cut_off_run_is_written_and_never_read_back``). Only when the run's
+own ``job.json`` cannot say (it cannot be read, or what it names is no path from the
+experiment) is it not told: the process counts as alive, is not stopped, and the cancel
+says so.
 
 **No test here may stop a process it did not start.** Where another process is involved,
 ``_kill_tree`` is replaced by a recorder.
@@ -46,6 +64,7 @@ alive, is not stopped, and the cancel says so.
 
 import ast
 import collections
+import contextlib
 import os
 import pathlib
 import shutil
@@ -325,29 +344,48 @@ def test_a_job_that_could_not_be_stopped_is_not_recorded_as_cancelled(worker, st
     assert rundir.read_status(run_dir) is JobStatus.RUNNING
 
 
-@pytest.fixture
-def run_again(tmp_path, monkeypatch):
+@contextlib.contextmanager
+def _a_job_run_again(tmp_path, monkeypatch, *, analysis_is_a_link: bool = False):
     """A job a restart cut off, run again as a new run (``DESIGN_PLAN.md`` §6
     *Restarts*): the worker was started on the cut-off run's folder with
-    ``--restarted``, made the new run, marked the cut-off one ``failed`` naming it, and
-    carries on in the new folder, where its pid is. Its command line still has the
-    cut-off run's folder."""
+    ``--restarted``, made the new run, wrote there the folder it was started on and
+    then its pid, marked the cut-off one ``failed``, and carries on in the new folder.
+    Its command line still has the cut-off run's folder."""
     monkeypatch.setattr(local, "_STOP_WAIT_S", {False: 0.1, True: 10.0})
-    cut_off, new = tmp_path / "analysis" / "an_01", tmp_path / "analysis" / "an_02"
+    root = queue_stand_in.experiment(tmp_path / "study")
+    if analysis_is_a_link:
+        kept = tmp_path / "a_larger_disk" / "analysis"
+        kept.parent.mkdir()
+        (root / "analysis").rename(kept)
+        (root / "analysis").symlink_to(kept, target_is_directory=True)
+    cut_off, new = root / "analysis" / "an_01", root / "analysis" / "an_02"
     proc = queue_stand_in.sleeper(
         tmp_path, str(cut_off), executor_worker.RESTARTED_FLAG
     )
-    queue_files.write_job_json(cut_off, "running", pid=proc.pid)
-    rundir.set_status(
-        cut_off,
-        JobStatus.FAILED,
-        error=executor_worker.RUN_AGAIN_TEXT.format(new_id="an_02"),
-    )
-    queue_files.write_job_json(new, "running", pid=proc.pid)
-    yield cut_off, new, proc
-    if proc.poll() is None:
-        _KILL_TREE(proc.pid, force=True)
-    proc.wait(timeout=10)
+    try:
+        queue_files.write_job_json(cut_off, "running", pid=proc.pid)
+        rundir.set_status(
+            cut_off,
+            JobStatus.FAILED,
+            error=executor_worker.RUN_AGAIN_TEXT.format(new_id="an_02"),
+        )
+        queue_files.write_job_json(new, "running")
+        # As ``worker._run_again`` writes them, and in its order: the folder, then the
+        # pid. ``test_worker_start.py`` holds the real worker to this value and order.
+        rundir.set_started_on(new, "analysis/an_01")
+        rundir.set_pid(new, proc.pid)
+        yield cut_off, new, proc
+    finally:
+        if proc.poll() is None:
+            _KILL_TREE(proc.pid, force=True)
+        proc.wait(timeout=10)
+
+
+@pytest.fixture
+def run_again(tmp_path, monkeypatch):
+    """``(cut-off run's folder, new run's folder, the worker)`` of a job run again."""
+    with _a_job_run_again(tmp_path, monkeypatch) as made:
+        yield made
 
 
 def test_a_job_run_again_after_a_restart_can_be_cancelled(run_again):
@@ -369,31 +407,167 @@ def test_a_job_run_again_after_a_restart_is_alive_in_its_new_folder(run_again):
 
 
 def test_a_restarted_worker_of_some_other_run_is_not_this_runs(run_again, stopped):
-    """The folder on its command line has to say that it was run again as this run:
-    a third run of the same kind, whose record names the same pid, is not it."""
+    """The run's own ``job.json`` has to name the folder on the process's command line:
+    a third run of the same kind, whose record names the same pid, is not its run."""
     cut_off, new, proc = run_again
     third = new.parent / "an_03"
     queue_files.write_job_json(third, "running", pid=proc.pid)
     assert not local.worker_alive(third)
     local.cancel_run_dir(third, grace_s=0.0)
     assert stopped == [] and proc.poll() is None
-    # A cut-off run that was not run again is no evidence either.
+    assert rundir.read_status(third) is JobStatus.CANCELLED  # its worker is long gone
+    # Nor is a run that names some other folder.
+    fourth = new.parent / "an_04"
+    queue_files.write_job_json(fourth, "running", pid=proc.pid)
+    rundir.set_started_on(fourth, "analysis/an_09")
+    assert not local.worker_alive(fourth)
+    assert not local._may_stop(proc.pid, fourth)
+
+
+def test_what_the_cut_off_run_says_is_not_what_its_worker_is_known_by(run_again):
+    """Nothing of the cut-off run's folder is read. Its error text named the run its
+    worker went on as, and that text was matched: here it names a third run, which is
+    not taken for the worker's, and the run that says so itself still is."""
+    cut_off, new, proc = run_again
+    third = new.parent / "an_03"
+    queue_files.write_job_json(third, "running", pid=proc.pid)
+    rundir.set_status(
+        cut_off,
+        JobStatus.FAILED,
+        error=executor_worker.RUN_AGAIN_TEXT.format(new_id="an_03"),
+    )
+    assert local._runs_in(proc.pid, third) is False
+    assert local._runs_in(proc.pid, new) is True
+    # And a cut-off run that says nothing of the kind takes nothing away.
     rundir.set_status(cut_off, JobStatus.FAILED, error="ValueError: no frames")
-    assert not local._may_stop(proc.pid, new)
+    assert local._may_stop(proc.pid, new)
 
 
-def test_a_run_again_whose_cut_off_folder_is_gone_is_left_running_and_said(
-    run_again, stopped
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a right of its own there")
+def test_a_job_run_again_is_known_where_a_folder_of_the_experiment_is_a_link(
+    tmp_path, monkeypatch
 ):
-    """The cut-off run was deleted, so nothing says which run its worker went on as.
-    Not knowing is a no for a stop, and the cancel says that it stopped nothing."""
+    """``analysis`` kept on a larger disk, by a link. What is above the resolved run
+    folder is then that disk and no experiment: the experiment is looked for above the
+    folder as it was given, and the two folders are compared with their links
+    resolved."""
+    with _a_job_run_again(tmp_path, monkeypatch, analysis_is_a_link=True) as made:
+        cut_off, new, proc = made
+        assert new.resolve().parents[1] != new.parents[1].resolve()  # it is a link
+        assert local._runs_in(proc.pid, new) is True
+        shutil.rmtree(cut_off)
+        local.cancel_run_dir(new, grace_s=0.0)
+        assert proc.poll() is not None, "recorded as cancelled, and still running"
+        assert rundir.read_status(new) is JobStatus.CANCELLED
+
+
+def _restarted_on(folder) -> list[str]:
+    return [*WORKER[:-1], str(folder), executor_worker.RESTARTED_FLAG]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param(
+            lambda cut_off: [*WORKER[:-1], str(cut_off)],
+            id="started-for-the-first-time",
+        ),
+        pytest.param(
+            lambda cut_off: ["tail", "-f", f"{cut_off}/worker.log", "--restarted"],
+            id="has-its-log-open",
+        ),
+        pytest.param(lambda cut_off: _restarted_on(f"{cut_off}0"), id="a-longer-name"),
+        pytest.param(
+            lambda cut_off: _restarted_on(
+                cut_off.parents[2] / "another_study" / "analysis" / "an_01"
+            ),
+            id="the-same-path-in-another-experiment",
+        ),
+        pytest.param(
+            lambda cut_off: _restarted_on("analysis/an_01"), id="not-named-in-full"
+        ),
+        pytest.param(
+            lambda cut_off: ["python", "-m", "something_else", "--restarted"],
+            id="another-program",
+        ),
+    ],
+)
+def test_another_programs_process_is_not_taken_for_a_worker_run_again(
+    run_again, answers, arguments
+):
+    """``--restarted`` and the folder the run names, as one whole argument: both."""
+    cut_off, new, _proc = run_again
+    answers(_restarted_on(cut_off))
+    assert local._runs_in(1, new) is True  # the answers reach the look
+    answers(arguments(cut_off))
+    assert local._runs_in(1, new) is False
+    assert not local._is_our_worker(1, new) and not local._may_stop(1, new)
+
+
+def test_a_folder_with_no_job_json_is_not_a_job_run_again(run_again):
+    """A run's coordinator is asked about with its run's folder, which holds no
+    ``job.json``. Its number may have gone to a worker that was started with
+    ``--restarted``: that is not a coordinator that still lives, and not one whose
+    cancel has to stop."""
+    _cut_off, new, proc = run_again
+    run_dir = new.parents[1] / "runs" / "run_001"
+    run_dir.mkdir(parents=True)
+    assert local._runs_in(proc.pid, run_dir) is False
+    assert not local.coordinator_alive(run_dir, proc.pid)
+
+
+def _unreadable(new) -> None:
+    (new / "job.json").write_text("{", encoding="utf-8")
+
+
+def _names_no_path_from_the_experiment(new) -> None:
+    rundir.set_started_on(new, str(new.parent / "an_01"))  # an absolute path
+
+
+def _names_nothing_that_is_a_path(new) -> None:
+    rundir.update_payload(new, started_on=7)
+
+
+def _in_no_experiment(new) -> None:
+    (new.parents[1] / "config.yaml").unlink()
+
+
+@pytest.mark.parametrize(
+    "cannot_say",
+    [
+        _unreadable,
+        _names_no_path_from_the_experiment,
+        _names_nothing_that_is_a_path,
+        _in_no_experiment,
+    ],
+)
+def test_a_run_again_that_cannot_say_is_left_running(run_again, stopped, cannot_say):
+    """Not knowing is a yes for "does it live" and a no for a stop, as for a command
+    line that cannot be read: here it is the run's own ``job.json`` that cannot say."""
+    _cut_off, new, proc = run_again
+    cannot_say(new)
+    assert local._runs_in(proc.pid, new) is None
+    assert local._is_our_worker(proc.pid, new)
+    assert not local._may_stop(proc.pid, new)
+    with pytest.raises(StillRunningError, match="could not tell"):
+        local._stop_and_wait(
+            proc.pid, lambda: local._may_stop(proc.pid, new), new, forces=(False, True)
+        )
+    assert stopped == [] and proc.poll() is None
+
+
+def test_a_run_again_whose_cut_off_folder_is_gone_can_still_be_cancelled(run_again):
+    """The cut-off run is ``failed``, so a user deletes it. What its worker went on as
+    was read from that folder once: with it gone, every cancel of the new run raised
+    ``StillRunningError`` and stopped nothing, until the run ended by itself. The new
+    run's own ``job.json`` says it now."""
     cut_off, new, proc = run_again
     shutil.rmtree(cut_off)
     assert local.worker_alive(new)
-    with pytest.raises(StillRunningError, match="could not tell"):
-        local.cancel_run_dir(new, grace_s=0.0)
-    assert stopped == [] and proc.poll() is None
-    assert rundir.read_status(new) is JobStatus.RUNNING
+    assert local.live_process_pid(new) == proc.pid
+    local.cancel_run_dir(new, grace_s=0.0)
+    assert proc.poll() is not None, "recorded as cancelled, and still running"
+    assert rundir.read_status(new) is JobStatus.CANCELLED
 
 
 def test_one_recording_that_the_queue_was_not_told_of_is_an_error(monkeypatch):
@@ -460,3 +634,64 @@ def test_the_scan_would_catch_a_stop():
     assert _stops_in("def f():\n    os.kill(pid, 9)") == {"f"}
     assert _stops_in("def f():\n    psutil.Process(pid).terminate()") == {"f"}
     assert _stops_in("def f():\n    read(pid)") == set()
+
+
+# --- and the text a cut-off run shows is read back by nothing --------------------------- #
+#: Where ``RUN_AGAIN_TEXT`` may be named in ``detail/``: where it is defined, and where
+#: the worker writes it into the cut-off run's record.
+_NAMES_THE_TEXT = {"executor/rundir.py", "executor/worker.py"}
+_TEXT = "RUN_AGAIN_TEXT"
+
+
+def _names_the_text(source: str) -> bool:
+    """Whether ``source`` names the text of a cut-off run, or holds its words."""
+    words = rundir.RUN_AGAIN_TEXT.split(";")[1].split("{")[0].strip()  # "run again as"
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Name) and node.id == _TEXT:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr == _TEXT:
+            return True
+        if isinstance(node, ast.alias) and node.name == _TEXT:
+            return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if words in node.value and not _is_docstring_like(node.value):
+                return True
+    return False
+
+
+def _is_docstring_like(text: str) -> bool:
+    """Prose that quotes the text (a docstring), and not the text itself."""
+    return "\n" in text
+
+
+def test_the_text_of_a_cut_off_run_is_written_and_never_read_back():
+    """The text says to a person what became of a cut-off run. A module that names it
+    beyond the two that write it is about to decide something by it."""
+    package = pathlib.Path(local.__file__).parents[1]
+    found = {
+        path.relative_to(package).as_posix()
+        for path in package.rglob("*.py")
+        if _names_the_text(path.read_text(encoding="utf-8-sig"))
+    }
+    assert found == _NAMES_THE_TEXT, (
+        "the text of a cut-off run is named somewhere new. What a run or a process "
+        "is, is read from a member of the run's own file, never from an error text"
+    )
+    worker_source = pathlib.Path(executor_worker.__file__).read_text(
+        encoding="utf-8-sig"
+    )
+    assert f"{_TEXT}.format(" in worker_source and f"== {_TEXT}" not in worker_source
+
+
+def test_the_scan_would_catch_a_look_by_the_text():
+    assert _names_the_text("if error == rundir.RUN_AGAIN_TEXT.format(new_id=x): pass")
+    assert _names_the_text("from detail.executor.rundir import RUN_AGAIN_TEXT")
+    assert _names_the_text("said = RUN_AGAIN_TEXT.format(new_id=run_dir.name)")
+    assert _names_the_text('if "run again as an_02" in error: pass')
+    assert _names_the_text(
+        'if error.startswith("cut off by a restart; run again as"): 1'
+    )
+    assert not _names_the_text(
+        '"""It says ``cut off by a restart; run again as``\nx."""'
+    )
+    assert not _names_the_text("error = rundir.read_envelope(run_dir).get('error')")
