@@ -1296,7 +1296,8 @@ hold), `code_changed` (Detail's code differs from what this app started with) an
 while the queue's file was put back, joined by a space when both hold (`app._queue_notice`);
 `""` when the queue was read and has nothing to say; `None` when it could not be read. It is
 shown by a second `StatusNotice` (`gui/status_notice.py`), built with the route text
-`Show Active processes →`, in the strip under the top buttons, after the code notice
+`Show Active processes →`, in the strip under the top buttons (not on Active processes, which
+says the same itself), after the code notice
 (*Detail was updated*) and before the export notice. Its `routed` signal switches to Active
 processes (`_switch_mode("runs")`). A strip of the window, not the status bar: at the bottom
 right corner nobody saw such a line (the module's docstring). Like the code fact it is about

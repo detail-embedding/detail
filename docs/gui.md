@@ -117,8 +117,9 @@ Until you restart:
 ### The queue's notice {#queue-notice}
 
 A second line under the top buttons is about this computer's job queue
-([Active processes](#active-processes)). It shows on every screen, with an experiment open or
-with none, within about 10 seconds, and stays for as long as what it says is true. It says one
+([Active processes](#active-processes)). It shows on every screen but that one, which says the
+same itself, with an experiment open or with none, within about 10 seconds, and stays for as
+long as what it says is true. It says one
 or both of:
 
 - *1 run was cut off by a restart. Resume it to run it again.* (with several runs, *3 runs
