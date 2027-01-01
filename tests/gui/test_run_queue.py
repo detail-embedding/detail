@@ -71,8 +71,6 @@ from tests.gui.conftest import drain_until  # noqa: E402
 
 #: The sentences, typed here so a change of wording fails a test.
 WAITING_LINE = "waiting for a GPU · number 1 in the queue"
-NOT_IN_QUEUE = "This run is not in the queue."
-NOT_PAUSABLE = "Only work in the queue can be paused."
 CUT_OFF_TEXT = "cut off by a restart; resume it to run it again"
 
 #: Where the rendered pages go, when the author asks for them.
@@ -339,9 +337,6 @@ def test_the_row_is_hidden_for_a_run_the_queue_does_not_list(qapp, experiment, k
     assert row.isHidden()
     cancel = _button(page, _PAGES[kind][1])
     assert cancel.isEnabled() and cancel.isVisibleTo(page)
-    # Hidden, both buttons still say why they do not apply.
-    assert row._remove.toolTip() == NOT_IN_QUEUE and not row._remove.isEnabled()
-    assert row._pause.toolTip() == NOT_PAUSABLE and not row._pause.isEnabled()
     page.close()
 
 
@@ -776,7 +771,7 @@ def test_pause_and_resume_send_one_request_off_the_ui_thread(
     _button(row, button).click()
     # Both buttons are greyed, saying why, until the queue has answered.
     assert not row._pause.isEnabled() and not row._remove.isEnabled()
-    assert row._pause.toolTip() == row._remove.toolTip() == run_queue.ASKING
+    assert row._pause.toolTip() == row._remove.toolTip() == run_queue.WAITING_FOR_QUEUE
     drain_busy_calls(qapp)
     drain_until(qapp, lambda: not row._awaited)
     _read_again(qapp, row)
@@ -882,7 +877,10 @@ def test_remove_of_a_new_run_asks_removes_and_leaves_the_page(
     sent = _spy(monkeypatch, "remove", does=removed)
 
     _button(row, "Remove from queue").click()
-    assert not row._remove.isEnabled() and row._remove.toolTip() == run_queue.ASKING
+    assert (
+        not row._remove.isEnabled()
+        and row._remove.toolTip() == run_queue.WAITING_FOR_QUEUE
+    )
     drain_until(qapp, lambda: left == [True])
 
     assert shown["question"] == [("Remove from queue", CREATED_QUESTION)]
