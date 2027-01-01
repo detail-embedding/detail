@@ -602,6 +602,8 @@ class MainWindow(QMainWindow):
         self._queue_notice = StatusNotice("Show Active processes →")
         self._queue_notice.routed.connect(lambda: self._switch_mode("runs"))
         right_layout.addWidget(self._queue_notice)
+        #: What the last check read for it, on show or not (:meth:`_sync_queue_notice`).
+        self._queue_said: str | None = None
         right_layout.addWidget(self._export_notice)
         # The context bar stays put; only the page below it scrolls. A header that scrolled
         # away would take the "which run am I looking at" line with it.
@@ -1717,7 +1719,8 @@ class MainWindow(QMainWindow):
         # The queue fact is about the computer too. A read that failed leaves the
         # notice as it was.
         if facts.queue_notice is not None:
-            self._queue_notice.set_text(facts.queue_notice or None)
+            self._queue_said = facts.queue_notice or None
+            self._sync_queue_notice()
         # An answer about an experiment the user has since left is ignored.
         if self._experiment is None or self._experiment.dir != experiment_dir:
             return
@@ -2213,12 +2216,19 @@ class MainWindow(QMainWindow):
         # A page with a compute row (Quick segment) gets the window's one reading of the
         # computer's GPUs, off the UI thread; nothing for a page with no such row.
         share_gpu_reading(widget)
+        self._sync_queue_notice()
         self._context_base = context
         changed = getattr(widget, "context_view_changed", None)
         if changed is not None:
             changed.connect(self._render_context)
         self._render_context()
         self._bind_page_notes(widget.findChild(gui_notes.NotesBox))
+
+    def _sync_queue_notice(self) -> None:
+        """Show what the job queue has to say on every page but Active processes, which
+        the notice leads to and which says the same in its own table and line."""
+        there = isinstance(self._content.currentWidget(), ActiveProcessesPage)
+        self._queue_notice.set_text(None if there else self._queue_said)
 
     # -- the path line ------------------------------------------------------- #
     def _context_page(self):

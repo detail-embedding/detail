@@ -783,8 +783,8 @@ def _providers(experiment, recording) -> dict:
         # The window an interactive tool opens when it runs out of GPU memory
         # (`gpu_memory.GpuMemoryDialog`): the GPU, the run of the queue that is on it,
         # and the computer's GPUs, each already read by the tool's window. A run on the
-        # GPU and two other GPUs is the shape with the most on screen: the full sentence
-        # and both buttons enabled.
+        # GPU and two other GPUs is the shape with the most on screen: the full sentence,
+        # the list and both buttons enabled.
         "gpu": lambda: gpu_memory.TOOL_GPU,
         "holder": lambda: gpu_memory.a_holder(),
         "reading": _three_gpus,

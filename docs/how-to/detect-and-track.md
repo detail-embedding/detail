@@ -519,22 +519,19 @@ them. On a Mac the GPU runs one piece of work at a time. The queue goes on with 
 5. To hold everything back, click **Pause queue**. What is running finishes, and nothing more
    starts until you click **Resume queue**.
 
-**Check:** the line above the table counts what runs and what waits, such as `Queue: running.
-1 running, 2 waiting.`, and the rows are in the order they will start.
+**Check:** the line above the table says `Queue running`, and the rows are in the order they will
+start.
 
 From a terminal, the same is done with `detail queue` ([Using the CLI](../cli.md)).
 
 ### Take a waiting run out of the queue
 
-A run that has not started is removed from its own page, because removing it deletes it.
-
-1. Double-click the run's row. Its page opens.
-2. Click **Remove from queue**.
+1. Click the run's row.
+2. Click **Remove from queue**, under the table.
 3. Answer **Yes**. The run is deleted, and its settings are not kept.
 
 A retry that waits is taken out the same way: the run and its earlier results stay. Once any
-part of a run has started, **Remove from queue** is grayed out: click **Cancel run** instead,
-on the run's page or under the table.
+part of a run has started, the button reads **Cancel run**. Both are on the run's own page too.
 
 ### Start a run on a GPU another program is using
 
@@ -573,12 +570,12 @@ checkpoint.
 | 1 | **Pause queue** | Nothing more starts; what is running finishes. It then reads **Resume queue**. |
 | 2 | **Resume cut-off runs** | Runs again every run a restart cut off. Shown only while there is one. |
 | 3 | **Queue settings…** | How many runs that need no GPU may run at once. |
-| 4 | **The Runs table** | The queue, in order, then the runs that failed or were canceled. Click a row to select it; double-click it to open the run's page. |
+| 4 | **The Runs table** | The queue, in order, then the runs that failed in the last week. Click a row to select it; double-click it to open the run's page. |
 | 5 | **Move up** | Moves the selected run one place towards the front. |
 | 6 | **Move down** | Moves it one place back. |
 | 7 | **Pause** | Holds the selected run back. On a paused run it reads **Resume**. |
 | 8 | **Start anyway** | Starts a run that waits for a GPU another program is using, after asking. |
-| 9 | **Cancel run** | Cancels the selected run, after asking. Grayed out while nothing of the run has started. |
+| 9 | **Remove from queue** | Takes the selected run out of the queue, after asking. Once any part of the run has started it reads **Cancel run**. |
 
 A button that does not apply to the selected run is grayed out: point at it to see why.
 **Exports** and **Imports**, under the table, list files being written out and videos being
@@ -587,17 +584,16 @@ screens](../gui.md#active-processes).
 
 ### A run's page while it waits
 
-![A tracking run's page while the run waits: the line waiting for a GPU, number 2 in the queue, with Remove from queue and Pause beside it, the run's status pending, Run details, and Cancel run grayed out. Numbered markers sit on every control.](../assets/user-guides/queue/waiting-run.png)
+![A tracking run's page while the run waits: the line waiting for a GPU, number 2 in the queue, with Remove from queue and Pause beside it, the run's status pending, and Run details. Numbered markers sit on every control.](../assets/user-guides/queue/waiting-run.png)
 
 | # | Control | What it does |
 |---|---|---|
 | 1 | **Remove from queue** | Takes the run out of the queue and deletes it, after asking. Grayed out once any part of the run has started. |
 | 2 | **Pause** | Holds the run back. It then reads **Resume**. |
 | 3 | **Run details** | Opens the settings the run was made with. |
-| 4 | **Cancel run** | Stops a run that is going. Grayed out while nothing of it has started: use **Remove from queue**. |
 
 The line beside the buttons says why the run waits, and its place in the queue. The empty bar
-under it fills once the run starts.
+under it fills once the run starts, and **Cancel run** shows then.
 
 ### If a run does not start
 
