@@ -1366,7 +1366,7 @@ def gpu_memory_holder(gpu_index: int) -> QueueEntry | None:
     """
     try:
         return Queue.local().gpu_holder(gpu_index)
-    except (OSError, StoredFormatError, experiment_lock.ComputerIdError):
+    except (*queue_store.CANNOT_READ, experiment_lock.ComputerIdError):
         return None
 
 
