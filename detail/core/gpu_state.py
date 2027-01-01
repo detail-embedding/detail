@@ -76,7 +76,8 @@ STATE_FILE_ENV = "DETAIL_GPU_STATE_FILE"
 #: waits for one read before it takes the GPUs as unreadable: :data:`READ_TOO_LONG`.
 GPU_READ_TIMEOUT_S = 10
 
-_NO_LIBRARY = "no NVIDIA driver library (NVML) was found"
+#: Why a reading is ``NONE``: what a surface says where it lists no GPU for that reason.
+NO_DRIVER_LIBRARY = "no NVIDIA driver library (NVML) was found"
 
 
 class GpuReadingState(enum.Enum):
@@ -165,6 +166,19 @@ def read_gpus() -> GpuReading:
     if _platform() == "darwin":
         return _mac_reading()
     return _read_nvml()
+
+
+def reading_without_asking() -> GpuReading | None:
+    """The reading where taking it asks no driver and reads no file, else ``None``.
+
+    That is a Mac's (``SKIPPED``) while ``DETAIL_GPU_STATE_FILE`` is not set. It lets a
+    surface that must not wait on its own thread (a widget being built) know at once that
+    nothing here has a GPU number, where everywhere else it takes :func:`read_gpus` off
+    that thread.
+    """
+    if os.environ.get(STATE_FILE_ENV) or _platform() != "darwin":
+        return None
+    return _mac_reading()
 
 
 def in_use_by_others(gpu: GpuState, own_pids: frozenset[int]) -> bool:
@@ -325,7 +339,7 @@ def _open_nvml() -> tuple:
         pynvml.nvmlInit()
     except pynvml.NVMLError as exc:
         if exc.value == pynvml.NVML_ERROR_LIBRARY_NOT_FOUND:
-            return None, GpuReading(GpuReadingState.NONE, error=_NO_LIBRARY)
+            return None, GpuReading(GpuReadingState.NONE, error=NO_DRIVER_LIBRARY)
         return None, GpuReading(GpuReadingState.UNREADABLE, error=str(exc))
     return pynvml, None
 

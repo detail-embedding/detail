@@ -19,7 +19,6 @@ from detail.api._runner_modules import PIPELINE_RUNNERS  # noqa: E402
 from detail.core.utils import available_backends  # noqa: E402
 from detail.executor.runners import import_runner_modules  # noqa: E402
 from detail.gui import modules as _gui_modules  # noqa: E402,F401 (registers UIs)
-from detail.gui.compute_target import ANY_FREE_GPU_TEXT  # noqa: E402
 from detail.gui.compute_target import ComputeTargetRow  # noqa: E402
 from detail.gui.model_availability import (  # noqa: E402
     apply_availability,
@@ -34,6 +33,7 @@ from detail.gui.model_availability import (  # noqa: E402
 from detail.gui.modules.registry import GUI_MODULES  # noqa: E402
 from detail.gui.tools.registry import TOOL_GUIS, import_tool_uis  # noqa: E402
 from tests import gpu_readings  # noqa: E402
+from tests.module_clock import patch_module_time  # noqa: E402
 
 
 @pytest.fixture
@@ -90,7 +90,7 @@ def test_the_backend_row_never_offers_a_device_this_machine_lacks(qapp, mac):
     row.set_backends(["cuda"])  # a cuda-only model here
     assert row.backend.currentText() != "cuda"
     assert not row.backend.isEnabled()
-    assert not row.device.isEnabled()
+    assert not row.gpus.isEnabled()
     assert row.compute_target().device_indices is None
 
 
@@ -108,7 +108,7 @@ def test_the_device_box_starts_on_any_free_gpu_and_names_no_number(
     for visible in ((1, 0), (1,)):  # the faster card first; then GPU 0 hidden
         gpu_readings.visible_to_pytorch(monkeypatch, *visible)
         row = ComputeTargetRow()
-        assert row.device.text() == ANY_FREE_GPU_TEXT
+        assert row.gpus.value() == "any"
         target = row.compute_target()
         assert (target.any_free_gpu, target.device_indices) == (True, None)
 
@@ -118,7 +118,7 @@ def test_the_device_box_asks_pytorch_for_no_gpu_where_there_is_no_cuda(
 ):
     gpu_readings.pytorch_must_not_be_asked(monkeypatch)
     row = ComputeTargetRow()
-    assert row.device.text() == ANY_FREE_GPU_TEXT
+    assert row.gpus.value() == "any"
     assert row.compute_target().device_indices is None
 
 
@@ -206,6 +206,50 @@ def test_a_model_that_appears_drops_its_label(qapp, monkeypatch, real_machine):
     installed["value"] = True
     assert apply_availability(combo, "detection") is None
     assert _rows(combo) == [("sam3", True)]
+
+
+def test_typing_in_the_embedding_form_does_not_look_at_the_disk_each_time(
+    qapp, monkeypatch, real_machine
+):
+    """The launch window reads a form's ``validation_error`` again at every change of any
+    input, to grey Run with the reason. The embedding form's asks whether the selected
+    model is installed, which is a look in the model cache on disk (``is_installed``):
+    asked at every keystroke of the track ids box, that was a disk read on the UI thread
+    for each one, and slow where the cache is on a network drive. So the form believes
+    its last look for a short while (``_INSTALL_LOOK_S``), for the same model and size.
+    A later look is a new one, so a model installed meanwhile is seen."""
+    from detail.gui.modules import embedding
+
+    monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
+    monkeypatch.setattr("detail.core.utils.mps_available", lambda: True)
+    installed = {"value": True}
+    looks = []
+
+    def is_installed(*args, **_kwargs):
+        looks.append(args)
+        return installed["value"]
+
+    monkeypatch.setattr("detail.api.models.is_installed", is_installed)
+    clock = {"now": 100.0}
+    patch_module_time(monkeypatch, embedding, monotonic=lambda: clock["now"])
+    widget = _pickers()["embedding"].config_widget()
+    widget._all_tracks.setChecked(False)
+
+    looks.clear()
+    widget.validation_error()
+    first = len(looks)
+    assert first > 0  # the look is real: with none, the count below proves nothing
+    for text in ("1", "1,", "1, 2", "1, 2, 3"):
+        widget._tracks.setText(text)
+        widget.validation_error()
+    assert len(looks) == first, "an edit of another field looked at the disk again"
+
+    # Uninstalled meanwhile: seen once the last look is old, not before.
+    installed["value"] = False
+    assert "not installed" not in (widget.validation_error() or "")
+    clock["now"] += embedding._INSTALL_LOOK_S
+    assert "not installed" in widget.validation_error()
+    assert len(looks) > first
 
 
 # --------------------------------------------------------------------------- #

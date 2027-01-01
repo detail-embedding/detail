@@ -135,10 +135,14 @@ def test_a_launch_that_cannot_be_stopped_says_so_and_opens_its_run(
 
     monkeypatch.setattr(Experiment, "run_analysis", run_analysis)
     dialog = LaunchAnalysisDialog(_experiment_with_mixed_recordings(tmp_path))
-    dialog._select_all.click()
+    # The form is stood in for before the recordings are checked: the window reads it as
+    # they are, and this experiment's bare tracking runs are ones the real form cannot read.
+    dialog._config.resolve_recordings = lambda recordings: None
+    dialog._config.apply_recordings = lambda recordings, resolved: None
     dialog._config.validation_error = lambda: None
     dialog._config.config = lambda: {}
     dialog._config.covered_recording_ids = lambda: None
+    dialog._select_all.click()
     _shown(qapp, dialog)
     try:
         dialog._run()

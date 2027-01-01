@@ -689,14 +689,26 @@ def test_distill_keeps_its_button_in_step_with_its_form_around_a_launch(
 
 
 # --- the launch dialogs: the same function, and a stop that can land ----------------- #
+def _stand_in_for_the_form(dialog) -> None:
+    """Make the dialog's form one that takes any recordings and has nothing to refuse:
+    these tests are about the window's launch, not about a module's form. Before the
+    recordings are checked, because the window reads the form as they are (it greys Run
+    with the form's reason), and the bare runs of this experiment are ones a real form
+    cannot read."""
+    form = dialog._config
+    form.resolve_recordings = lambda recordings: None
+    form.apply_recordings = lambda recordings, resolved: None
+    form.validation_error = lambda: None
+    form.config = lambda: {}
+    form.covered_recording_ids = lambda: None
+
+
 def _launch_dialog(env, dialog_class, method: str, title: str) -> _Window:
     dialog = dialog_class(_experiment_with_mixed_recordings(env.tmp_path))
     if dialog_class is LaunchRunDialog:
         dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("detection"))
+    _stand_in_for_the_form(dialog)
     dialog._select_all.click()
-    dialog._config.validation_error = lambda: None
-    dialog._config.config = lambda: {}
-    dialog._config.covered_recording_ids = lambda: None
     launch = Launch(env.monkeypatch, Experiment, method)
     return _Window(dialog, launch, dialog._ok_button, title)
 

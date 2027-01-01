@@ -12,6 +12,7 @@ rule, applied to every text the page shows.
 
 import sys
 
+from detail.core import gpu_state
 from detail.core import hostinfo
 from detail.core.hostinfo import DriverState, NvidiaDriver
 from detail.core.installed import torch_reinstall_command
@@ -38,6 +39,7 @@ def _p(**kw):
         cuda=False,
         mps=False,
         cuda_devices=[],
+        gpu_reason=None,
         torch_installed=True,
         torch_cuda_build=None,
         driver=NO_DRIVER,
@@ -199,35 +201,78 @@ def test_probe_lists_the_readings_gpus_by_the_numbers_nvidia_smi_shows(
     monkeypatch, tmp_path
 ):
     """The page's list is the one reading of the computer's GPUs, never PyTorch's devices
-    in PyTorch's order (#283): the number beside a GPU is the one `--device` takes."""
+    in PyTorch's order (#283): the number beside a GPU is the one `--device` takes and the
+    one a launch window's GPUs control ticks. Each line is worded as `detail doctor`'s GPU
+    row words it, memory included (#287)."""
     gpu_readings.use(
         monkeypatch,
         tmp_path,
         gpu_readings.gpu(0, name="NVIDIA RTX A6000"),
-        gpu_readings.gpu(1, name="NVIDIA GeForce RTX 2080 Ti"),
+        gpu_readings.gpu(
+            1, name="NVIDIA GeForce RTX 2080 Ti", total=11 * gpu_readings.GIB
+        ),
     )
-    devices = probe().cuda_devices
-    assert devices == ["GPU 0: NVIDIA RTX A6000", "GPU 1: NVIDIA GeForce RTX 2080 Ti"]
+    found = probe()
+    assert found.cuda_devices == [
+        "GPU 0: NVIDIA RTX A6000 (48 GB)",
+        "GPU 1: NVIDIA GeForce RTX 2080 Ti (11 GB)",
+    ]
+    assert found.cuda_devices == hostinfo.gpu_lines(gpu_state.read_gpus())
+    assert found.gpu_reason is None
     working = diagnose(
-        _p(cuda=True, cuda_devices=devices, driver=_read("570.0", "12.8"))
+        _p(cuda=True, cuda_devices=found.cuda_devices, driver=_read("570.0", "12.8"))
     )
     assert working.headline == (
-        "✓ CUDA working: GPU 0: NVIDIA RTX A6000, GPU 1: NVIDIA GeForce RTX 2080 Ti. "
-        "Runs default to CUDA."
+        "✓ CUDA working: GPU 0: NVIDIA RTX A6000 (48 GB), "
+        "GPU 1: NVIDIA GeForce RTX 2080 Ti (11 GB). Runs default to CUDA."
     )
 
 
 def test_probe_lists_no_gpu_it_could_not_read(monkeypatch, tmp_path):
+    """A reading that is not ``READ`` lists no GPU by number and gives its reason."""
     gpu_readings.use(monkeypatch, tmp_path, state="unreadable", error="GPU is lost")
-    assert probe().cuda_devices == []
+    found = probe()
+    assert found.cuda_devices == [] and found.gpu_reason == "GPU is lost"
+    gpu_readings.use(monkeypatch, tmp_path, state="none")  # a file that gives no reason
+    found = probe()
+    assert found.cuda_devices == []
+    assert found.gpu_reason == "no NVIDIA driver library (NVML) was found"
+    gpu_readings.use(monkeypatch, tmp_path)  # the driver answered and listed none
+    found = probe()
+    assert found.cuda_devices == []
+    assert found.gpu_reason == "none found by the NVIDIA driver"
     apple = {**gpu_readings.gpu(0, name="Apple GPU", total=0), "uuid": "mps"}
     gpu_readings.use(monkeypatch, tmp_path, apple, state="skipped")
-    assert probe().cuda_devices == []  # a Mac's GPU is not a CUDA device
+    found = probe()
+    assert found.cuda_devices == []  # a Mac's GPU is not a CUDA device
+    assert found.gpu_reason is None  # and nothing was asked, so there is no reason
+
+
+def test_the_pages_list_is_one_line_a_gpu_then_whether_pytorch_can_use_cuda():
+    """The list the page shows (#287): a line for each GPU, then PyTorch's line, both in
+    the words of `detail doctor`'s GPU row."""
+    devices = ["GPU 0: NVIDIA RTX A6000 (48 GB)", "GPU 1: NVIDIA RTX A6000 (48 GB)"]
+    assert cuda_doctor.gpu_list(_p(cuda=True, cuda_devices=devices)) == [
+        *devices,
+        "PyTorch can use CUDA",
+    ]
+    assert cuda_doctor.gpu_list(_p(cuda_devices=devices)) == [
+        *devices,
+        "PyTorch cannot use CUDA",
+    ]
+
+
+def test_the_pages_list_gives_the_reason_where_no_gpu_is_listed_by_number():
+    lines = cuda_doctor.gpu_list(_p(gpu_reason="GPU is lost", cuda=True))
+    assert lines == ["GPU is lost", "PyTorch can use CUDA"]
+    assert not any(line.startswith("GPU 0") for line in lines)
+    assert cuda_doctor.gpu_list(_p()) == []  # a Mac: no GPU to number, nothing to say
 
 
 def test_with_no_reading_of_its_own_probe_lists_no_gpu():
     """The suite's computer has no NVIDIA driver, on a computer with GPUs too."""
     assert probe().cuda_devices == []
+    assert probe().gpu_reason == gpu_state.NO_DRIVER_LIBRARY
 
 
 def test_probe_returns_typed_result():

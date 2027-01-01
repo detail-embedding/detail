@@ -443,6 +443,7 @@ def _fresh_machine() -> None:
         cuda=False,
         mps=False,
         cuda_devices=[],
+        gpu_reason=None,
         torch_installed=True,
         torch_cuda_build=None,
         driver=hostinfo.NvidiaDriver(

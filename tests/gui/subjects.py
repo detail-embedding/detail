@@ -417,6 +417,10 @@ def _import_every_gui_module() -> None:
         importlib.import_module(module.removesuffix(".__init__"))
 
 
+#: Dialog classes that are a base and never a window the app opens (see `dialog_classes`).
+_BASES_NO_WINDOW_OPENS = frozenset({"Dialog", "LaunchWindow"})
+
+
 def dialog_classes() -> list[type]:
     """Every ``QDialog`` subclass reachable from ``detail.gui``, transitively."""
     _import_every_gui_module()
@@ -430,9 +434,11 @@ def dialog_classes() -> list[type]:
         stack.extend(cls.__subclasses__())
         # `gui.dialog.Dialog` is the shared base every dialog inherits, not a dialog of its own:
         # it holds no widgets, so walking it contributes nothing and its emptiness is not a bug.
+        # `gui.launch.LaunchWindow` is the launch windows' one class and states no family: the
+        # app opens only its two families, which are walked.
         if (
             getattr(cls, "__module__", "").startswith("detail.gui")
-            and cls.__name__ != "Dialog"
+            and cls.__name__ not in _BASES_NO_WINDOW_OPENS
         ):
             out.append(cls)
     return sorted(out, key=lambda c: c.__name__)

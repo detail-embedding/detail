@@ -408,7 +408,7 @@ def test_a_pick_the_form_takes_whole_leaves_no_note(qapp, tmp_path, module_id):
     """The note's negative: every form loading its own settings back reports nothing, so the
     note is never noise on a pick that was restored as recorded."""
     dialog = _module_dialog(tmp_path, module_id)
-    dialog._apply_start_from(dialog._config.config())
+    dialog._body.load(dialog._config.config())
     assert dialog._start_from_note.isHidden(), dialog._start_from_note.text()
 
 
@@ -435,7 +435,7 @@ def test_every_choice_a_form_cannot_take_is_named(qapp, tmp_path):
         for field in _choice_fields(module_id, base):
             if field["name"] in dialog._config.noted_by_form:
                 continue  # explained beside its own row (tracking, the scan)
-            dialog._apply_start_from({**base, field["name"]: "not_in_this_build"})
+            dialog._body.load({**base, field["name"]: "not_in_this_build"})
             note = dialog._start_from_note
             assert (
                 not note.isHidden()

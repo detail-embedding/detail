@@ -434,6 +434,9 @@ GUARD_FILES = frozenset(
         # A run's label writes outlive the page that queued them; quitting asks (#24).
         "tests/gui/test_run_writes.py",
         "tests/gui/test_form_help_coverage.py",
+        # Every module form announces a change of any of its inputs, so a launch window's
+        # Run follows what the form says of itself (#287).
+        "tests/gui/test_config_changed.py",
         "tests/gui/test_frame_source.py",
         "tests/gui/test_failed_run_surface.py",
         "tests/gui/test_model_availability.py",

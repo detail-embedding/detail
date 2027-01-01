@@ -37,6 +37,14 @@ class ConfigWidget(QWidget):
     # upstream picker never emits it.
     coverage_changed = pyqtSignal()
 
+    # Emitted when any input of the form changes, so the launch window can read the form's
+    # ``validation_error`` again and grey **Run** with the reason, or give it back. No form
+    # connects it: ``ConfigForm.finish`` connects every input below the form
+    # (``forms.watch_inputs``). A form emits it itself only where what it validates
+    # changes with no input changing (the querying form's behaviors, set in a dialog).
+    # Guard: ``tests/gui/test_config_changed.py``.
+    changed = pyqtSignal()
+
     def config(self) -> dict:
         raise NotImplementedError
 
