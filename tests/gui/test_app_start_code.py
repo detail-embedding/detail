@@ -25,6 +25,7 @@ from click.testing import CliRunner
 from detail import cli as cli_module
 from detail.api import queue as api_queue
 from detail.core import codefiles
+from detail.core import processes
 from detail.gui import __main__ as entry
 from detail.storage import code_copies
 from detail.storage import experiment_lock
@@ -98,10 +99,6 @@ def _forget_the_hello():
     api_queue._said_hello_as = None
 
 
-def _this_process(kind: str | None) -> dict:
-    return api_queue._this_process(kind)
-
-
 def test_hello_and_bye_are_one_request_each_off_the_ui_thread_and_start_no_scheduler(
     monkeypatch, _forget_the_hello
 ):
@@ -115,15 +112,20 @@ def test_hello_and_bye_are_one_request_each_off_the_ui_thread_and_start_no_sched
 
     monkeypatch.setattr(queue_store, "send_request", spied)
 
+    hello = {
+        "pid": os.getpid(),
+        "create_time": processes.process_start(os.getpid()),
+        "kind": "app",
+    }
     said = entry._say_hello()
     said.join(30)
     assert not said.is_alive()
-    assert queue_files.requests() == [{"kind": "hello", "body": _this_process("app")}]
+    assert queue_files.requests() == [{"kind": "hello", "body": hello}]
     assert queue_files.requests()[0]["body"]["pid"] == os.getpid()
 
     entry._say_bye()  # returns once the bye is written
     assert queue_files.requests() == [
-        {"kind": "hello", "body": _this_process("app")},
+        {"kind": "hello", "body": hello},
         {"kind": "bye", "body": {"pid": os.getpid()}},
     ]
     assert wrote_on == [("hello", True), ("bye", True)]
