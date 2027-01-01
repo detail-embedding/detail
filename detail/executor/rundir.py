@@ -123,7 +123,12 @@ def open_log(run_dir: Path | str, filename: str = LOG_FILENAME) -> BinaryIO:
 
 
 def read_envelope(run_dir: Path | str) -> dict:
-    return records.read_record(_job_path(run_dir), "job_envelope")
+    # The worker replaces this file while it runs, and a poll that finds no file ends the
+    # wait for the run it follows.
+    path = _job_path(run_dir)
+    return atomic.look_again_when_missing(
+        lambda: records.read_record(path, "job_envelope"), path
+    )
 
 
 def _change_envelope(run_dir: Path | str, change: Callable[[dict], Any]) -> None:

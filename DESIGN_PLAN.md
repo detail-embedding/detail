@@ -3320,7 +3320,10 @@ def experiment_key(path: Path | str) -> str:
 
 def read_queue() -> dict | None:
     """queue.json through the record doorway (riding out a Windows sharing violation as
-    core.atomic.read_text does); None when there is no file. Raises what the doorway raises
+    core.atomic.read_text does); None when there is no file. On Windows a name can be missing
+    for some milliseconds while the file is replaced, so no file is believed only once it
+    stayed away for about 50 ms (core.atomic.look_again_when_missing, which a run's job.json
+    is read through too). Raises what the doorway raises
     for a file that cannot be read. Creates nothing."""
 
 def send_request(kind: str, body: Mapping | None = None, *, code: CodeCopy | None = None) -> str:
