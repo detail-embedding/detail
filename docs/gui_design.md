@@ -246,10 +246,10 @@ only confirms and calls it.
 | **Experiment** | (nothing — top of the hierarchy) | the whole experiment dir | — |
 | **A waiting run** (in the job queue, nothing of it started) | anything of it has started, a run a restart cut off included, or one of its recordings was cancelled while it waited: **Cancel run** is the way out of those | its entry in the queue; and the run's record, when the launch that queued it created the record | — (a retry's or a resume's entry: the record is put back as it was, and nothing is deleted) |
 
-A waiting run follows principle 6: **Remove from queue** deletes a record, so it is on the
-run's own page (4.19) and not under the queue's table in Active processes (4.18), which a
-double-click on the row leaves for that page. It is `Queue.remove`, and the question it asks
-first is the API's (`api.queue.remove_question`).
+A waiting run is the exception to principle 6: **Remove from queue** deletes a record, and it is
+on the run's own page (4.19) and under the queue's table in Active processes (4.18), where a user
+manages what waits. Both are one flow (`gui/run_queue.py::remove_from_queue`): `Queue.remove`,
+after the API's question (`api.queue.remove_question`).
 
 Dataset/Model follow principle 2 strictly: a *completed* model copies its weights
 and a *completed* run's masks are already written, so neither blocks its dataset/
@@ -1296,7 +1296,8 @@ hold), `code_changed` (Detail's code differs from what this app started with) an
 while the queue's file was put back, joined by a space when both hold (`app._queue_notice`);
 `""` when the queue was read and has nothing to say; `None` when it could not be read. It is
 shown by a second `StatusNotice` (`gui/status_notice.py`), built with the route text
-`Show Active processes →`, in the strip under the top buttons, after the code notice
+`Show Active processes →`, in the strip under the top buttons (not on Active processes, which
+says the same itself), after the code notice
 (*Detail was updated*) and before the export notice. Its `routed` signal switches to Active
 processes (`_switch_mode("runs")`). A strip of the window, not the status bar: at the bottom
 right corner nobody saw such a line (the module's docstring). Like the code fact it is about
@@ -1594,18 +1595,18 @@ on the UI thread (§1.1). Seeding a fresh run remains the right shape for the **
 
 ```
 Runs
-Queue: running. 1 running, 4 waiting.          [Pause queue] [Resume cut-off runs] [Queue settings…]
-1 running · 4 waiting · 1 failed — double-click a row to open it
+Queue running                                  [Pause queue] [Resume cut-off runs] [Queue settings…]
   order | experiment | what      | run     | status                | GPU | started
   1     | …          | detection | run_021 | detection · 14 of 50  | 0   | …
   2     | …          | tracking  | run_022 | waiting for a GPU     |     | …
         | …          | detection | run_017 | failed                |     | …
-[Move up] [Move down] [Pause] [Start anyway] [Cancel run]
+[Move up] [Move down] [Pause] [Start anyway] [Remove from queue]
 Exports …
 Imports …        (and one row for the open experiment's preview builds)
 ```
 
-- **The queue's line** (`QueueBar`) shows `QueueState.headline`. Then **Pause queue** or
+- **The queue's line** (`QueueBar`) says `Queue running` or `Queue paused`, by
+  `QueueState.paused_reason`, and no counts: the table shows what runs and what waits. Then **Pause queue** or
   **Resume queue**, by `QueueState.paused_reason`; **Resume cut-off runs**, shown while
   `QueueState.cut_off` is above 0, which sends `resume_entry` for each entry a restart
   paused, in queue order, in one `run_busy` call, and ends no pause the user made; and
@@ -1618,12 +1619,16 @@ Imports …        (and one row for the open experiment's preview builds)
   status, GPU, started, from the fields the queue put on `ActiveRun`. order is `position`, a
   numeric cell, blank for a row that is not in the queue and sorted after every place;
   status is the entry's `status_text` for a row in the queue, else the record's status; GPU
-  is `gpus` joined with `, `; started is the record's `created_at`. Rows come in queue
+  is `gpus` joined with `, `; started is the entry's `started_at`, blank while nothing of it has
+  started, or the record's `created_at` for a row not in the queue. Rows come in queue
   order, then the rows not in the queue, newest first. The table sorts by any header.
-- **The caption** counts through `SUMMARY_BUCKET`: `pending` is the bucket `waiting`, named
-  after `running` (`1 running · 4 waiting · 1 failed`). A video import that waits in the
-  app's own import queue also reads `pending`; `_bucket` counts it as running, read off
-  `RunKind.survives_quit`, never off the import kind.
+- **The table does not fill up with ended runs** (`_belongs_here`): a cancelled run that is not in
+  the queue is not listed, and a failed one for `FAILED_SHOWN_DAYS` (7) after the last change in
+  its folder. A record does not say when it ended, and an old run tried again may have failed
+  last night. `api.active.list_active` still gives them all.
+- **The captions of Exports and Imports** count through `SUMMARY_BUCKET`. A video import that
+  waits in the app's own import queue reads `pending`; `_bucket` counts it as running, read off
+  `RunKind.survives_quit`, never off the import kind. The Runs section has no caption.
 - **The buttons under the table act on the selected row** (`row_buttons`, pure). With no
   row selected each is greyed with `Select a run in the list first.` For the selected row,
   with `E` its entry in the last reading of the queue:
@@ -1633,14 +1638,15 @@ Imports …        (and one row for the open experiment's preview builds)
   | **Move up** / **Move down** | `E` exists and is not first / last | `Only work in the queue can be moved.` · `Already first in the queue.` / `Already last in the queue.` | `Queue.move(E.id, by=-1)` / `by=1` |
   | **Pause** / **Resume** (one button; its text follows `E.paused`) | `E` exists | `Only work in the queue can be paused.` | `Queue.pause_entry` / `Queue.resume_entry` |
   | **Start anyway** | the code of `E.waiting_for` is `gpu_other` (the app goes by the code, never by the sentence) | `{label} is not waiting for a GPU that another program is using.` | the question below, then `Queue.start_anyway` |
-  | **Cancel run** | `Remove` is refused for `E` (`E.why_not_removed`); or the row is an active run that is not in the queue | `Nothing has started yet; Remove from queue takes it out.` · `This run has ended.` | `pages._confirm_and_cancel` with the question that run's own page asks (`pages.CANCEL_QUESTIONS`), then `Queue.cancel(E.id)`; for a row not in the queue, the cancel its kind names in `api.active.RUN_KINDS` |
+  | **Remove from queue** / **Cancel run** (one button; its text follows `E.why_not_removed`) | **Remove** when it is `None`, a removal that stopped half way included; **Cancel** for any other `E`, and for an active run that is not in the queue | `This run has ended.` | `run_queue.remove_from_queue`; or `pages._confirm_and_cancel` with the question that run's own page asks (`pages.CANCEL_QUESTIONS`), then `Queue.cancel(E.id)`; for a row not in the queue, the cancel its kind names in `api.active.RUN_KINDS` |
 
 - **A run that is being removed** (`E.state` is `removing`) greys every button with
   `queue_store.BEING_REMOVED_TEXT`: its Remove, on its own page, is what is left.
 - **Start anyway asks first**, with the question of `api.queue.start_anyway_offer`, read off
   the UI thread, and a yes is for the GPU the question named (`Queue.start_anyway(E.id, gpu)`).
   The question is declared in `requirements._CONFIRMATIONS`.
-- **Remove from queue is not under the table** (§1.1): it is on the run's page (4.19).
+- **A run that is being removed** (`E.state` is `removing`) greys every other button with
+  `queue_store.BEING_REMOVED_TEXT`.
 - **Every change is a request another process answers**, within up to ten seconds, so each
   goes through `run_busy`, with every button of the queue greyed (`Waiting for the queue…`)
   until the answer. A refusal (`QueueRefusedError`, `QueueNotAnsweringError`, any
@@ -1669,7 +1675,7 @@ Imports …        (and one row for the open experiment's preview builds)
 - **Where:** on every run page, under the page's heading and above its `LiveRunPanel`:
   `RunDetailPage` and the pages built on `_FitDetailPage` (`DatasetDetailPage`,
   `ExportRunDetailPage`, `ModelDetailPage`, `DistillRunDetail`, `AnalysisRunDetailPage`).
-  Both scaffolds build theirs through `pages._queue_row`.
+  Both scaffolds build theirs through `run_queue.run_row`.
 - **Shown** while `Queue.local().find(experiment.dir, kind, run_id)` names an unfinished
   entry that a scheduler has listed (`position` above 0); hidden otherwise, so the page of a
   run that is not in the queue is the page it was. A run whose `add` no scheduler has
@@ -1680,25 +1686,26 @@ Imports …        (and one row for the open experiment's preview builds)
   cut with an ellipsis where it does not fit, with the whole line as its tooltip. The page
   draws no second bar for the wait.
 - **Remove from queue:** enabled while no piece of the entry ever left `waiting`. Greyed
-  with the scheduler's own refusal (`remove_refusal`): `{label} has started, so it cannot be
+  with the scheduler's own refusal (`QueueEntry.why_not_removed`): `{label} has started, so it cannot be
   removed. Cancel it instead.`, or `{label} has a cancelled recording, so it cannot be
   removed. Cancel the run instead.` It asks first with `api.queue.remove_question`, read off
   the UI thread, which has two texts (a run whose record the launch created; a retry or a
   resume), declared in `requirements._CONFIRMATIONS`. Then `Queue.remove` through
-  `run_busy`. When the record went with the entry, `removed` takes the shell to the run's
+  `run_busy`: one flow with 4.18 (`remove_from_queue`). When the record went with the entry, `removed` takes the shell to the run's
   index, as `on_deleted` does after **Delete run**; for a retry's or a resume's entry the
   record was put back, and the page reads it again and stays.
 - **Pause** / **Resume:** `Queue.pause_entry` / `Queue.resume_entry`, as under the table in
   4.18.
-- **The page's own cancel button is the row's to grey** (`govern_cancel`): for an entry
-  with nothing started it is greyed with `Nothing has started yet; Remove from queue takes
-  it out.` That is Cancel run, Cancel dataset, Cancel export, Cancel model, Cancel distill
-  and Cancel analysis. Only the app greys it: the API and the command line still cancel a
-  run that has not started. For an entry a restart cut off it stays enabled.
+- **The page's own buttons for a run that goes show once it has started**
+  (`hide_until_started`): Cancel run, Cancel dataset, Cancel export, Cancel model and Stop
+  and keep, Cancel distill, Cancel analysis. Hidden and not greyed: for a run that waits,
+  Remove from queue is the same wish, and it is on the line above. Only the app does this:
+  the API and the command line still cancel a run that has not started. For an entry a
+  restart cut off they show.
 - **Reading:** the row reads no file when it is built. While the page that holds it is
   shown, a `QTimer` every `QUEUE_POLL_S` starts one `Queue.find` in a `BackgroundCall`,
   unless the last still runs. When the entry starts, changes or leaves, `changed` makes the
-  page read its record again and attach its live progress (`pages._queue_changed`). A read
+  page read its record again and attach its live progress (`run_queue.ATTACH_ACTIVE`). A read
   that fails leaves the row as it was and is logged once for each reason.
 
 ### 4.20 Out of GPU memory in an interactive tool *(modal; `gui/gpu_memory.py::GpuMemoryDialog`)*
@@ -1721,28 +1728,22 @@ Imports …        (and one row for the open experiment's preview builds)
   {experiment}. Pause the queue, or choose another GPU. The GPU is free once the running
   work finishes.` With no holder the second and the last sentence are left out.
 - **Reading, off the UI thread.** `offer` reads the holder (`api.queue.gpu_memory_holder`,
-  which is `Queue.gpu_holder`, and `None` for a queue that cannot be read) and the
-  computer's GPUs (`read_gpus`) through `run_busy` on the tool's window, then opens the
-  window with both.
+  which is `Queue.gpu_holder`, and `None` for a queue that cannot be read), the computer's
+  GPUs (`read_gpus`) and the free one among the others (`gpus.pick_free_gpu_among`) through
+  `run_busy` on the tool's window, then opens the window with all three.
 - **Pause queue:** `Queue.local().pause()` through `run_busy`, the button greyed until the
   answer. The window closes on the answer and is held open until then
   (`hold_open_while`); a refusal is shown in a box titled `Queue` and leaves it open. With
   no holder it is greyed with `No run in the queue is using GPU {n}.`
-- **Choose another GPU:** asks `gpus.pick_free_gpu_among` for the answer of
-  `utils.pick_free_gpu` among the other GPUs, off the UI thread, then shows a `GpuChoice`
-  that leaves the GPU that ran out out (`GpuChoice(leave_out=…)`), with that answer ticked,
-  and **OK** beside it. The row's label and help are `ComputeChoice`'s. **OK** closes the
-  window with `chosen_gpu` set, and the tool runs again on that GPU with a target built by
-  `ComputeChoice` (`gpu_memory.on_gpu`): the prompt test and the keypoint test keep it for
-  their window's next tests, and Quick segment ticks it in its form's GPUs row
-  (`ComputeTargetRow.choose_gpu`). One GPU comes back whatever is ticked: the lowest-numbered
-  of several, and for `Any free GPU` the answer of the pick. Greyed with `This computer has
-  no other GPU.` where there is none, and with the reading's own reason where the GPUs
-  could not be read.
-- **Close**, the default button until the GPUs are shown, so Enter never pauses the queue.
-- **The window grows** when the GPUs are shown (`fits_content`), and its sentence asks for
-  the height its wrapped lines need, so the last line of tick boxes is never under the
-  buttons on a computer with many GPUs.
+- **Another GPU:** a list (`QComboBox`) of the other GPUs, the free one picked, and **Run
+  again**. A list and not the GPUs row of a form: a tool runs its model on one GPU, and that
+  row takes several and `Any free GPU`. **Run again** closes the window with `chosen_gpu` set,
+  and the tool runs again on that GPU with a target built by `ComputeChoice`
+  (`gpu_memory.on_gpu`): the prompt test and the keypoint test keep it for their window's next
+  tests, and Quick segment ticks it in its form's GPUs row (`ComputeTargetRow.choose_gpu`).
+  With no other GPU the window says `This computer has no other GPU.` in its place, and the
+  reading's own reason where the GPUs could not be read.
+- **Close** is the default button, so Enter never pauses the queue.
 - **Apple's GPU** has no number: a tool on `mps` shows its failure as before.
 
 ### API additions §4 needed (status)

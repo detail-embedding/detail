@@ -142,6 +142,7 @@ from detail.gui.result_views import ResultView, result_views
 from detail.gui.notes import NotesBox, place_notes
 from detail.gui.run_activity import LiveRunPanel
 from detail.gui.run_queue import QueueRunRow
+from detail.gui.run_queue import run_row
 from detail.gui.scroll import PageScroll
 from detail.gui.tools.registry import TOOL_GUIS, import_tool_uis
 from detail.gui import sections as gui_sections
@@ -1030,51 +1031,6 @@ def _index_caption(summary: str, *, rows: int | None = None) -> QLabel:
     exist, and it is composed here, before the table is even built.
     """
     return _instructions(_caption_text(summary, rows=rows))
-
-
-#: A run's kind in ``api/active.py::RUN_KINDS`` -> the ``Experiment`` method that gives
-#: a handle for a run of that kind while it is still going, and ``None`` once it has
-#: ended. One for each kind the job queue lists (``api/queue.py::STEP_KINDS``).
-_ATTACH_ACTIVE = {
-    "run": "attach_active_run",
-    "analysis_run": "attach_active_analysis_run",
-    "distill": "attach_active_distill_run",
-    "dataset": "attach_active_dataset_run",
-    "model": "attach_active_model_run",
-    "export": "attach_active_export_run",
-}
-
-
-def _queue_row(page, experiment, kind: str, run_id: str) -> QueueRunRow:
-    """The job queue's line for the run a page shows (``gui/run_queue.py``), wired to
-    the page: both run-page scaffolds build theirs here."""
-    row = QueueRunRow(experiment, kind, run_id)
-    row.changed.connect(lambda: _queue_changed(page, experiment, kind, run_id))
-    row.removed.connect(lambda: _removed_from_queue(page))
-    return row
-
-
-def _queue_changed(page, experiment, kind: str, run_id: str) -> None:
-    """The queue's entry for a page's run started, changed or left: the page reads its
-    record again, and streams the run when it is going and nothing streams it yet (a
-    run that was queued again from somewhere else while its page was open)."""
-    worker = getattr(page, "_worker", None)
-    streaming = alive(worker) and worker.isRunning()
-    live = None if streaming else getattr(experiment, _ATTACH_ACTIVE[kind])(run_id)
-    if live is not None:
-        page._start_live(live)
-    else:
-        page._build()
-
-
-def _removed_from_queue(page) -> None:
-    """Remove from queue deleted the record of a page's run: leave for the run's
-    index, as the page's own delete does."""
-    on_deleted = getattr(page, "_on_deleted", None)
-    if on_deleted is not None:
-        on_deleted()
-    else:
-        page._build()
 
 
 #: What each kind of run's cancel asks first: the question's title, and its text with
@@ -6529,7 +6485,7 @@ class RunDetailPage(QWidget):
         self._layout = QVBoxLayout(self)
         self._layout.addWidget(_heading(f"Run: {run_id}"))
         # The job queue's line for this run, shown while the queue lists it.
-        self._queue_row = _queue_row(self, experiment, "run", run_id)
+        self._queue_row = run_row(self, experiment, "run", run_id)
         self._layout.addWidget(self._queue_row)
         from detail.storage import runs as runs_store
 
@@ -6681,7 +6637,7 @@ class RunDetailPage(QWidget):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel run")
             cancel.clicked.connect(self._cancel)
-            self._queue_row.govern_cancel(cancel)
+            self._queue_row.hide_until_started(cancel)
             self._add(cancel)
         else:
             # Every recording that isn't complete — failed, cancelled, or never launched
@@ -7236,7 +7192,7 @@ class _FitDetailPage(QWidget):
         self._queue_row: QueueRunRow | None = None
         queued_as = self._queue_run()
         if queued_as is not None:
-            self._queue_row = _queue_row(self, self._experiment, *queued_as)
+            self._queue_row = run_row(self, self._experiment, *queued_as)
             self._layout.addWidget(self._queue_row)
         self._panel = LiveRunPanel()
         self._panel.set_live(live is not None)
@@ -7421,11 +7377,12 @@ class _FitDetailPage(QWidget):
         and nothing would fail."""
         raise NotImplementedError
 
-    def _govern_cancel(self, button: QPushButton) -> QPushButton:
-        """Hand the page's own cancel button to the queue's line, which greys it while
-        nothing of the run has started (``QueueRunRow.govern_cancel``)."""
+    def _once_started(self, button: QPushButton) -> QPushButton:
+        """Hand a button that acts on a run that goes (Cancel, Stop and keep) to the
+        queue's line, which hides it while the run only waits
+        (``QueueRunRow.hide_until_started``)."""
         if self._queue_row is not None:
-            self._queue_row.govern_cancel(button)
+            self._queue_row.hide_until_started(button)
         return button
 
     def _add_notes(self, kind: str, entry_id: str) -> None:
@@ -7485,7 +7442,7 @@ class DatasetDetailPage(_FitDetailPage):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel dataset")
             cancel.clicked.connect(self._cancel)
-            self._add(self._govern_cancel(cancel))
+            self._add(self._once_started(cancel))
         else:
             delete = QPushButton("Delete dataset")
             delete.clicked.connect(self._delete)
@@ -7626,7 +7583,7 @@ class ExportRunDetailPage(_FitDetailPage):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel export")
             cancel.clicked.connect(self._cancel)
-            self._add(self._govern_cancel(cancel))
+            self._add(self._once_started(cancel))
         else:
             delete = QPushButton("Delete export record")
             delete.clicked.connect(self._delete)
@@ -7728,11 +7685,11 @@ class ModelDetailPage(_FitDetailPage):
                 "The run may take a few minutes to reach that point."
             )
             stop.clicked.connect(self._stop)
-            self._add(stop)
+            self._add(self._once_started(stop))
             cancel = QPushButton("Cancel model")
             cancel.setToolTip("Stop now and discard this training run.")
             cancel.clicked.connect(self._cancel)
-            self._add(self._govern_cancel(cancel))
+            self._add(self._once_started(cancel))
         else:
             if record.get("status") in RESUMABLE_TRAINING_STATUSES:
                 self._resume_btn = QPushButton("Resume training")
@@ -8004,7 +7961,7 @@ class DistillRunDetail(_FitDetailPage):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel distill")
             cancel.clicked.connect(self._cancel)
-            self._add(self._govern_cancel(cancel))
+            self._add(self._once_started(cancel))
         else:
             if record.get("status") in ("failed", "cancelled"):
                 self._resume_btn = QPushButton("Resume distill")
@@ -8720,7 +8677,7 @@ class AnalysisRunDetailPage(_FitDetailPage):
             cancel = QPushButton("Cancel analysis")
             cancel.clicked.connect(self._cancel)
             # After `_live_only`: a button greyed for a snapshot stays greyed for it.
-            self._add(self._govern_cancel(self._live_only(cancel)))
+            self._add(self._once_started(self._live_only(cancel)))
         else:
             delete = QPushButton("Delete analysis")
             delete.clicked.connect(self._delete)

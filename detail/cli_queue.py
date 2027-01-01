@@ -37,19 +37,13 @@ NO_WAIT_HELP = (
 )
 
 
-#: What a command adds to the out-of-memory text: the command that pauses the queue.
-#: The design text says the command line "prints the text with ``detail queue pause``"
-#: and gives no sentence, so this wording is this module's, kept in this one place.
-PAUSE_QUEUE_SENTENCE = 'Run "detail queue pause" to pause the queue.'
-
-
 def gpu_memory_line(error: GpuMemoryError) -> str:
     """What a command says, after ``Error:``, when its model ran out of memory on a GPU
     (§6 *Interactive tools, and running out of GPU memory*): the one text both surfaces
     say (``api.queue.gpu_memory_text``), which names the run of the queue that is using
-    that GPU when one is, then :data:`PAUSE_QUEUE_SENTENCE`."""
-    text = gpu_memory_text(error.gpu_index, gpu_memory_holder(error.gpu_index))
-    return f"{text} {PAUSE_QUEUE_SENTENCE}"
+    that GPU when one is, and the command that pauses the queue."""
+    holder = gpu_memory_holder(error.gpu_index)
+    return gpu_memory_text(error.gpu_index, holder, for_command=True)
 
 
 def no_wait_option(command: Callable) -> Callable:

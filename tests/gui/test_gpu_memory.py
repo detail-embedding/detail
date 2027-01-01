@@ -4,8 +4,8 @@ memory*; §15, the table **In the app**).
 
 The prompt test, Quick segment and the keypoint test run a model in the app's own
 process, beside whatever the queue runs. When that model does not fit, the window names
-the run of the queue that is on the GPU and offers **Pause queue**, **Choose another
-GPU** and **Close**.
+the run of the queue that is on the GPU and offers **Pause queue**, a list of
+the other GPUs with **Run again**, and **Close**.
 
 **The classes these hold.**
 
@@ -39,7 +39,7 @@ pytest.importorskip("PyQt6")
 
 from PyQt6.QtCore import Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
-from PyQt6.QtWidgets import QCheckBox  # noqa: E402
+from PyQt6.QtWidgets import QComboBox  # noqa: E402
 from PyQt6.QtWidgets import QDialog  # noqa: E402
 from PyQt6.QtWidgets import QLabel  # noqa: E402
 from PyQt6.QtWidgets import QPushButton  # noqa: E402
@@ -49,7 +49,6 @@ from detail.api.queue import Queue  # noqa: E402
 from detail.configs.compute import ComputeChoice  # noqa: E402
 from detail.core import gpu_state  # noqa: E402
 from detail.core import gpus  # noqa: E402
-from detail.core import utils  # noqa: E402
 from detail.core.dataclasses import ComputeTarget  # noqa: E402
 from detail.core.errors import GpuMemoryError  # noqa: E402
 from detail.core.errors import QueueRefusedError  # noqa: E402
@@ -61,14 +60,11 @@ from detail.gui import pages as gui_pages  # noqa: E402
 from detail.gui import preview as preview_gui  # noqa: E402
 from detail.gui import refusals  # noqa: E402
 from detail.gui import run_queue  # noqa: E402
-from detail.gui._pydantic_form import field_meta  # noqa: E402
 from detail.gui.compute_target import ComputeTargetRow  # noqa: E402
-from detail.gui.compute_target import GpuChoice  # noqa: E402
 from detail.gui.compute_target import share_gpu_reading  # noqa: E402
 from detail.gui.gpu_memory import GpuMemoryDialog  # noqa: E402
 from detail.storage import locations  # noqa: E402
 from tests import gpu_memory  # noqa: E402
-from tests import gpu_readings  # noqa: E402
 from tests import queue_stand_in  # noqa: E402
 from tests import waits  # noqa: E402
 from tests.experiments import write_video  # noqa: E402
@@ -141,23 +137,10 @@ def _button(dialog: GpuMemoryDialog, text: str) -> QPushButton:
     return button
 
 
-def _boxes(dialog: GpuMemoryDialog) -> list[str]:
-    (choice,) = dialog.findChildren(GpuChoice)
-    return [box.text() for box in choice.findChildren(QCheckBox)]
-
-
-def _tick(dialog: GpuMemoryDialog, *texts: str) -> None:
-    """Leave exactly the tick boxes named ticked, by clicking as a user would."""
-    (choice,) = dialog.findChildren(GpuChoice)
-    for box in choice.findChildren(QCheckBox):
-        if box.isChecked() != (box.text() in texts):
-            box.click()
-
-
-def _choose(qapp, dialog: GpuMemoryDialog) -> None:
-    """Click Choose another GPU and wait for the GPUs to be shown."""
-    _button(dialog, "Choose another GPU").click()
-    drain_until(qapp, _button(dialog, "OK").isVisible)
+def _list(dialog: GpuMemoryDialog) -> QComboBox:
+    """The list of the other GPUs."""
+    (listed,) = dialog.findChildren(QComboBox)
+    return listed
 
 
 def _spy_on_pause(monkeypatch, *, refuses: BaseException | None = None, gate=None):
@@ -178,28 +161,34 @@ def _spy_on_pause(monkeypatch, *, refuses: BaseException | None = None, gate=Non
 # --------------------------------------------------------------------------- #
 # what the window says, and what it offers
 # --------------------------------------------------------------------------- #
-def test_with_a_run_on_the_gpu_the_window_names_it_and_offers_all_three(
+def test_with_a_run_on_the_gpu_the_window_names_it_and_offers_both_ways_out(
     qapp, monkeypatch, tmp_path
 ):
+    """The other GPUs are listed at once, the free one picked; the GPU that ran out is
+    not among them."""
     dialog = _shown(
         qapp,
         GpuMemoryDialog(
             gpu_memory.TOOL_GPU,
             gpu_memory.a_holder(),
             _three_gpus(monkeypatch, tmp_path),
+            gpu_memory.FREE_GPU,
         ),
     )
     assert dialog.windowTitle() == "Out of GPU memory"
     assert _text(dialog) == WITH_A_RUN
     assert [b.text() for b in dialog.findChildren(QPushButton) if b.isVisible()] == [
+        "Run again",
         "Pause queue",
-        "Choose another GPU",
         "Close",
     ]
     assert _button(dialog, "Pause queue").isEnabled()
-    assert _button(dialog, "Choose another GPU").isEnabled()
-    # The GPUs are not shown, and nothing is chosen, until Choose another GPU.
-    assert not dialog.findChild(GpuChoice).isVisible()
+    listed = _list(dialog)
+    assert [listed.itemText(i) for i in range(listed.count())] == [
+        f"GPU 0 · {A6000}",
+        f"GPU 2 · {A6000}",
+    ]
+    assert listed.currentText() == f"GPU 2 · {A6000}"
     assert dialog.chosen_gpu is None
     _save(dialog, "gpu_memory_with_a_run")
     dialog.close()
@@ -216,25 +205,15 @@ def test_with_no_run_on_the_gpu_the_second_sentence_and_pause_queue_go(
     assert _text(dialog) == WITHOUT_A_RUN
     pause = _button(dialog, "Pause queue")
     assert not pause.isEnabled() and pause.toolTip() == NO_RUN_ON_IT
-    assert _button(dialog, "Choose another GPU").isEnabled()
+    assert _button(dialog, "Run again").isEnabled()
     _save(dialog, "gpu_memory_without_a_run")
-    dialog.close()
-
-
-def test_on_a_computer_with_one_gpu_there_is_no_other_to_choose(qapp):
-    dialog = _shown(
-        qapp, GpuMemoryDialog(gpu_memory.TOOL_GPU, gpu_memory.a_holder(), _one_gpu())
-    )
-    choose = _button(dialog, "Choose another GPU")
-    assert not choose.isEnabled() and choose.toolTip() == NO_OTHER_GPU
-    assert _button(dialog, "Pause queue").isEnabled()
-    _save(dialog, "gpu_memory_one_gpu_only")
     dialog.close()
 
 
 @pytest.mark.parametrize(
     "reading, reason",
     [
+        (None, NO_OTHER_GPU),  # one GPU, the one that ran out
         (GpuReading(GpuReadingState.UNREADABLE, error="GPU is lost"), "GPU is lost"),
         (
             GpuReading(GpuReadingState.NONE, error=gpu_state.NO_DRIVER_LIBRARY),
@@ -242,16 +221,23 @@ def test_on_a_computer_with_one_gpu_there_is_no_other_to_choose(qapp):
         ),
         (GpuReading(GpuReadingState.UNREADABLE, error=None), NO_OTHER_GPU),
     ],
-    ids=["unreadable", "no driver library", "unreadable, no reason"],
+    ids=["one GPU", "unreadable", "no driver library", "unreadable, no reason"],
 )
-def test_gpus_that_could_not_be_read_grey_the_choice_with_the_readings_reason(
-    qapp, reading, reason
-):
-    """No GPU can be offered by number. The reason is the one a form's GPUs row gives
-    for the same reading, never a claim that the computer has one GPU."""
-    dialog = _shown(qapp, GpuMemoryDialog(gpu_memory.TOOL_GPU, None, reading))
-    choose = _button(dialog, "Choose another GPU")
-    assert not choose.isEnabled() and choose.toolTip() == reason
+def test_with_no_other_gpu_to_list_the_window_says_why(qapp, reading, reason):
+    """The reason is the one a form's GPUs row gives for the same reading, never a claim
+    that the computer has one GPU when its GPUs could not be read."""
+    dialog = _shown(
+        qapp,
+        GpuMemoryDialog(
+            gpu_memory.TOOL_GPU, gpu_memory.a_holder(), reading or _one_gpu()
+        ),
+    )
+    assert dialog.findChildren(QComboBox) == []
+    assert "Run again" not in [b.text() for b in dialog.findChildren(QPushButton)]
+    assert reason in [
+        label.text() for label in dialog.findChildren(QLabel) if label.isVisible()
+    ]
+    assert _button(dialog, "Pause queue").isEnabled()
     dialog.close()
 
 
@@ -354,158 +340,39 @@ def test_a_close_while_the_pause_waits_keeps_the_window_until_the_answer(
 
 
 # --------------------------------------------------------------------------- #
-# Choose another GPU
+# another GPU
 # --------------------------------------------------------------------------- #
-def _spy_on_the_pick(monkeypatch) -> list[tuple]:
-    """``utils.pick_free_gpu``, at its point of use: the thread of each call, and the
-    GPUs it was asked to pick among."""
-    calls: list[tuple] = []
-    real = utils.pick_free_gpu
-
-    def pick(own_pids, *, among=None):
-        calls.append(
-            (threading.current_thread(), None if among is None else list(among))
-        )
-        return real(own_pids, among=among)
-
-    monkeypatch.setattr(gpus.utils, "pick_free_gpu", pick)
-    return calls
-
-
-def test_choose_another_gpu_offers_the_others_with_the_free_one_ticked(
-    qapp, monkeypatch, tmp_path
-):
-    """The GPU that ran out is not offered. Of the other two, GPU 0 is nearly full, so
-    ``pick_free_gpu``'s answer is GPU 2: ticked because it was the answer, and it is
-    not the first of the two. The pick asks the GPU driver, so it runs off the UI
-    thread."""
+@pytest.mark.parametrize("free, picked", [(2, 2), (0, 0), (None, 0)])
+def test_run_again_gives_back_the_gpu_picked(qapp, monkeypatch, tmp_path, free, picked):
+    """With no answer of which is free, the first of the others: never the GPU that ran
+    out."""
     reading = _three_gpus(monkeypatch, tmp_path)
-    calls = _spy_on_the_pick(monkeypatch)
-    dialog = _shown(qapp, GpuMemoryDialog(gpu_memory.TOOL_GPU, None, reading))
-    _choose(qapp, dialog)
-    assert len(calls) == 1
-    assert calls[0][0] is not threading.main_thread()
-    assert calls[0][1] == [0, 2]
-    assert _boxes(dialog) == [
-        "Any free GPU",
-        f"GPU 0 · {A6000}",
-        f"GPU 2 · {A6000}",
-    ]
-    (choice,) = dialog.findChildren(GpuChoice)
-    assert choice.isVisible() and choice.value() == [gpu_memory.FREE_GPU]
-    # The row is the GPUs row of every form: the model's label and help.
-    meta = field_meta(ComputeChoice, "gpus")
-    assert f"{meta['label']}:" in [
-        label.text() for label in dialog.findChildren(QLabel) if label.isVisible()
-    ]
-    assert choice.toolTip() == meta["help"]
-    _save(dialog, "gpu_memory_choosing")
-    _button(dialog, "OK").click()
+    dialog = _shown(qapp, GpuMemoryDialog(gpu_memory.TOOL_GPU, None, reading, free))
+    assert _list(dialog).currentData() == picked
+    _button(dialog, "Run again").click()
     assert dialog.result() == QDialog.DialogCode.Accepted
-    assert dialog.chosen_gpu == gpu_memory.FREE_GPU
+    assert dialog.chosen_gpu == picked
 
 
-@pytest.mark.parametrize(
-    "ticked, chosen",
-    [
-        ((f"GPU 0 · {A6000}",), 0),
-        ((f"GPU 2 · {A6000}",), 2),
-        # A tool runs on one GPU: the lowest-numbered of several, as a tool given
-        # several uses.
-        ((f"GPU 0 · {A6000}", f"GPU 2 · {A6000}"), 0),
-        # Any free GPU of the others: the one the pick answered, never the GPU that
-        # ran out.
-        (("Any free GPU",), gpu_memory.FREE_GPU),
-    ],
-    ids=["one", "the other", "both", "any free GPU"],
-)
-def test_ok_gives_back_one_gpu_whatever_is_ticked(
-    qapp, monkeypatch, tmp_path, ticked, chosen
-):
+def test_another_gpu_can_be_picked_in_the_list(qapp, monkeypatch, tmp_path):
     reading = _three_gpus(monkeypatch, tmp_path)
-    dialog = _shown(qapp, GpuMemoryDialog(gpu_memory.TOOL_GPU, None, reading))
-    _choose(qapp, dialog)
-    _tick(dialog, *ticked)
-    _button(dialog, "OK").click()
-    assert dialog.chosen_gpu == chosen
-    assert dialog.chosen_gpu != gpu_memory.TOOL_GPU
-
-
-def test_a_pick_with_no_answer_still_gives_back_another_gpu(
-    qapp, monkeypatch, tmp_path
-):
-    """The GPUs could be read when the window opened and not when the pick was made:
-    nothing is ticked but Any free GPU, and OK still names a GPU that is not the one
-    that ran out."""
-    reading = _three_gpus(monkeypatch, tmp_path)
-    dialog = _shown(qapp, GpuMemoryDialog(gpu_memory.TOOL_GPU, None, reading))
-    monkeypatch.setattr(gpus.utils, "pick_free_gpu", lambda own, *, among=None: None)
-    _choose(qapp, dialog)
-    assert dialog.findChild(GpuChoice).value() == "any"
-    _button(dialog, "OK").click()
+    dialog = _shown(qapp, GpuMemoryDialog(gpu_memory.TOOL_GPU, None, reading, 2))
+    _list(dialog).setCurrentText(f"GPU 0 · {A6000}")
+    _button(dialog, "Run again").click()
     assert dialog.chosen_gpu == 0
-
-
-def test_on_a_computer_with_eight_gpus_the_window_grows_and_nothing_is_cut(
-    qapp, monkeypatch, tmp_path
-):
-    """Seven other GPUs do not fit on one line. The tick boxes wrap, the window grows
-    to hold every line, and no box, nor OK, nor the window's buttons is cut or covered:
-    looked at once the GPUs are shown, which is when the window changes size."""
-    gpu_readings.use(
-        monkeypatch, tmp_path, *(gpu_readings.gpu(index) for index in range(8))
-    )
-    dialog = _shown(
-        qapp,
-        GpuMemoryDialog(
-            gpu_memory.TOOL_GPU, gpu_memory.a_holder(), gpu_state.read_gpus()
-        ),
-    )
-    before = dialog.height()
-    _choose(qapp, dialog)
-    waits.until(qapp, lambda: dialog.height() > before, "the window growing")
-    (choice,) = dialog.findChildren(GpuChoice)
-    boxes = choice.findChildren(QCheckBox)
-    assert [box.text() for box in boxes] == ["Any free GPU"] + [
-        f"GPU {index} · {A6000}" for index in (0, 2, 3, 4, 5, 6, 7)
-    ]
-    assert len({box.y() for box in boxes}) > 1  # they wrapped
-    for box in boxes:
-        assert box.isVisible() and choice.rect().contains(box.geometry()), box.text()
-        assert box.width() >= box.sizeHint().width(), box.text()
-    for a in boxes:
-        for b in boxes:
-            assert a is b or not a.geometry().intersects(b.geometry())
-    # Nothing of the body is under the window's buttons or behind a scroll bar.
-    whole = dialog.rect()
-    for widget in [choice, *dialog.findChildren(QPushButton)]:
-        top_left = widget.mapTo(dialog, widget.rect().topLeft())
-        bottom_right = widget.mapTo(dialog, widget.rect().bottomRight())
-        assert whole.contains(top_left) and whole.contains(bottom_right), widget
-    row_bottom = choice.mapTo(dialog, choice.rect().bottomLeft()).y()
-    buttons_top = (
-        _button(dialog, "Close")
-        .mapTo(dialog, _button(dialog, "Close").rect().topLeft())
-        .y()
-    )
-    assert row_bottom < buttons_top
-    _save(dialog, "gpu_memory_eight_gpus")
-    dialog.close()
 
 
 def test_closing_the_window_chooses_nothing(qapp, monkeypatch, tmp_path):
     reading = _three_gpus(monkeypatch, tmp_path)
-    dialog = _shown(qapp, GpuMemoryDialog(gpu_memory.TOOL_GPU, None, reading))
-    _choose(qapp, dialog)
+    dialog = _shown(qapp, GpuMemoryDialog(gpu_memory.TOOL_GPU, None, reading, 2))
     _button(dialog, "Close").click()
     assert dialog.result() == QDialog.DialogCode.Rejected
     assert dialog.chosen_gpu is None
 
 
 def test_enter_never_pauses_the_queue(qapp, monkeypatch, tmp_path):
-    """A window that opens over a tool the user was typing in. Enter is Close until the
-    GPUs are shown, and OK after: it is never Pause queue, which stops every run's next
-    piece."""
+    """A window that opens over a tool the user was typing in. Enter is Close: it is
+    never Pause queue, which stops every run's next piece."""
     threads = _spy_on_pause(monkeypatch)
     reading = _three_gpus(monkeypatch, tmp_path)
     dialog = GpuMemoryDialog(gpu_memory.TOOL_GPU, gpu_memory.a_holder(), reading)
@@ -531,23 +398,14 @@ def test_enter_never_pauses_the_queue(qapp, monkeypatch, tmp_path):
     assert threads == []
     assert focused.result() == QDialog.DialogCode.Rejected and not focused.isVisible()
 
-    again = GpuMemoryDialog(gpu_memory.TOOL_GPU, gpu_memory.a_holder(), reading)
-    again.setModal(True)
-    _shown(qapp, again)
-    _choose(qapp, again)
-    QTest.keyClick(again, Qt.Key.Key_Return)
-    drain_busy_calls(qapp)
-    assert threads == []
-    assert again.chosen_gpu == gpu_memory.FREE_GPU
-
 
 # --------------------------------------------------------------------------- #
 # the opener: nothing of the queue or the GPUs is asked on the UI thread
 # --------------------------------------------------------------------------- #
 class _Opened:
     """Stands in for ``GpuMemoryDialog.exec``: keeps each window that was opened, and
-    answers it as ``answer`` says (``"close"``, or ``"choose"`` for Choose another GPU
-    then OK on what is ticked)."""
+    answers it as ``answer`` says (``"close"``, or ``"choose"`` for Run again on the
+    GPU that is picked)."""
 
     def __init__(self, qapp, monkeypatch, answer: str = "close") -> None:
         self.windows: list[GpuMemoryDialog] = []
@@ -560,8 +418,7 @@ class _Opened:
             opened.texts.append(_text(dialog))
             dialog.show()
             if answer == "choose":
-                _choose(qapp, dialog)
-                _button(dialog, "OK").click()
+                _button(dialog, "Run again").click()
             else:
                 _button(dialog, "Close").click()
             return int(dialog.result())
@@ -678,7 +535,7 @@ def test_a_prompt_test_that_runs_out_opens_the_window_and_runs_on_the_gpu_chosen
 ):
     """**Run prompt test** on a GPU a queued run fills. The model's own error says
     "GPU 0", PyTorch's number: the window names GPU 1 and the run that is on it.
-    Choose another GPU, OK: the test runs again on GPU 2 and its results are shown.
+    Run again, on the GPU picked: the test runs on GPU 2 and its results are shown.
     The window keeps that GPU for its next test."""
     _three_gpus(monkeypatch, tmp_path)
     loaded_on = gpu_memory.detection_model(
@@ -873,7 +730,7 @@ def _quick_segment_page(qapp, monkeypatch, tmp_path, on_launched):
 def test_quick_segment_that_runs_out_opens_the_window_and_runs_on_the_gpu_chosen(
     qapp, monkeypatch, tmp_path, at
 ):
-    """**Run** on a GPU a queued run fills. Choose another GPU, OK: the tool runs
+    """**Run** on a GPU a queued run fills. Run again: the tool runs
     again on GPU 2, the form's GPUs row is ticked to match, and the run that worked is
     the one opened. The run that ran out stays saved as failed, with the library's own
     text, as before."""
