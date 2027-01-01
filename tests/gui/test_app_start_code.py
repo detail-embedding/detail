@@ -124,7 +124,7 @@ def test_hello_and_bye_are_one_request_each_off_the_ui_thread_and_start_no_sched
     entry._say_bye()  # returns once the bye is written
     assert queue_files.requests() == [
         {"kind": "hello", "body": _this_process("app")},
-        {"kind": "bye", "body": _this_process("app")},
+        {"kind": "bye", "body": {"pid": os.getpid()}},
     ]
     assert wrote_on == [("hello", True), ("bye", True)]
     # Neither started a scheduler, and neither waited for one: the files are still
