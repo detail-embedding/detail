@@ -12,10 +12,10 @@ move, a remove, the one setting, and a cancel.
 
 **Three sentences are made here and nowhere else**, so that the command line and the
 app say the same words: what an interactive tool says when it runs out of GPU memory
-(:func:`gpu_memory_text`), the question before Start anyway (:func:`start_anyway_offer`),
-and the question before Remove from queue (:func:`remove_question`). Whether Start anyway
-and Remove apply, and why not, are ``storage/queue_store.py``'s, which the scheduler
-refuses by.
+(:func:`gpu_memory_text`, with the run it names from :func:`gpu_memory_holder`), the
+question before Start anyway (:func:`start_anyway_offer`), and the question before
+Remove from queue (:func:`remove_question`). Whether Start anyway and Remove apply, and
+why not, are ``storage/queue_store.py``'s, which the scheduler refuses by.
 
 **"The queue lists this run"** is :meth:`Queue.find`, everywhere: reconcile, the attach
 backstops, a handle's ``waiting``. It also finds a run whose ``add`` no scheduler has
@@ -1321,7 +1321,9 @@ def _undo_launch(experiment: "Experiment", raw: Mapping) -> None:
 # --------------------------------------------------------------------------- #
 # three sentences, each made here and nowhere else
 # --------------------------------------------------------------------------- #
-def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
+def gpu_memory_text(
+    gpu_index: int, holder: QueueEntry | None, *, for_command: bool = False
+) -> str:
     """What an interactive tool says when it runs out of memory on a GPU
     (``DESIGN_PLAN.md`` §6 *Interactive tools, and running out of GPU memory*).
 
@@ -1329,11 +1331,14 @@ def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
         gpu_index: The GPU's number, as ``nvidia-smi`` shows it.
         holder: The run of the queue that is on that GPU (:meth:`Queue.gpu_holder`),
             or ``None`` when none is: the memory is another program's.
+        for_command: The command line's text, which names ``detail queue pause``, in
+            place of the app's.
 
     Returns:
         The sentence. With no ``holder`` it names no run.
     """
     text = f"GPU {gpu_index} ran out of memory."
+    after = ""
     if holder is not None:
         steps = [step for step in holder.steps if step.state != "done"]
         step = steps[0] if steps else (holder.steps[0] if holder.steps else None)
@@ -1342,7 +1347,32 @@ def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
             f" It is also being used by {module} {holder.run_id} in "
             f"{holder.experiment_name}."
         )
-    return f"{text} Pause the queue, or choose another GPU."
+        after = " The GPU is free once the running work finishes."
+    how = ' ("detail queue pause")' if for_command else ""
+    return f"{text} Pause the queue{how}, or choose another GPU.{after}"
+
+
+def gpu_memory_holder(gpu_index: int) -> QueueEntry | None:
+    """The run of the queue that is on the GPU an interactive tool ran out of memory
+    on: what both surfaces hand :func:`gpu_memory_text` for a
+    :class:`~detail.core.errors.GpuMemoryError` (its ``gpu_index``).
+
+    **A queue that cannot be read costs the message its second sentence, never the
+    message.** The tool has already failed, and that is what its user has to be told:
+    a queue file that cannot be read, or a queue folder that cannot be named, is
+    answered like a GPU no run of the queue is on.
+
+    Args:
+        gpu_index: The GPU's number, as ``nvidia-smi`` shows it.
+
+    Returns:
+        :meth:`Queue.gpu_holder` of this computer's queue, or ``None`` when the queue
+        cannot be read.
+    """
+    try:
+        return Queue.local().gpu_holder(gpu_index)
+    except (*queue_store.CANNOT_READ, experiment_lock.ComputerIdError):
+        return None
 
 
 @dataclass(frozen=True)

@@ -95,6 +95,28 @@ the same words: `start_anyway_offer` (its `question`, and the GPU it is about) b
 
 ::: detail.api.queue.remove_question
 
+A prompt test, a keypoint test and a tool run are not queued: they run at once, in your own
+process, beside queued runs. When their model runs out of memory on an NVIDIA GPU,
+`Recording.run_prompt_test`, `Experiment.test_keypoints` and `detail.api.tools.run_tool` raise
+`GpuMemoryError`, which carries the GPU's number as `nvidia-smi` shows it; PyTorch's own error
+is its cause. `Queue.gpu_holder` says which queued run is on that GPU, and `gpu_memory_text` is
+the sentence the app and the command line say of it.
+
+```python
+from detail.api.queue import Queue, gpu_memory_text
+from detail.core.errors import GpuMemoryError
+
+try:
+    results = recording.run_prompt_test("sam3", prompts, n_sample_frames=6)
+except GpuMemoryError as error:
+    holder = Queue.local().gpu_holder(error.gpu_index)   # the queued run on that GPU, or None
+    print(gpu_memory_text(error.gpu_index, holder))
+```
+
+::: detail.core.errors.GpuMemoryError
+
+::: detail.api.queue.gpu_memory_text
+
 ## Machine-global catalogs
 
 These take no experiment: the model catalog is per machine, and a tool run is saved outside any

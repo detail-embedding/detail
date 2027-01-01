@@ -1672,9 +1672,10 @@ def test_the_out_of_memory_text_names_the_run_on_the_gpu_or_leaves_it_out(experi
     holder = Queue.local().gpu_holder(1)
     assert api_queue.gpu_memory_text(1, holder) == (
         "GPU 1 ran out of memory. It is also being used by detection run_014 in "
-        "open_field. Pause the queue, or choose another GPU."
+        "open_field. Pause the queue, or choose another GPU. The GPU is free once the "
+        "running work finishes."
     )
-    # The memory is another program's: the second sentence is gone.
+    # The memory is another program's: the sentences about the run are gone.
     assert api_queue.gpu_memory_text(0, Queue.local().gpu_holder(0)) == (
         "GPU 0 ran out of memory. Pause the queue, or choose another GPU."
     )

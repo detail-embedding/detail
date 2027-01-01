@@ -43,7 +43,9 @@ detail/
 │   │                     # removed), TEMPORAL_CLUSTER_METHODS, TOOLS, CHECKS, STREAM_CONSUMERS;
 │   │                     # MODEL_REGISTRIES makes the three model dicts one model-id namespace
 │   ├── errors.py         # UserInputError: an ordinary input mistake, shown by the CLI root
-│   │                     # as one `Error:` line (cli.USER_ERRORS) and by GUI dialogs
+│   │                     # as one `Error:` line (cli.USER_ERRORS) and by GUI dialogs;
+│   │                     # GpuMemoryError: an interactive tool's model ran out of memory on a
+│   │                     # GPU, with the GPU's number; the one type both surfaces catch
 │   ├── records.py        # the record doorway (DESIGN_PLAN §2): read_record / write_record /
 │   │                     # update_record for every YAML and JSON file Detail owns; checks and
 │   │                     # writes the format's number. Reached as storage/records.py
@@ -69,7 +71,11 @@ detail/
 │   ├── gpus.py           # the one place that builds and reads a process's given GPUs
 │   │                     # (CUDA_VISIBLE_DEVICES and DETAIL_GPUS): grant_env, given_gpus,
 │   │                     # devices_for (a job's own CUDA device numbers), pin_child; and back,
-│   │                     # recorded_number / shown_device (what a record and a person read)
+│   │                     # recorded_number / shown_device (what a record and a person read).
+│   │                     # GpuMemoryGuard: around an interactive tool's model calls, THE one
+│   │                     # place PyTorch's out-of-memory error is told, by its type, and
+│   │                     # raised as GpuMemoryError with the number nvidia-smi shows.
+│   │                     # pick_free_gpu_among: the free GPU among some, for such a tool
 │   ├── installed.py      # is_importable: the one package probe; re-reads .pth files on a
 │   │                     # miss so an editable install made with the app open is seen;
 │   │                     # torch_reinstall_command: the one PyTorch reinstall, with the
@@ -432,9 +438,10 @@ detail/
 │   │                     # what "the queue lists this run" means to reconcile, the attach
 │   │                     # backstops and a handle's `waiting`; readers_of is what every delete
 │   │                     # asks first. THE one place of three sentences both surfaces say:
-│   │                     # gpu_memory_text, start_anyway_offer (the question and
-│   │                     # the GPU it is about) and remove_question. listed_runs is the one
-│   │                     # read of the queue a listing of many runs makes
+│   │                     # gpu_memory_text (the run it names from gpu_memory_holder),
+│   │                     # start_anyway_offer (the question and the GPU it is about) and
+│   │                     # remove_question. listed_runs is the one read of the queue a
+│   │                     # listing of many runs makes
 │   ├── tools.py          # experiment-free Tools API (§27): list_tools / run_tool / list|read|delete_tool_run
 │   ├── skeletons.py      # §26: the skeleton library (presets + sk_NN), dependents by live search
 │   ├── keypoints.py      # §26: example sets (a skeleton copied from the library + the frames
@@ -457,7 +464,8 @@ detail/
 ├── cli_queue.py          # §15 *The job queue in the API, the CLI and the app*: `--no-wait`, one option
 │                         # and one help text for the commands that queue a run; interactive_tool,
 │                         # the one context manager through which a command that runs a model in
-│                         # its own process says hello and bye to the queue
+│                         # its own process says hello and bye to the queue, and prints its one
+│                         # `Error:` line when that model runs out of GPU memory (gpu_memory_line)
 ├── cli_keypoints.py      # §26: the `keypoints` command group, registered on cli.py's root
 │                         # group — its own module so the keypoint work never edits one region of cli.py
 ├── cli_numbers.py        # the finite float option types every float option in cli*.py uses
@@ -526,8 +534,9 @@ detail/
     ├── start_from.py     # defaults / a shipped baseline / a previous run
     ├── model_availability.py  # apply_availability + selected_model_id
     ├── compute_target.py # ComputeTargetRow: the Backend row and the GPUs row (GpuChoice: Any
-    │                     # free GPU, or a tick box per GPU of the reading); share_gpu_reading:
-    │                     # one reading of the computer's GPUs per window, off the UI thread
+    │                     # free GPU, or a tick box per GPU of the reading, but those it is
+    │                     # told to leave out); share_gpu_reading: one reading of the
+    │                     # computer's GPUs per window, off the UI thread
     ├── grip_splitter.py  # GripSplitter: visible painted grips, remembered splits (no QSS)
     ├── keypoint_run_preview.py  # §26: KeypointDetectRunPreview — the detection viewer with every pose
     │                     # drawn; KeypointTrackRunPreview — the tracking viewer with each subject's
@@ -541,6 +550,10 @@ detail/
     ├── run_queue.py      # QueueRunRow: the queue's line on a run's page while the run waits (why,
     │                     # and its place), with Remove from queue and Pause; it greys the page's
     │                     # own cancel button (govern_cancel). QUEUE_POLL_S, also the queue screen's
+    ├── gpu_memory.py     # GpuMemoryDialog: an interactive tool ran out of GPU memory; which run
+    │                     # of the queue is using that GPU, Pause queue, a list of the others.
+    │                     # offer: what the prompt test, the keypoint test and Quick segment
+    │                     # call with the tool's GpuMemoryError; it reads off the UI thread
     ├── launch.py         # LaunchWindow: THE one launch window (LaunchRunDialog and
     │                     # LaunchAnalysisDialog state only what differs by family);
     │                     # launch_in_background, how every window that closes on its run starts it

@@ -277,6 +277,22 @@ def test_set_value_ticks_the_gpus_named_and_leaves_out_one_not_listed(qapp):
     assert choice.value() == "any"
 
 
+def test_a_row_can_be_told_to_tick_one_gpu_and_no_other(qapp):
+    """What **Run again** does to the form of the tool that ran out of GPU
+    memory: the row shows where the tool runs now. A GPU the row does not list leaves
+    it as it was."""
+    _host, _form, row = _row_in_a_form()
+    row.set_reading(TWO_GPUS)
+    row.backend.setCurrentText("cuda")
+    assert row.compute_target() == ANY_FREE_GPU
+    row.choose_gpu(1)
+    assert row.compute_target() == ComputeTarget("cuda", [1], None, None)
+    row.choose_gpu(0)
+    assert row.compute_target() == ComputeTarget("cuda", [0], None, None)
+    row.choose_gpu(7)
+    assert row.compute_target() == ComputeTarget("cuda", [0], None, None)
+
+
 def test_a_new_reading_keeps_the_ticks_of_the_gpus_it_still_lists(qapp):
     choice = GpuChoice()
     choice.set_reading(TWO_GPUS)

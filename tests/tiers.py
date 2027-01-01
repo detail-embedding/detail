@@ -260,6 +260,9 @@ GUARD_FILES = frozenset(
         # Every GPU list goes through the one reading of the computer's GPUs, and only
         # core/gpus.py writes CUDA_VISIBLE_DEVICES (#283).
         "tests/core/test_gpu_numbering.py",
+        # An interactive tool's out-of-GPU-memory failure is told by the library's error
+        # type, never by words in a message, and names the GPU as nvidia-smi does.
+        "tests/core/test_gpu_memory.py",
         # No module reads a recording's run lists or streams past the per-entry check.
         "tests/storage/test_run_list_readers.py",
         # The Release notes page opens with Detail's version number, and the number's three
@@ -600,6 +603,11 @@ UNIT_EXEMPTIONS = {
     "tests/api/test_export_estimates.py": "cv2.VideoWriter writes one 30-frame 64x64 stub "
     "clip so the video estimate times real frames — 6.3 s for the 34-test file on the macOS "
     "box, the rest of which is no-video estimates",
+    "tests/core/test_gpu_memory.py": "imports torch for one thing: the class PyTorch raises "
+    "when a CUDA device is out of memory. The code under test tells that failure by its "
+    "type, so a look-alike class would test nothing. No model, no tensor and no device; "
+    "about 3 s for the import, once for a process, which the unit tier already pays "
+    "wherever a test asks whether CUDA is available",
     "tests/core/test_utils.py": "one `python -c` stand-in that runs the check of a listed "
     "GPU and proves it imports no torch, which only a fresh interpreter can (#283); no "
     "workload, 0.3 s for that test and about 1 s for the file",

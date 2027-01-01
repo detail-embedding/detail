@@ -130,7 +130,10 @@ from detail.core.dataclasses import (
     CheckStatus,
 )
 from detail.core.errors import CodeChangedError
+from detail.core.errors import GpuMemoryError
 from detail.gui import cuda_doctor
+from detail.gui import gpu_memory
+from detail.gui.compute_target import ComputeTargetRow
 from detail.gui import modules as _gui_modules  # noqa: F401 — registers module UIs
 from detail.gui import preview_jobs
 from detail.gui import readiness_guide
@@ -1768,6 +1771,7 @@ class ToolRunPage(QWidget):
         self._on_launched = on_launched
         self._on_open_run = on_open_run
         self._worker = None
+        self._started_with: dict = {}  # the config of the last run started
         info = next(t for t in api_tools.list_tools() if t.tool_id == tool_id)
         layout = QVBoxLayout(self)
         layout.addWidget(_heading(info.label))
@@ -1831,7 +1835,11 @@ class ToolRunPage(QWidget):
             confirm = QMessageBox.question(self, "Long video", over)
             if confirm != QMessageBox.StandardButton.Yes:
                 return
-        config = self._config.config()
+        self._run_tool(self._config.config())
+
+    def _run_tool(self, config: dict) -> None:
+        """Run the tool on ``config``, off the UI thread, with its bar and Stop."""
+        self._started_with = config
         self._run_btn.setEnabled(False)
         self._stop_btn.setVisible(True)
         self._stop_btn.setEnabled(True)
@@ -1875,7 +1883,19 @@ class ToolRunPage(QWidget):
 
     def _on_failed(self, exc) -> None:
         self._reset_controls()
+        if isinstance(exc, GpuMemoryError):
+            # Told by the error's type, never by its text: say which run of the queue
+            # is using that GPU, and run again on the GPU chosen there.
+            gpu_memory.offer(self, exc, self._run_on_gpu)
+            return
         QMessageBox.critical(self, "Run failed", str(exc))
+
+    def _run_on_gpu(self, gpu: int) -> None:
+        """Run what just ran out of GPU memory again, on another GPU. The form's GPUs
+        row is ticked to match, so the form shows where the tool runs now."""
+        for row in self._config.findChildren(ComputeTargetRow):
+            row.choose_gpu(gpu)
+        self._run_tool({**self._started_with, "compute": gpu_memory.on_gpu(gpu)})
 
 
 class ToolRunDetailPage(QWidget):

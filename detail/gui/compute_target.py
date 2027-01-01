@@ -82,6 +82,7 @@ class GpuChoice(QWidget):
 
     With no reading yet, and with one that lists no GPU by number (``NONE``,
     ``UNREADABLE``), only ``Any free GPU`` is offered; the reading's reason is beside it.
+
     """
 
     #: The choice changed: by a click, by :meth:`set_value`, or because a reading took
@@ -355,6 +356,14 @@ class ComputeTargetRow(QObject):
             return ComputeTarget("", None, None, None)
         gpus = self.gpus.value() if backend == "cuda" else "any"
         return ComputeChoice(backend=backend, gpus=gpus).to_target(self._supported)
+
+    def choose_gpu(self, gpu_index: int) -> None:
+        """Tick one GPU of the GPUs row, and no other: what **Run again** does
+        to the form of the tool that ran out of GPU memory (``gui/gpu_memory.py``), so
+        the form shows where the tool runs now. A GPU the row does not list leaves the
+        row as it was."""
+        if gpu_index in self.gpus.gpu_numbers():
+            self.gpus.set_value([gpu_index])
 
     def set_reading(self, reading: GpuReading) -> None:
         """Show ``reading``'s GPUs in the GPUs row. On a Mac (``SKIPPED``) the row is

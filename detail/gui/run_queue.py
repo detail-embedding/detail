@@ -79,6 +79,10 @@ REFUSAL_TITLE = "Queue"
 #: While a request waits for the queue's answer: the busy label of a wait, and why every
 #: button of the queue is greyed meanwhile.
 WAITING_FOR_QUEUE = "Waiting for the queue…"
+#: What a window says when it is closed while its request still waits.
+STILL_WAITING = (
+    "Still waiting for the queue to answer. This window closes when it does."
+)
 
 
 def queue_line(entry: QueueEntry) -> str:

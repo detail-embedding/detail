@@ -14,7 +14,8 @@ flag that is not one of the eight, or words its help another way.
 
 **A command that runs a model in its own process says so to the queue**
 (:func:`interactive_tool`; §6 *Interactive tools*). It is here for the same reason: the
-three commands are in the same two modules.
+three commands are in the same two modules. **What such a command prints when its model
+runs out of GPU memory is made here too** (:func:`gpu_memory_line`), once for the three.
 """
 
 import contextlib
@@ -24,6 +25,9 @@ from collections.abc import Iterator
 import click
 
 from detail.api.queue import Queue
+from detail.api.queue import gpu_memory_holder
+from detail.api.queue import gpu_memory_text
+from detail.core.errors import GpuMemoryError
 from detail.storage.experiment_lock import ComputerIdError
 
 #: The help of every ``--no-wait``.
@@ -31,6 +35,15 @@ NO_WAIT_HELP = (
     "Return once the run is queued; it waits and runs without this command. Follow it "
     'with "detail process attach" or "detail queue show".'
 )
+
+
+def gpu_memory_line(error: GpuMemoryError) -> str:
+    """What a command says, after ``Error:``, when its model ran out of memory on a GPU
+    (§6 *Interactive tools, and running out of GPU memory*): the one text both surfaces
+    say (``api.queue.gpu_memory_text``), which names the run of the queue that is using
+    that GPU when one is, and the command that pauses the queue."""
+    holder = gpu_memory_holder(error.gpu_index)
+    return gpu_memory_text(error.gpu_index, holder, for_command=True)
 
 
 def no_wait_option(command: Callable) -> Callable:
@@ -92,11 +105,21 @@ def interactive_tool() -> Iterator[None]:
     a success, and never in place of the tool's own error: the queue drops a process
     that is gone by itself. Nothing is tried twice and nothing waits. Any error other
     than "could not be sent" is a fault in Detail and is raised.
+
+    **A model that ran out of GPU memory ends the command with one ``Error:`` line**
+    (:func:`gpu_memory_line`), also decided here for the three. The model's call raises
+    ``GpuMemoryError``, which carries the GPU's number; a command's own handler lets it
+    through to here.
+
+    Raises:
+        click.ClickException: the block's model ran out of memory on a GPU.
     """
     queue = Queue.local()
     told = _said(lambda: queue.hello("command"), COULD_NOT_SAY_STARTED)
     try:
         yield
+    except GpuMemoryError as exc:
+        raise click.ClickException(gpu_memory_line(exc)) from exc
     finally:
         if told:
             _said(queue.bye, COULD_NOT_SAY_STOPPED)

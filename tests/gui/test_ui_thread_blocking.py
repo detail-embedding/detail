@@ -61,6 +61,11 @@ the quit prompt's second look at the open experiment's records costs what its fi
 (``waiting_ids(``): both are seams. ``tests/gui/test_run_queue.py`` and
 ``tests/gui/test_status_notices.py`` are the behaviour for a waiting run's page and for the
 queue's notice.
+
+The window an interactive tool opens when it runs out of GPU memory asks which run of the
+queue is on the GPU (``gpu_memory_holder(``) and which other GPU is free
+(``pick_free_gpu_among(``, ``pick_free_gpu(``): seams too. ``tests/gui/test_gpu_memory.py``
+is the behaviour.
 """
 
 import re
@@ -250,6 +255,13 @@ _SEAMS = (
     # One reading of the computer's GPUs asks the driver, which can take a while and can
     # hang (#283). A window takes it once, in a `BackgroundCall`.
     "read_gpus(",
+    # The out-of-memory window of an interactive tool (`gui/gpu_memory.py`): which run of
+    # the queue is on the GPU is a read of the queue's file under another name
+    # (`gpu_memory_holder(` does not contain `gpu_holder(`), and the GPU ticked under
+    # Which of the other GPUs is free is a reading of the GPUs, by either of its two names.
+    "gpu_memory_holder(",
+    "pick_free_gpu(",
+    "pick_free_gpu_among(",
     # The question before Remove from queue reads the queue file for its answer.
     "remove_question(",
     # The quit prompt's second look at the open experiment's records, beside `active_ids(`.

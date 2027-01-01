@@ -60,13 +60,10 @@ _ORPHANS_WITH_REASONS = {
     # callers.
     # #286 builds the queue's actions in two parts. The first is the API: the rest of
     # `Queue`, the sentences both surfaces say, and the listing. The second is the
-    # `detail queue` commands, which call the Start anyway question and its figures. What
-    # is left here waits for the app (#287). Whoever wires one takes its line out.
-    "gpu_memory_text": "the out-of-memory sentence of an interactive tool (§6 "
-    "*Interactive tools*). No surface says it yet: the design text does not settle how "
-    "a surface knows that a model run failed for lack of GPU memory, or on which GPU. "
-    "Its callers will be the three commands that run a model in their own process and "
-    "the app's dialog (#287)",
+    # `detail queue` commands, which call the one offer of Start anyway. The
+    # out-of-memory sentence was the last line here: the three commands that run a model
+    # in their own process and the app's window say it now, so nothing of the queue is
+    # left in this list.
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",

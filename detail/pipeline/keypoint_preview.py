@@ -160,6 +160,8 @@ def run_teacher_test(
 
     Raises:
         ValueError: ``n_frames`` below one, or no tracked frame to test on.
+        GpuMemoryError: The teacher's model ran out of memory on a GPU; it carries the
+            GPU's number.
     """
     from detail.core.registries import KEYPOINT_MODELS
     from detail.models.resolve import keypoint_method_class
@@ -216,6 +218,9 @@ def run_teacher_test(
     load_s = 0.0
     held_out = None
     model = None
+    # Around every call of the model below: out of GPU memory leaves this function as
+    # one GpuMemoryError that names the GPU the model was on (§6 *Interactive tools*).
+    guard = gpus.GpuMemoryGuard()
     start = time.monotonic()
     if by_model:
         # One step with no bar inside it: the weights, then the backbone over every example
@@ -223,10 +228,15 @@ def run_teacher_test(
         report(f"loading {method}", 0.0, "weights, then the example frames")
         teacher_obj = kds._ModelTeacher(job, root, sources, lambda *_a, **_k: None)
         model = teacher_obj._model
-        device = getattr(teacher_obj, "device", None)
+        device = teacher_obj.device
+        guard.device = device
+        with guard:
+            teacher_obj.load()
         load_s = time.monotonic() - start
     else:
-        model, device, load_s = _load_for_held_out(root, sources, compute, report)
+        model, device, load_s = _load_for_held_out(
+            root, sources, compute, report, guard
+        )
 
     if device:  # from here on it is only shown, so never PyTorch's own number
         device = gpus.shown_device(device)
@@ -257,7 +267,8 @@ def run_teacher_test(
         if bgr is None:
             continue
         if by_model:
-            labelled = teacher_obj.add(cand, bgr)
+            with guard:
+                labelled = teacher_obj.add(cand, bgr)
             if labelled:
                 pending.extend(labelled)
                 placed()
@@ -265,7 +276,8 @@ def run_teacher_test(
             pending.append((cand, bgr))
     if by_model:
         placed()
-        pending.extend(teacher_obj.flush())
+        with guard:
+            pending.extend(teacher_obj.flush())
         placed()
     for cand, bgr in pending:
         frames.append(
@@ -283,13 +295,14 @@ def run_teacher_test(
         )
     label_s = time.monotonic() - label_start
     if model is not None and hasattr(model, "score_held_out"):
-        held_out = model.score_held_out(
-            progress=lambda done, total: report(
-                "checking against your example clicks",
-                done / max(total, 1),
-                f"{done}/{total} example frames",
+        with guard:
+            held_out = model.score_held_out(
+                progress=lambda done, total: report(
+                    "checking against your example clicks",
+                    done / max(total, 1),
+                    f"{done}/{total} example frames",
+                )
             )
-        )
     report("complete", 1.0)
     return TeacherTest(
         frames=frames,
@@ -311,11 +324,14 @@ def run_teacher_test(
     )
 
 
-def _load_for_held_out(root: Path, sources: dict, compute, report):
+def _load_for_held_out(
+    root: Path, sources: dict, compute, report, guard: gpus.GpuMemoryGuard
+):
     """For a detect-run teacher whose method learns from an example set: the method built
     from the first run's own copy of its set and settings, and loaded, so its examples can be
     scored held out. ``(model or None, device or None, load seconds)``; None for a method with
-    no example set (a trained student), which has nothing to hold out."""
+    no example set (a trained student), which has nothing to hold out. ``guard`` is told the
+    device before the load, and is around it."""
     from detail.core.utils import resolve_compute, resolve_device
     from detail.models.resolve import keypoint_method_class
     from detail.pipeline.keypoint_detect import METHOD_SETTINGS, build_method
@@ -344,5 +360,7 @@ def _load_for_held_out(root: Path, sources: dict, compute, report):
         check_backend=model.check_backend,
     )
     device = resolve_device(compute, model.supported_backends)
-    model.load(device)
+    guard.device = device
+    with guard:
+        model.load(device)
     return model, device, time.monotonic() - start

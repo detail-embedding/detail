@@ -861,7 +861,9 @@ again.
 `detection prompt-test`, `keypoints test` and `tools quick-segment` are not queued: they run
 at once, beside queued work. Each tells the queue while it runs, so that the queue does
 not take the GPU memory it uses for another program's. If the queue cannot be told, the
-command prints one line saying so, on standard error, and runs all the same.
+command prints one line saying so, on standard error, and runs all the same. When
+one runs out of GPU memory, its `Error:` line names the queued run that is using that GPU
+([Compute & multi-GPU](#compute--multi-gpu)).
 
 `ENTRY` names a run in the queue: its queue entry id (the first column of `queue list`), or
 its run id together with `--experiment <dir>`. A run the queue does not hold stops the
@@ -2298,6 +2300,27 @@ DINOv3 and a trained/imported YOLO run on `cpu`/`mps`/`cuda`; SAM 3 is officiall
 **Leaving out `--backend` picks the same backend the app and the Python API pick**: the
 fastest this machine has that the model or trainer runs on. The run record says which one ran.
 For a script that must run the same way on every machine, pass `--backend`.
+
+**Out of GPU memory in `detection prompt-test`, `tools quick-segment` or `keypoints test`.**
+These three are not queued: they run at once, beside queued runs ([`queue`](#queue)), so
+one of them can run out of memory on a GPU that a queued run is using. The command then
+stops with one line that names that run:
+
+```
+Error: GPU 1 ran out of memory. It is also being used by detection run_014 in study. Pause the queue ("detail queue pause"), or choose another GPU. The GPU is free once the running work finishes.
+```
+
+- **Pause the queue**: `detail queue pause`. A pause stops nothing midway, so the GPU is free
+  once what is running on it has finished (`detail queue list` shows it). Run the command
+  again then, and `detail queue resume` when you are done.
+- **Choose another GPU**: run the command again with `--device N` (`--label-device N` for
+  `keypoints test`), `N` being another GPU's number.
+
+The GPU's number is the one `nvidia-smi` shows. When no queued run is on that GPU, the line
+names none: the memory is another program's, and `nvidia-smi` lists the programs on each GPU.
+The line is for NVIDIA GPUs (`cuda`). On an Apple GPU (`mps`) the model's own error is shown.
+[Troubleshooting](troubleshooting.md#tool-out-of-gpu-memory) has the same message as the app
+shows it.
 
 ## Inspecting and troubleshooting runs
 

@@ -462,6 +462,77 @@ def test_own_pids_of_the_real_process_hold_its_own_pid():
     assert os.getpid() in gpus._own_pids()
 
 
+# --- the free GPU among some: what the out-of-memory window picks (#287) --------------- #
+def test_the_pick_among_some_gpus_is_the_free_one_of_those_alone(monkeypatch, tmp_path):
+    """The window an interactive tool opens when it runs out of memory on GPU 1 asks
+    for the free GPU among the others. GPU 1 is the emptiest of the three and is not
+    among them; of GPU 0 and GPU 2, GPU 2 has more memory free."""
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, used=40 * gib),
+        gpu_readings.gpu(1),
+        gpu_readings.gpu(2, used=4 * gib),
+    )
+    asked = _picks_noted(monkeypatch)
+    assert gpus.pick_free_gpu_among([0, 2]) == 2
+    assert asked == [[0, 2]]
+    assert gpus.pick_free_gpu_among([0]) == 0
+    assert gpus.pick_free_gpu_among([]) is None
+
+
+def test_the_pick_among_some_gpus_counts_this_process_memory_as_its_own(
+    monkeypatch, tmp_path
+):
+    """The tool that just ran out is this process. Its own memory on a GPU does not
+    make that GPU another program's, as for the pick a tool makes when it starts."""
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, used=30 * gib, processes=((os.getpid(), 30 * gib),)),
+        gpu_readings.gpu(1),
+        gpu_readings.gpu(2, used=20 * gib, processes=((4242, 20 * gib),)),
+    )
+    assert gpus.pick_free_gpu_among([0, 2]) == 0
+
+
+def test_the_pick_among_some_gpus_never_names_one_the_user_hid(monkeypatch, tmp_path):
+    """``CUDA_VISIBLE_DEVICES=1,0`` hides GPU 2, the emptiest of the others: a tool run
+    again there would be refused when its model loads. The pick is GPU 0."""
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, used=40 * gib),
+        gpu_readings.gpu(1),
+        gpu_readings.gpu(2),
+    )
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1,0")
+    assert gpus.pick_free_gpu_among([0, 2]) == 0
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    assert gpus.pick_free_gpu_among([0, 2]) is None  # no other GPU it can use
+
+
+def test_the_pick_among_some_gpus_is_among_all_of_them_where_the_limit_cannot_be_told(
+    monkeypatch, tmp_path
+):
+    """Numbers on GPUs of different models: which GPUs the variable names cannot be
+    worked out here (a launch is refused for it). A tool is not: the pick is made among
+    every GPU it was asked about, and the model's load refuses a hidden one itself."""
+    _two_models(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    with pytest.raises(ValueError):
+        gpus.user_visible_gpus()
+    assert gpus.pick_free_gpu_among([1, 2]) == 1
+
+
+def test_the_pick_among_some_gpus_is_none_where_the_gpus_cannot_be_read():
+    """The suite's default reading: no NVIDIA driver library."""
+    assert gpus.pick_free_gpu_among([0, 2]) is None
+
+
 # --- which GPUs a step may be given (#285) -------------------------------------------- #
 def _three_of_one_model(monkeypatch, tmp_path) -> None:
     gpu_readings.use(monkeypatch, tmp_path, *(gpu_readings.gpu(n) for n in (0, 1, 2)))

@@ -33,11 +33,13 @@ from PyQt6.QtWidgets import (
 
 from detail.api import run_spec
 from detail.core.dataclasses import Prompt, PromptTarget, TextCue
+from detail.core.errors import GpuMemoryError
 from detail.core.visualize import (
     ENCODED_COLUMNS,
     assign_colors,
     draw_encoded_detections,
 )
+from detail.gui import gpu_memory
 from detail.gui.confidence import ConfidenceRow, showing_caption
 from detail.gui.dialog import Dialog
 from detail.gui.full_frame import EnlargeableThumb
@@ -57,6 +59,11 @@ class _PreviewWorker(GuiWorker):
 
     finished_dir = pyqtSignal(object)
     failed = pyqtSignal(str)
+    #: The run's model ran out of memory on a GPU: the error itself, which carries the
+    #: GPU's number (``core.errors.GpuMemoryError``). Its own signal, because ``failed``
+    #: carries a failure as text: the window is told by the error's type and never looks
+    #: for it in that text.
+    out_of_gpu_memory = pyqtSignal(object)
 
     def __init__(self, fn, *, receiver):
         super().__init__(receiver=receiver)
@@ -65,6 +72,9 @@ class _PreviewWorker(GuiWorker):
     def run(self) -> None:
         try:
             result = self._fn()
+        except GpuMemoryError as exc:
+            self.emit_to_ui(self.out_of_gpu_memory, exc)
+            return
         except (
             Exception
         ) as exc:  # isolation boundary: surface any failure in the dialog
@@ -302,6 +312,7 @@ class _PreviewDialog(Dialog):
         )
         self._worker.finished_dir.connect(self._on_done)
         self._worker.failed.connect(self._on_error)
+        self._worker.out_of_gpu_memory.connect(self._on_gpu_memory)
         self._worker.start()
 
     def _on_done(self, payload) -> None:
@@ -337,8 +348,23 @@ class _PreviewDialog(Dialog):
         self._status.setText("")
         QMessageBox.critical(self, self.windowTitle(), message)
 
+    def _on_gpu_memory(self, error: GpuMemoryError) -> None:
+        """The run's model ran out of memory on a GPU: say which run of the queue is
+        using it, and run again on the GPU chosen there (``gui/gpu_memory.py``)."""
+        self._run_btn.setEnabled(True)
+        self._status.setText("")
+        gpu_memory.offer(self, error, self._run_on_gpu)
+
+    def _run_on_gpu(self, gpu: int) -> None:
+        self._use_gpu(gpu)
+        self._run_btn.click()  # as pressing it again: the same checks, the same start
+
     # -- subclass hooks ------------------------------------------------------ #
     def _build_form(self, form: QFormLayout) -> None: ...
+
+    def _use_gpu(self, gpu: int) -> None:
+        """Run on this GPU from now on (the number ``nvidia-smi`` shows)."""
+        raise NotImplementedError
 
     def _run_label(self) -> str:
         return "Run"
@@ -395,6 +421,10 @@ class PromptTestDialog(_PreviewDialog):
         if self._session.loaded:
             return "Running…"
         return "Loading the model, then running…"
+
+    def _use_gpu(self, gpu: int) -> None:
+        # For every test this window runs from now on: the compute is the window's.
+        self._compute = gpu_memory.on_gpu(gpu)
 
     def _build_form(self, form: QFormLayout) -> None:
         if self._closed_set:

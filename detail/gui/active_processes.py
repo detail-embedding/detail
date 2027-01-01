@@ -165,9 +165,7 @@ NO_CANCEL = "Detail has no cancel for this kind of run."
 #: The one text of a wait for the queue, also a waiting run's page's.
 WAITING_FOR_QUEUE = run_queue.WAITING_FOR_QUEUE
 #: What Queue settings says when it is closed while its request still waits.
-STILL_WAITING = (
-    "Still waiting for the queue to answer. This window closes when it does."
-)
+STILL_WAITING = run_queue.STILL_WAITING
 
 
 def not_waiting_for_a_busy_gpu(label: str) -> str:
