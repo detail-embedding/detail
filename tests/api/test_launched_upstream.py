@@ -264,10 +264,9 @@ def test_a_retry_of_a_run_made_before_the_record_kept_them_chooses_at_the_click(
 def test_a_retry_that_does_not_run_leaves_the_runs_it_reads_as_they_were(
     study, added, monkeypatch, ends, kept
 ):
-    """A retry the queue refuses writes back the whole record it read; one that is
-    removed from the queue has what its entry kept. Both put the run's error back, and
-    ``upstream_runs`` to what it was, or to nothing for a record made before there was
-    one."""
+    """A retry the queue refuses, and one that is removed from the queue, put the record
+    back from what the entry kept: the run's error, and ``upstream_runs`` as it was, or
+    nothing for a record made before there was one."""
     run_id = _launch(study)
     _ended(study, run_id, "failed", recording_002={"run_id": None, "status": "failed"})
     record = {**runs_store.read_run(study.dir, run_id), "error": "it failed"}
