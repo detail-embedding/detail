@@ -9,6 +9,26 @@ docstrings.
 
 ::: detail.api.recording.Recording
 
+## Run handles and the queue
+
+Every method that starts a run adds it to this computer's queue and returns a handle at once.
+The run starts when a GPU is free. Every handle has `waiting`: why the run waits, as the queue
+says it, and `None` once the run has started. `wait()` waits through the queue.
+
+A run of one recording (`Recording.run_detection`, `run_tracking`, `run_embedding` and their
+siblings) returns a `RecordingRun`. Its `id` is `None` until the queue has started the
+recording, so call `wait()` before you read it, or name the run by `processing_run_id`
+meanwhile.
+
+```python
+det = recording.run_detection(...)          # queued; returns at once
+print(det.processing_run_id, det.waiting)   # run_014, "waiting for a GPU"
+det.wait()                                  # until it has run
+track = recording.run_tracking(det.id, ...).wait()
+```
+
+::: detail.api.recording.RecordingRun
+
 ## Analysis runs
 
 An analysis run is experiment-level, over a selection of recordings. `AnalysisRun` is the base
@@ -28,6 +48,52 @@ working on needs.
 ::: detail.api.measures.Measures
 
 ::: detail.api.comparison.Comparison
+
+## The queue
+
+`Queue.local()` is this computer's queue, for your account: what waits and what runs, across
+your experiments. Every method reads the queue's file. A change (pause, resume, move, remove,
+cancel, Start anyway, the setting) is a request the queue's background process answers, so
+each can raise `QueueRefusedError`, with the reason, or `QueueNotAnsweringError`. The same
+actions from a terminal are [`detail queue`](../cli.md#queue).
+
+```python
+from detail.api import Queue
+
+queue = Queue.local()
+print(queue.state().headline)               # "Queue: running. 1 running, 4 waiting."
+entries = queue.state().entries
+for entry in entries:
+    print(entry.position, entry.label, entry.run_id, entry.status_text)
+if entries:
+    queue.move(entries[-1].id, to=1)        # the last run goes next
+```
+
+::: detail.api.queue.Queue
+
+::: detail.api.queue.QueueState
+
+::: detail.api.queue.QueueEntry
+
+::: detail.api.queue.QueueStep
+
+::: detail.api.queue.QueuePiece
+
+::: detail.core.errors.QueueError
+
+::: detail.core.errors.QueueRefusedError
+
+::: detail.core.errors.QueueNotAnsweringError
+
+Two questions go with two of the changes, each made in one place so that every surface asks
+the same words: `start_anyway_offer` (its `question`, and the GPU it is about) before
+`Queue.start_anyway`, and `remove_question` before `Queue.remove`.
+
+::: detail.api.queue.start_anyway_offer
+
+::: detail.api.queue.StartAnywayOffer
+
+::: detail.api.queue.remove_question
 
 ## Machine-global catalogs
 

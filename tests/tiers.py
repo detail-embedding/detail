@@ -109,6 +109,9 @@ FILE_TIER = {
     # Every change of the queue through a real scheduler, which starts stand-in jobs as
     # real worker processes; two of its tests kill them all, as a restart does. ~32s.
     "tests/api/test_queue_actions.py": "slow",
+    # The `detail queue` commands: six of its tests let a real scheduler answer, and
+    # three of those start stand-in jobs as real worker processes. ~12s of tests.
+    "tests/test_cli_queue.py": "slow",
     # The one-recording commands, each run in a process of its own against a real
     # scheduler, a real coordinator and a real worker of a stand-in stage.
     "tests/test_cli_one_recording.py": "slow",

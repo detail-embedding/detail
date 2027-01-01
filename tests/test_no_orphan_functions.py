@@ -59,15 +59,14 @@ _ORPHANS_WITH_REASONS = {
     # side, the cancels, reconcile and the delete refusals are in, and each has its
     # callers.
     # #286 builds the queue's actions in two parts. The first is the API: the rest of
-    # `Queue`, the sentences both surfaces say, and the listing. Their callers are the
-    # second part (the `detail queue` commands and the three interactive commands) and
-    # the app (#287). Whoever wires one takes its line out.
+    # `Queue`, the sentences both surfaces say, and the listing. The second is the
+    # `detail queue` commands, which call the Start anyway question and its figures. What
+    # is left here waits for the app (#287). Whoever wires one takes its line out.
     "gpu_memory_text": "the out-of-memory sentence of an interactive tool (§6 "
-    "*Interactive tools*); its callers are the three commands that run a model in their "
-    "own process (#286, the commands) and the app's dialog (#287)",
-    "start_anyway_offer": "what Start anyway would do, and the question before it (§6 "
-    "*Managing the queue*); its callers are `detail queue start-anyway` (#286, the "
-    "commands) and the app's button (#287)",
+    "*Interactive tools*). No surface says it yet: the design text does not settle how "
+    "a surface knows that a model run failed for lack of GPU memory, or on which GPU. "
+    "Its callers will be the three commands that run a model in their own process and "
+    "the app's dialog (#287)",
     "remove_question": "the question the app asks before Remove from queue (§15); its "
     "caller is the run's page in the app (#287). `detail queue remove` does not ask",
     "waiting_ids": "the pending runs of one experiment (§6 *The listing*); its caller "
