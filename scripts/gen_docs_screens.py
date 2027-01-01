@@ -2553,7 +2553,11 @@ def _full_queue(parent: Path) -> Experiment:
             state="running",
             waiting_for=None,
             status_text="detection · 14 of 50",
-            piece={"state": "running", "gpus": [0]},
+            piece={
+                "state": "running",
+                "gpus": [0],
+                "started_at": "2026-12-28T09:12:00Z",
+            },
         ),
         _queued_run(demo, "run_022", "tracking", "2026-12-28T09:20:00Z"),
         _queued_run(
@@ -2581,7 +2585,7 @@ def _full_queue(parent: Path) -> Experiment:
             state="cut_off",
             waiting_for=("cut_off", cut_off),
             paused_reason="restart",
-            piece={"state": "cut_off"},
+            piece={"state": "cut_off", "started_at": "2026-12-27T22:01:00Z"},
         ),
     ]
     # Failed, and so not in the queue: listed after it, with no place.
