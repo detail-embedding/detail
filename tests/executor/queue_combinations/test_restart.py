@@ -18,7 +18,7 @@ The row of the design text's table of outcomes:
 |---|---|---|---|
 | not paused: starts in its order once a command has woken the queue | cut off and paused; on resume it runs again, by kind | cut off and paused; on resume it runs again, by kind | its terminal status was written: finished; else cut off |
 
-**The action.** Every process of the scene is killed (``Scene.kill_everything``): the
+**The action**, for three steps at a time. Every process of the scene is killed (``Scene.kill_everything``): the
 scheduler, the coordinators, the workers and the surface. A new surface process then
 does what every command does first, ``pick_up_requests()`` and ``wake()``, which starts
 the next scheduler. Each entry that scheduler paused is then resumed with a
@@ -82,14 +82,14 @@ def _job_dir(case: qc.Case, key: str) -> Path:
     return case.experiment / (where or {}).get("run_dir", case.run_dir)
 
 
-def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
-    """Hold every step in every state, kill everything, run the next command, resume
+def play(scene: qc.Scene, steps: tuple[str, ...]) -> dict[tuple[str, str], qc.Case]:
+    """Hold each of ``steps`` in every state, kill everything, run the next command, resume
     what was cut off, and keep what each case left at each of those moments."""
     cases = {
         (step, state): scene.case(
             step, state, others_at="finishing" if state == "finishing" else "running"
         )
-        for step in qc.STEPS
+        for step in steps
         for state in qc.STATES
     }
     scene.hold()
@@ -148,19 +148,45 @@ def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
     return cases
 
 
+#: The steps in two scenes. Everything in a scene is killed and started again at once, and
+#: with all six steps in one, that took a busy Windows computer the two minutes a test has.
+_SCENES = (qc.STEPS[:3], qc.STEPS[3:])
+
+
 @pytest.fixture(scope="module")
-def scene(tmp_path_factory):
-    with qc.Scene(tmp_path_factory.mktemp("restart")) as made:
-        made.notes["cases"] = play(made)
-        made.end_and_sweep()
-        yield made
+def played(tmp_path_factory):
+    """``steps -> Scene``: each scene is played once, by the first test that asks for it,
+    so that each has a test's time of its own. One that failed is not played again."""
+    scenes: dict[tuple[str, ...], qc.Scene | Exception] = {}
+
+    def get(steps: tuple[str, ...]) -> qc.Scene:
+        if steps not in scenes:
+            try:
+                with qc.Scene(tmp_path_factory.mktemp("restart")) as made:
+                    made.notes["cases"] = play(made, steps)
+                    made.end_and_sweep()
+                scenes[steps] = made
+            except Exception as failed:
+                scenes[steps] = failed
+        scene = scenes[steps]
+        if isinstance(scene, Exception):
+            raise scene
+        return scene
+
+    return get
 
 
-_CASES = [(step, state) for step in qc.STEPS for state in qc.STATES]
+_CASES = [
+    pytest.param(steps, step, state, id=f"{step}-{state}")
+    for steps in _SCENES
+    for step in steps
+    for state in qc.STATES
+]
 
 
-@pytest.mark.parametrize("step, state", _CASES, ids=["-".join(c) for c in _CASES])
-def test_restart(scene, step, state):
+@pytest.mark.parametrize("steps, step, state", _CASES)
+def test_restart(played, steps, step, state):
+    scene = played(steps)
     case = scene.notes["cases"][step, state]
     case.check()
     assert set(_MOMENTS) <= set(case.at), f"{case.name}: no reading at {_MOMENTS}"
@@ -180,7 +206,9 @@ def test_restart(scene, step, state):
     qc.assert_nothing_left(case, case.at["end"], lock_let_go=not finished_before)
 
 
-def test_the_queue_alone_keeps_the_copy_while_runs_are_cut_off(scene):
+@pytest.mark.parametrize("steps", _SCENES, ids="-".join)
+def test_the_queue_alone_keeps_the_copy_while_runs_are_cut_off(played, steps):
+    scene = played(steps)
     # With every process killed, no live process ran from the copy: the sweep of the
     # next command removed nothing, because the queue's file still named it.
     assert scene.notes["swept while cut off"] == []

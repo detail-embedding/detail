@@ -192,6 +192,64 @@ def requests(kind: str | None = None) -> list[dict]:
     ]
 
 
+# --- an interactive tool's hello and bye -------------------------------------------- #
+def said_to_the_queue() -> list[tuple[str, str | None, int]]:
+    """The ``hello`` and ``bye`` requests waiting in the folder, in the order they were
+    sent, each as ``(hello or bye, the kind of process, its pid)``; a ``bye`` names no
+    kind. With no scheduler running they stay there: neither starts one (§6 *Interactive tools*).
+    """
+    return [
+        (request["kind"], request["body"].get("kind"), request["body"]["pid"])
+        for request in requests()
+        if request["kind"] in ("hello", "bye")
+    ]
+
+
+def watch_model_run(
+    monkeypatch, owner: object, name: str, *, fails: BaseException | None = None
+) -> list[list[tuple[str, str | None, int]]]:
+    """Stand before the call a command runs its model through (``owner.name``): each
+    time it is called, keep what the queue had been told by then
+    (:func:`said_to_the_queue`), then run it, or raise ``fails`` in its place. Returns
+    the list those readings are kept in."""
+    real = getattr(owner, name)
+    told: list[list[tuple[str, str | None, int]]] = []
+
+    def run(*args, **kwargs):
+        told.append(said_to_the_queue())
+        if fails is not None:
+            raise fails
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, run)
+    return told
+
+
+#: How the model run of an interactive command can go: it returns, it raises an error
+#: the command reports, or the user presses Ctrl-C.
+MODEL_RUN_ENDINGS = {
+    "runs": None,
+    "raises": ValueError("the model stopped"),
+    "interrupted": KeyboardInterrupt(),
+}
+
+
+def assert_hello_then_bye(told: list, result, ending: str) -> None:
+    """What every command that runs a model in its own process does (§6 *Interactive
+    tools*): one ``hello`` of kind ``command`` for this process before the model runs,
+    and one ``bye`` after it, however the run ended. ``told`` is
+    :func:`watch_model_run`'s list and ``result`` the command's."""
+    me = os.getpid()
+    assert told == [[("hello", "command", me)]], told
+    assert said_to_the_queue() == [("hello", "command", me), ("bye", None, me)]
+    if ending == "runs":
+        assert result.exit_code == 0, result.output
+    else:
+        assert result.exit_code == 1, result.output
+    if ending == "raises":
+        assert "the model stopped" in result.output
+
+
 # --- run records, as a launch leaves them ------------------------------------------ #
 def added_as(run_dir: Path, entry: dict | str) -> Path:
     """The libraries reference of the run in ``run_dir``, as its launch writes it just

@@ -42,6 +42,7 @@ from detail.core.protocols import DetectionModel, ModelNotReadyError
 from detail.core.registries import register_model
 from detail.storage import locations, tool_runs
 from detail.tools import quick_segment
+from tests import queue_files
 
 W, H = 64, 48
 
@@ -343,6 +344,38 @@ def test_cli_quick_segment_runs_lists_exports_deletes(
     deleted = runner.invoke(cli.main, ["tools", "delete", "run_001"])
     assert deleted.exit_code == 0
     assert api_tools.list_tool_runs() == []
+
+
+@pytest.mark.parametrize("ending", sorted(queue_files.MODEL_RUN_ENDINGS))
+def test_cli_quick_segment_tells_the_queue_it_is_there(
+    tmp_path, stub_model, isolated_tools, monkeypatch, ending
+):
+    """An interactive tool is not queued: it says ``hello`` before its model runs and
+    ``bye`` when it stops, also after an error and after Ctrl-C (§6 *Interactive
+    tools*). ``tests/test_cli.py`` and ``tests/pipeline/test_keypoint_preview.py`` hold
+    the other two commands."""
+    from click.testing import CliRunner
+
+    from detail import cli
+
+    video = tmp_path / "clip.mp4"
+    _write_video(video, n_frames=6)
+    told = queue_files.watch_model_run(
+        monkeypatch,
+        api_tools,
+        "run_tool",
+        fails=queue_files.MODEL_RUN_ENDINGS[ending],
+    )
+    result = CliRunner().invoke(
+        cli.main,
+        [
+            "tools", "quick-segment", str(video),
+            "--prompt", "mouse",
+            "--model", "stub_seg", "--backend", "cpu",
+            "--frames", "4",
+        ],
+    )  # fmt: skip
+    queue_files.assert_hello_then_bye(told, result, ending)
 
 
 @pytest.mark.parametrize(
