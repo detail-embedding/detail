@@ -1547,8 +1547,8 @@ def _said(record: dict) -> dict:
 
 def _the_retried_run_is_back(experiment) -> None:
     record = runs_store.read_run(experiment.dir, "run_001")
-    # The whole record, not the members a removed entry can put back: the run's own
-    # error was dropped by the retry, and lost by an undo that did not know of it.
+    # The record compared whole: the run's own error was dropped by the retry, and lost
+    # by an undo that did not know of it.
     assert _said(record) == _failed_run_record("launch_probe")
     run_dir = runs_store.run_dir(experiment.dir, "run_001")
     assert not (run_dir / run_facts.LIBRARIES_FILENAME).exists()

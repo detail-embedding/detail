@@ -4993,10 +4993,8 @@ class Experiment:
         if errors:
             detail = "; ".join(f"{sid}: {err}" for sid, err in errors.items())
             raise ValueError(f"cannot retry run {run_id!r} — {detail}")
-        # The record as it is, for a launch that adds nothing to put back whole.
-        earlier = dict(record)
-        # What this retry replaces in the record, so that removing the entry from the
-        # queue can put it back.
+        # All that this retry replaces in the record, so that a refused `add`, or removing
+        # the entry from the queue, can put it back.
         before = {
             "status": record.get("status"),
             "error": record.get("error"),
@@ -5030,7 +5028,7 @@ class Experiment:
             )
             # It waits with no process: not with the pid of its earlier attempt.
             runs_store.clear_coordinator_pid(self._dir, run_id)
-            undo = functools.partial(self._put_run_back, run_id, before, earlier)
+            undo = functools.partial(self._put_run_back, run_id, before)
             with _undone_unless_added(undo):
                 runs_store.write_run(self._dir, run_id, record)
                 # A cancelled run's sentinel outlives its coordinator; leave it and the fresh one
@@ -5074,36 +5072,29 @@ class Experiment:
                 local.add_run(run_dir, entry, code=code)
         return self.attach_run(run_id)
 
-    def _put_run_back(
-        self, run_id: str, before: Mapping, earlier: Mapping | None = None
-    ) -> None:
+    def _put_run_back(self, run_id: str, before: Mapping) -> None:
         """Put a processing run's record back as it was before a retry queued the run
-        again, and, last, its libraries reference.
-
-        For a retry that added nothing (the queue refused its ``add``, or it failed
-        before), ``earlier`` is the whole record as the retry read it. For a retry whose
-        entry is removed from the queue before anything of it started
-        (``Queue.remove``) there is what the retry kept in the entry (its
-        ``record_before``): the run's status and error, each reset recording's entry and
-        the runs its recordings read.
+        again, and, last, its libraries reference. From what the retry kept of it (an
+        entry's ``record_before``), which is all that a retry changes: the run's status
+        and error, each reset recording's entry and the runs its recordings read. For a
+        retry that added nothing, and for one whose entry is removed from the queue
+        before anything of it started (``Queue.remove``).
 
         Asked again after it stopped between two writes, it finishes the rest. A record
         that is neither ``pending`` nor as it was is a newer one, and nothing is
         touched (:func:`_put_back`)."""
         record = runs_store.read_run(self._dir, run_id)
-        restored = earlier
-        if restored is None:
-            per_recording = dict(record.get("per_recording") or {})
-            entries = before.get("per_recording") or {}
-            for sid, entry in list(per_recording.items()):
-                if sid in entries:
-                    per_recording[sid] = dict(entries[sid])
-                elif entry.get("run_id") is None and (
-                    entry.get("status") == JobStatus.PENDING.value
-                ):
-                    del per_recording[sid]  # the retry gave it an entry; it had none
-            restored = _as_it_was(record, before)
-            restored["per_recording"] = per_recording
+        per_recording = dict(record.get("per_recording") or {})
+        earlier = before.get("per_recording") or {}
+        for sid, entry in list(per_recording.items()):
+            if sid in earlier:
+                per_recording[sid] = dict(earlier[sid])
+            elif entry.get("run_id") is None and (
+                entry.get("status") == JobStatus.PENDING.value
+            ):
+                del per_recording[sid]  # the retry gave it an entry; it had none
+        restored = _as_it_was(record, before)
+        restored["per_recording"] = per_recording
         _put_back(
             record,
             restored,
@@ -5453,10 +5444,8 @@ class Experiment:
             raise ValueError(
                 f"distill run {run_id!r} is already complete — nothing to resume"
             )
-        # The record as it is, for a launch that adds nothing to put back whole.
-        earlier = dict(record)
-        # What this resume replaces in the record, so that removing the entry from the
-        # queue can put it back.
+        # All that this resume replaces in the record, so that a refused `add`, or removing
+        # the entry from the queue, can put it back.
         before = {
             "status": record.get("status"),
             "error": record.get("error"),
@@ -5502,7 +5491,7 @@ class Experiment:
             )
             # It waits with no process: not with the pid of its earlier attempt.
             distill_store.clear_coordinator_pid(self._dir, run_id)
-            undo = functools.partial(self._put_distill_back, run_id, before, earlier)
+            undo = functools.partial(self._put_distill_back, run_id, before)
             with _undone_unless_added(undo):
                 distill_store.write_run(self._dir, run_id, record)
                 # A cancelled run's sentinel outlives its coordinator; clear it so the
@@ -5520,14 +5509,12 @@ class Experiment:
             )
         return self.attach_distill_run(run_id)
 
-    def _put_distill_back(
-        self, run_id: str, before: Mapping, earlier: Mapping | None = None
-    ) -> None:
+    def _put_distill_back(self, run_id: str, before: Mapping) -> None:
         """Put a distill run's record back as it was before a resume queued the run
-        again, from ``earlier`` or from the entry's ``record_before``, as
+        again, from what the resume kept of it (an entry's ``record_before``): as
         :meth:`_put_run_back` does for a retry."""
         record = distill_store.read_run(self._dir, run_id)
-        restored = _as_it_was(record, before) if earlier is None else earlier
+        restored = _as_it_was(record, before)
         _put_back(
             record,
             restored,
