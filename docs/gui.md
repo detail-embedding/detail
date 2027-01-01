@@ -117,8 +117,9 @@ Until you restart:
 ### The queue's notice {#queue-notice}
 
 A second line under the top buttons is about this computer's job queue
-([Active processes](#active-processes)). It shows on every screen, with an experiment open or
-with none, within about 10 seconds, and stays for as long as what it says is true. It says one
+([Active processes](#active-processes)). It shows on every screen but that one, which says the
+same itself, with an experiment open or with none, within about 10 seconds, and stays for as
+long as what it says is true. It says one
 or both of:
 
 - *1 run was cut off by a restart. Resume it to run it again.* (with several runs, *3 runs
@@ -136,14 +137,14 @@ and [the queue's file was put back](troubleshooting.md#queue-put-back).
 
 ### Active processes {#active-processes}
 
-**Active processes** is this computer's job queue. Every run you start, in any experiment, joins the queue and starts when a GPU is free; a run that needs no GPU starts beside the GPU work ([Compute](concepts.md#compute-target)). The screen lists what is running and what waits, in order, plus anything that failed or was canceled, which is the other thing you came looking for. Double-click a row to open that run's own page, where its bars are. Runs wait and start with Detail closed. Quick tools runs are not listed here: they are not queued, and they run inside the window that started them, so watch one on its own page under **Quick tools**. Nothing is started from here; runs are launched from an experiment, and exports from **Export…** on any screen. The steps for what you do here are on [Manage the queue](how-to/detect-and-track.md#manage-the-queue).
+**Active processes** is this computer's job queue. Every run you start, in any experiment, joins the queue and starts when a GPU is free; a run that needs no GPU starts beside the GPU work ([Compute](concepts.md#compute-target)). The screen lists what is running and what waits, in order, plus what failed in the last week, which is the other thing you came looking for. Double-click a row to open that run's own page, where its bars are. Runs wait and start with Detail closed. Quick tools runs are not listed here: they are not queued, and they run inside the window that started them, so watch one on its own page under **Quick tools**. Nothing is started from here; runs are launched from an experiment, and exports from **Export…** on any screen. The steps for what you do here are on [Manage the queue](how-to/detect-and-track.md#manage-the-queue).
 
 Three sections, because they answer different questions:
 
 - **Runs** is the queue: processing, analysis, distill, datasets and models. It lists what is
-  going and what waits, in the order they start, then what failed or was canceled; a finished
-  run is on its experiment's own page. A failed or canceled run stays listed until you delete
-  it (or retry it to completion), however many times you have looked at it.
+  going and what waits, in the order they start, then what failed in the last 7 days. A run
+  that finished or that you canceled, and one that failed longer ago, is on its experiment's
+  own page.
 - **Exports** says what each export wrote and the folder it wrote to, and keeps your recent
   finished ones. An export's files land outside the experiment, so this is the only place that
   remembers where they went. An export waits in the queue like any run. While it waits it is
@@ -152,10 +153,8 @@ Three sections, because they answer different questions:
 - **Imports** is video being copied in, plus your ten most recent finished imports. On a local
   disk an import is usually done before you get here. Imports are not queued.
 
-**The queue's line**, above the Runs table, says what the queue is doing:
-`Queue: running. 1 running, 4 waiting.`, or `Queue is paused. 4 waiting.` while you have paused
-it. While a restart has cut runs off it ends with `1 run was cut off by a restart.` (or
-`3 runs were cut off by a restart.`). Beside it:
+**The queue's line**, above the Runs table, says `Queue running`, or `Queue paused` while you
+have paused it. Beside it:
 
 - **Pause queue**: nothing more starts. What is running finishes; nothing is stopped
   part-way. The button then reads **Resume queue**, which lets runs start again, in order, and
@@ -176,20 +175,18 @@ buttons are grayed with that sentence. The rows stay listed
 
 | Column | What it shows |
 |---|---|
-| **order** | The run's place in the queue, from 1. Blank for a run that is not in the queue: one that failed or was canceled. |
+| **order** | The run's place in the queue, from 1. Blank for a run that is not in the queue: one that failed. |
 | **experiment** | The experiment the run belongs to. |
 | **what** | What it is, such as `detection`. |
 | **run** | Its id. |
 | **status** | For a run in the queue: why it waits (`waiting for a GPU`), or how far along it is (`detection · 14 of 50`, counted in recordings). For any other run, its status, such as `failed`. |
 | **GPU** | The GPUs the run is on, by the numbers `nvidia-smi` shows. |
-| **started** | When the run was added. |
+| **started** | When the run started. Blank while it waits. |
 
 Rows come in queue order, then the runs that are not in the queue, newest first. Click a
-header to sort by it. The caption above the table counts the rows, for example
-`1 running · 4 waiting · 1 failed`; canceled runs are counted separately from failed and
-finished ones. While the screen is shown it reads the queue every 2 seconds, so a row's order,
-status and GPU follow the queue, and a run that finishes leaves the list. The selected row
-stays selected.
+header to sort by it. While the screen is shown it reads the queue every 2 seconds, so a row's
+order, status and GPU follow the queue, and a run that finishes leaves the list. The selected
+row stays selected.
 
 **Why a run waits** is its status:
 
@@ -217,7 +214,8 @@ With no row selected, each says `Select a run in the list first.`
 | **Move up**, **Move down** | Moves the run one place, which changes which run gets the next free GPU. What is already running is not touched. | The run is not in the queue: `Only work in the queue can be moved.` It is at that end already: `Already first in the queue.`, `Already last in the queue.` |
 | **Pause** | Nothing more of the run starts; what is running of it finishes. On a paused run the button reads **Resume**: the run takes its place again, and a run a restart cut off goes to the front and runs again. | The run is not in the queue: `Only work in the queue can be paused.` |
 | **Start anyway** | Lets a run that waits for a GPU another program is using start on that GPU. It asks first (below). | The run waits for anything else, or does not wait: `detection is not waiting for a GPU that another program is using.`, with the run's own name. |
-| **Cancel run** | Cancels the run, after the question its own page asks. | Nothing of the run has started: `Nothing has started yet; Remove from queue takes it out.` The run has ended: `This run has ended.` |
+| **Remove from queue** | For a run that has not started: takes it out of the queue, after asking. *Remove detection from the queue? Nothing has run; its settings are not kept.* A retry or a resume that waits is taken out too, and its run stays as it was. | Never. |
+| **Cancel run** | The same button, once anything of the run has started: cancels the run, after the question its own page asks. | The run has ended: `This run has ended.` |
 
 **Start anyway asks first.** *GPU 0 is being used by another program (11.2 of 48.0 GB in use).
 Starting detection there may make it, or the other program, run out of memory. Start anyway?*
@@ -225,8 +223,9 @@ Answer **Yes** and the run may take that GPU, for the rest of that run. It is st
 Detail's runs per GPU, and a retry of the run waits again.
 {: #start-anyway }
 
-**Remove from queue is not here.** It deletes a waiting run's record, so it is on the run's
-own page, which a double-click on the row opens ([While it runs](#while-it-runs)).
+**A removal that could not finish** (another program had a file of the run open, say) leaves the
+run in the list as `being removed`. Nothing of it starts. Click **Remove from queue** again to
+finish.
 
 What the queue refuses is shown in a box titled **Queue**, in the queue's own words.
 
@@ -962,9 +961,8 @@ an export. Until the queue has answered for a run just added, there is no line.
   run stays as it was.* The run and its results stay, and so does its page.
 - **Pause** keeps the run from starting. The button then reads **Resume**, which gives the
   run its place back.
-- The page's own cancel button (**Cancel run**, **Cancel dataset**, **Cancel export**,
-  **Cancel model**, **Cancel distill**, **Cancel analysis**) is grayed while nothing of the run
-  has started, and says `Nothing has started yet; Remove from queue takes it out.`
+- The page's own buttons for a run that is going (**Cancel run**, **Cancel model**, **Stop and
+  keep** and the others) show once something of the run has started.
 
 Once something of the run has started, the line stays for as long as the queue lists the run,
 with the run's place alone (`number 1 in the queue`) when nothing of it waits. **Pause** then
@@ -993,7 +991,7 @@ Every run also writes `activity.csv` beside itself: a timestamped line per updat
 
 **Retry.** A finished run with incomplete recordings shows **Retry N incomplete recordings**. It re-runs only those (failed, canceled, or never started) into the same run, leaving completed recordings alone; the bar resumes where the run stands. A recording re-runs from the start. If a recording can no longer run (say its detection run was deleted), the retry stops and names each one. While it re-checks them, the status line names the recording it is on.
 
-**Cancel.** An active run's page shows **Cancel run**. It stops the workers and marks the run `cancelled`, even a run left over from a previous session. While nothing of the run has started it is grayed: use **Remove from queue** (above).
+**Cancel.** An active run's page shows **Cancel run**. It stops the workers and marks the run `cancelled`, even a run left over from a previous session. It shows once something of the run has started; until then, use **Remove from queue** (above).
 
 **Quitting with runs in flight.** Workers are detached and keep running if you close the window. If the open experiment has an active run, quitting prompts **Cancel runs & quit** / **Leave running & quit** / **Don't quit**. Runs that wait are counted on a line of their own: *1 run is waiting in the queue. It starts when a GPU is free, with Detail closed.* (or *3 runs are waiting in the queue. They start when a GPU is free, with Detail closed.*). **Leave running & quit** leaves them in the queue; **Cancel runs & quit** cancels them too. An **import** is the exception: it runs inside the app, so it stops either way and cannot be resumed; the prompt says so when one is in flight, and **Cancel runs & quit** marks it `cancelled` rather than leaving it to be found as `failed`.
 
@@ -1355,10 +1353,10 @@ A tool runs at once, beside the runs in the queue, so its model can fail to fit 
 | Button | What it does |
 |---|---|
 | **Pause queue** | Pauses the queue ([Active processes](#active-processes)) and closes the window. A pause stops nothing midway: the GPU is free once what is running on it has finished. Run the tool again then, and resume the queue in **Active processes** when you are done. |
-| **Choose another GPU** | Shows the computer's other GPUs, with a free one ticked, and **OK**. **OK** runs the tool again on the GPU ticked, and the tool keeps that GPU for its next runs. With **Any free GPU** ticked it is the free one; with several ticked, the lowest-numbered. |
+| **Another GPU**, **Run again** | The list has the computer's other GPUs, with a free one picked. **Run again** runs the tool on the GPU picked, and the tool keeps that GPU for its next runs. |
 | **Close** | Closes the window. Nothing runs again. |
 
-When no run of the queue is on that GPU, the sentence names none and **Pause queue** is grayed: the memory is another program's, and pausing would free nothing. On a computer with one GPU, **Choose another GPU** is grayed. The window is for NVIDIA GPUs: on a Mac the tool shows the model's own error. Any other failure of a tool is shown as before. [Troubleshooting](troubleshooting.md#tool-out-of-gpu-memory) has what to do.
+When no run of the queue is on that GPU, the sentence names none and **Pause queue** is grayed: the memory is another program's, and pausing would free nothing. On a computer with one GPU, the window says so in place of the list. The window is for NVIDIA GPUs: on a Mac the tool shows the model's own error. Any other failure of a tool is shown as before. [Troubleshooting](troubleshooting.md#tool-out-of-gpu-memory) has what to do.
 
 ## Getting your data out {#export}
 

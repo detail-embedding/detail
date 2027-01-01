@@ -551,7 +551,7 @@ detail/
     │                     # and its place), with Remove from queue and Pause; it greys the page's
     │                     # own cancel button (govern_cancel). QUEUE_POLL_S, also the queue screen's
     ├── gpu_memory.py     # GpuMemoryDialog: an interactive tool ran out of GPU memory; which run
-    │                     # of the queue is using that GPU, Pause queue, Choose another GPU.
+    │                     # of the queue is using that GPU, Pause queue, a list of the others.
     │                     # offer: what the prompt test, the keypoint test and Quick segment
     │                     # call with the tool's GpuMemoryError; it reads off the UI thread
     ├── launch.py         # LaunchWindow: THE one launch window (LaunchRunDialog and
