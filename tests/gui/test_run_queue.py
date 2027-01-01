@@ -3,7 +3,7 @@ queue in the API, the CLI and the app*, the table **In the app**; ``gui/run_queu
 
 Every run page carries the queue's line for its run, :class:`QueueRunRow`: why the run
 waits and where it is in the queue, **Remove from queue** and **Pause** or **Resume**.
-The page's own cancel button is greyed while nothing of the run has started.
+The page's own cancel button is hidden while nothing of the run has started.
 
 **The classes these hold.**
 
@@ -71,9 +71,6 @@ from tests.gui.conftest import drain_until  # noqa: E402
 
 #: The sentences, typed here so a change of wording fails a test.
 WAITING_LINE = "waiting for a GPU · number 1 in the queue"
-NOTHING_STARTED = "Nothing has started yet; Remove from queue takes it out."
-NOT_IN_QUEUE = "This run is not in the queue."
-NOT_PAUSABLE = "Only work in the queue can be paused."
 CUT_OFF_TEXT = "cut off by a restart; resume it to run it again"
 
 #: Where the rendered pages go, when the author asks for them.
@@ -257,6 +254,13 @@ def _button(widget, text: str) -> QPushButton:
     return found[0]
 
 
+def _shows(page, text: str) -> bool:
+    """Whether the page shows its button ``text``. It has one either way."""
+    found = [b for b in page.findChildren(QPushButton) if b.text() == text]
+    assert len(found) == 1, (text, len(found))
+    return found[0].isVisibleTo(page)
+
+
 def _line(row) -> str:
     """The row's line as it is on screen. It is the whole line wherever it fits."""
     return row._line.text()
@@ -273,8 +277,8 @@ def _save(widget, name: str) -> None:
 # --------------------------------------------------------------------------- #
 def test_every_kind_of_run_the_queue_lists_has_its_page_here():
     assert set(_PAGES) == set(api_queue.STEP_KINDS)
-    assert set(gui_pages._ATTACH_ACTIVE) == set(api_queue.STEP_KINDS)
-    for name in gui_pages._ATTACH_ACTIVE.values():
+    assert set(run_queue.ATTACH_ACTIVE) == set(api_queue.STEP_KINDS)
+    for name in run_queue.ATTACH_ACTIVE.values():
         assert callable(getattr(Experiment, name)), name
 
 
@@ -308,12 +312,10 @@ def test_a_waiting_runs_page_says_why_it_waits_and_where(qapp, experiment, kind)
     assert remove.isEnabled() and remove.toolTip() == ""
     assert pause.isEnabled() and pause.toolTip() == ""
     # The page's own cancel button: Remove from queue is the way out of this run.
-    cancel = _button(page, _PAGES[kind][1])
-    assert not cancel.isEnabled()
-    assert cancel.toolTip() == NOTHING_STARTED
+    assert not _shows(page, _PAGES[kind][1])
     # The row sits under the heading and above the page's own bar.
     assert row.geometry().bottom() < page._panel.geometry().bottom()
-    for button in (remove, pause, cancel):
+    for button in (remove, pause):
         for rule in requirements.for_kind("button"):
             rule.check(button)
     for rule in requirements.for_kind("label"):
@@ -334,31 +336,26 @@ def test_the_row_is_hidden_for_a_run_the_queue_does_not_list(qapp, experiment, k
 
     assert row.isHidden()
     cancel = _button(page, _PAGES[kind][1])
-    assert cancel.isEnabled()
-    assert cancel.toolTip() != NOTHING_STARTED
-    # Hidden, both buttons still say why they do not apply.
-    assert row._remove.toolTip() == NOT_IN_QUEUE and not row._remove.isEnabled()
-    assert row._pause.toolTip() == NOT_PAUSABLE and not row._pause.isEnabled()
+    assert cancel.isEnabled() and cancel.isVisibleTo(page)
     page.close()
 
 
-def test_a_cancel_button_keeps_its_own_tooltip_when_the_run_has_started(
-    qapp, experiment
-):
-    """Cancel model has a tooltip of its own. The row takes it while nothing has
-    started and gives it back, with the button, once something has."""
+def test_what_acts_on_a_run_that_goes_is_shown_once_it_has_started(qapp, experiment):
+    """Cancel model, and Stop and keep: of a training that waits there is nothing to
+    stop and nothing to keep. They are the page's own again once it has started."""
     run_id, entry = _a_run(experiment, "model")
     queue_files.write_queue([queue_files.listed(entry)])
     page, row = _page(qapp, experiment, "model", run_id)
-    assert _button(page, "Cancel model").toolTip() == NOTHING_STARTED
+    for text in ("Cancel model", "Stop and keep"):
+        assert not _shows(page, text), text
 
     _set_status(experiment, "model", run_id, "running")
     queue_files.write_queue([_running(entry)])
     _read_again(qapp, row)
 
-    cancel = _button(page, "Cancel model")
-    assert cancel.isEnabled()
-    assert cancel.toolTip() == "Stop now and discard this training run."
+    for text in ("Cancel model", "Stop and keep"):
+        assert _button(page, text).isVisibleTo(page), text
+        assert _button(page, text).isEnabled(), text
     page.close()
 
 
@@ -416,7 +413,7 @@ HAS_CANCELLED = (
 )
 
 #: The state of the entry → the line, the pause button's text, why Remove from queue is
-#: greyed (``None``: it is enabled), and whether the page's own cancel is greyed.
+#: greyed (``None``: it is enabled), and whether the page's own cancel is hidden.
 _STATES = {
     "waiting": ("waiting for a GPU · number 3 in the queue", "Pause", None, True),
     "paused": ("paused · number 3 in the queue", "Resume", None, True),
@@ -457,7 +454,7 @@ _STATES = {
 def test_each_state_of_an_entry_has_its_line_and_its_greyed_buttons(
     qapp, experiment, how
 ):
-    line, pause_text, remove_greyed, cancel_greyed = _STATES[how]
+    line, pause_text, remove_greyed, cancel_hidden = _STATES[how]
     nothing_started = how in (
         "waiting",
         "paused",
@@ -487,9 +484,7 @@ def test_each_state_of_an_entry_has_its_line_and_its_greyed_buttons(
     remove = _button(row, "Remove from queue")
     assert remove.isEnabled() is (remove_greyed is None)
     assert remove.toolTip() == (remove_greyed or "")
-    cancel = _button(page, "Cancel run")
-    assert cancel.isEnabled() is (not cancel_greyed)
-    assert cancel.toolTip() == (NOTHING_STARTED if cancel_greyed else "")
+    assert _shows(page, "Cancel run") is (not cancel_hidden)
     _save(page, f"state_{how.replace(' ', '_').replace(',', '')}")
     page.close()
 
@@ -634,19 +629,18 @@ def test_a_queue_file_that_cannot_be_read_leaves_the_row_as_it_was(
         _read_again(qapp, row)
 
     assert row.isVisibleTo(page) and _line(row) == WAITING_LINE
-    # The page's own cancel is given back: "nothing has started yet" was the last good
-    # reading's, and the run may have started since. The cancel does not need the queue.
-    cancel = _button(page, "Cancel run")
-    assert cancel.isEnabled() and cancel.toolTip() != NOTHING_STARTED
+    # The page's own cancel is shown again: that nothing had started was the last good
+    # reading's word, and the run may have started since. The cancel does not need the
+    # queue.
+    assert _button(page, "Cancel run").isVisibleTo(page)
     said = [r for r in caplog.records if "could not read the job queue" in r.message]
     assert len(said) == 1, "one reason, logged once and not at every read"
     assert "run run_014" in said[0].getMessage()
 
-    # A reading that lands again and still says nothing has started greys it again.
+    # A reading that lands again and still says nothing has started hides it again.
     queue_files.write_queue([queue_files.listed(entry)])
     _read_again(qapp, row)
-    cancel = _button(page, "Cancel run")
-    assert not cancel.isEnabled() and cancel.toolTip() == NOTHING_STARTED
+    assert not _shows(page, "Cancel run")
     page.close()
 
 
@@ -660,7 +654,7 @@ def test_when_the_entry_starts_the_page_reads_its_record_again(qapp, experiment,
     page, row = _page(qapp, experiment, kind, run_id)
     changes = []
     row.changed.connect(lambda: changes.append(True))
-    assert not _button(page, _PAGES[kind][1]).isEnabled()
+    assert not _shows(page, _PAGES[kind][1])
 
     _read_again(qapp, row)
     assert changes == [], "a read that found nothing new rebuilt the page"
@@ -670,9 +664,9 @@ def test_when_the_entry_starts_the_page_reads_its_record_again(qapp, experiment,
     _read_again(qapp, row)
 
     assert changes == [True]
-    # A new cancel button, of the page's new build, enabled: the run has started.
+    # A new cancel button, of the page's new build, on show: the run has started.
     cancel = _button(page, _PAGES[kind][1])
-    assert cancel.isEnabled() and cancel.toolTip() != NOTHING_STARTED
+    assert cancel.isEnabled() and cancel.isVisibleTo(page)
     remove = _button(row, "Remove from queue")
     assert not remove.isEnabled() and "has started" in remove.toolTip()
     page.close()
@@ -696,7 +690,7 @@ def test_a_run_queued_again_from_elsewhere_is_streamed_by_its_open_page(
     assert row.isVisibleTo(page) and _line(row) == WAITING_LINE
     assert page._progress.isVisibleTo(page), "the page shows no bar for the run"
     assert page._worker is not None and page._worker.isRunning()
-    assert not _button(page, "Cancel run").isEnabled()
+    assert not _shows(page, "Cancel run")
 
     # A second change while that stream runs starts no second one.
     streaming = page._worker
@@ -777,7 +771,7 @@ def test_pause_and_resume_send_one_request_off_the_ui_thread(
     _button(row, button).click()
     # Both buttons are greyed, saying why, until the queue has answered.
     assert not row._pause.isEnabled() and not row._remove.isEnabled()
-    assert row._pause.toolTip() == row._remove.toolTip() == run_queue.ASKING
+    assert row._pause.toolTip() == row._remove.toolTip() == run_queue.WAITING_FOR_QUEUE
     drain_busy_calls(qapp)
     drain_until(qapp, lambda: not row._awaited)
     _read_again(qapp, row)
@@ -883,7 +877,10 @@ def test_remove_of_a_new_run_asks_removes_and_leaves_the_page(
     sent = _spy(monkeypatch, "remove", does=removed)
 
     _button(row, "Remove from queue").click()
-    assert not row._remove.isEnabled() and row._remove.toolTip() == run_queue.ASKING
+    assert (
+        not row._remove.isEnabled()
+        and row._remove.toolTip() == run_queue.WAITING_FOR_QUEUE
+    )
     drain_until(qapp, lambda: left == [True])
 
     assert shown["question"] == [("Remove from queue", CREATED_QUESTION)]
@@ -1138,7 +1135,7 @@ def test_a_page_streaming_a_removed_run_ends_its_stream(
     waiting run, whose stream polls the record that Remove from queue then deletes."""
     run_id, entry = _a_run(experiment, kind)
     queue_files.write_queue([queue_files.listed(entry)])
-    live = getattr(experiment, gui_pages._ATTACH_ACTIVE[kind])(run_id)
+    live = getattr(experiment, run_queue.ATTACH_ACTIVE[kind])(run_id)
     assert live is not None, "a waiting run has a handle to stream"
     left = []
     page, row = _page(
@@ -1198,7 +1195,7 @@ def test_the_shell_opens_a_waiting_runs_page_with_its_row(
     row = _show(qapp, page, size=(page.width(), page.height()))
 
     assert row.isVisibleTo(window) and _line(row) == WAITING_LINE
-    assert not _button(page, _PAGES[kind][1]).isEnabled()
+    assert not _shows(page, _PAGES[kind][1])
     for rule in requirements.for_kind("label"):
         rule.check(row._line)  # the shell made the page's text selectable
     _save(window, f"shell_waiting_{kind}")

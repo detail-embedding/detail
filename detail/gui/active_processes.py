@@ -34,9 +34,9 @@ number that makes it tempting to do inline.
 **The Runs section is the job queue's screen** (``DESIGN_PLAN.md`` §6 *Managing the queue*,
 *The listing*; §15 *In the app*). A line above the table says what the queue is doing
 (:class:`QueueBar`); the table shows each run's place in the order, why it waits and which
-GPU it is on; the buttons under the table move, pause, start or cancel the selected run.
-Remove from queue is not here: it deletes a waiting run's record, and a delete lives on the
-page of what it deletes, which a double-click on the row opens.
+GPU it is on; the buttons under the table move, pause, start, cancel or remove the selected
+run. Cancel run and Remove from queue are one button, which reads what applies: a run that has
+not started is taken out, and any other is cancelled.
 
 **Two reads, both off the UI thread.** While the page is shown it reads the queue's state
 every :data:`QUEUE_POLL_S` seconds (one small file) and writes what changed into the rows
@@ -54,6 +54,7 @@ the queue refuses is shown in a box titled *Queue*, in the queue's own words.
 from __future__ import annotations
 
 import dataclasses
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -79,6 +80,7 @@ from detail.api.queue import Queue
 from detail.api.queue import QueueEntry
 from detail.api.queue import QueueState
 from detail.configs.queue import QueueSettings
+from detail.core.dataclasses import JobStatus
 from detail.gui import run_queue
 from detail.gui import unreadable as unreadable_ui
 from detail.gui._pydantic_form import field_meta
@@ -111,6 +113,10 @@ from detail.storage import queue_store
 #: (``gui/run_queue.py``, which this module imports and which cannot import this one).
 QUEUE_POLL_S = run_queue.QUEUE_POLL_S
 
+#: How long a failed run stays in the Runs table, in days (:func:`_belongs_here`). It stays
+#: on its experiment's own page until it is deleted.
+FAILED_SHOWN_DAYS = 7
+
 #: A run's row: the columns of ``detail queue list``. An export's differs — see
 #: `_EXPORT_COLUMNS` — which is the argument for sections.
 _COLUMNS = ["order", "experiment", "what", "run", "status", "GPU", "started"]
@@ -140,6 +146,9 @@ _PREVIEW_ROW = "preview builds"
 #: The title of the box a refusal of the queue is shown in: the one a waiting run's page
 #: uses.
 QUEUE_TITLE = run_queue.REFUSAL_TITLE
+#: The queue's line above the Runs table.
+QUEUE_RUNNING = "Queue running"
+QUEUE_PAUSED = "Queue paused"
 
 # --- why a button under the Runs table is greyed (its tooltip) --------------------------- #
 #: The buttons and two of these texts are the design text's (§6 *Managing the queue*, *The
@@ -149,14 +158,12 @@ NOT_MOVABLE = "Only work in the queue can be moved."
 ALREADY_FIRST = "Already first in the queue."
 ALREADY_LAST = "Already last in the queue."
 NOT_PAUSABLE = "Only work in the queue can be paused."
-NOTHING_STARTED = "Nothing has started yet; Remove from queue takes it out."
 HAS_ENDED = "This run has ended."
 #: A run of a kind ``pages.CANCEL_QUESTIONS`` or ``RUN_KINDS`` names no cancel for. No kind
 #: the app lists is one: ``tests/gui/test_active_processes.py`` holds both tables together.
 NO_CANCEL = "Detail has no cancel for this kind of run."
-#: While a request waits for the queue's answer: the busy label, and why every button of
-#: the queue is greyed meanwhile.
-WAITING_FOR_QUEUE = "Waiting for the queue…"
+#: The one text of a wait for the queue, also a waiting run's page's.
+WAITING_FOR_QUEUE = run_queue.WAITING_FOR_QUEUE
 #: What Queue settings says when it is closed while its request still waits.
 STILL_WAITING = (
     "Still waiting for the queue to answer. This window closes when it does."
@@ -191,7 +198,10 @@ def _record_key(run: active.ActiveRun) -> tuple:
 
 
 def _started(run: active.ActiveRun) -> str:
-    return (run.created_at or "").replace("T", " ")[:16]
+    """When a run started: blank for one in the queue that has not. A run that is not in
+    the queue has only the time it was created."""
+    at = run.created_at if run.position is None else run.started_at
+    return (at or "").replace("T", " ")[:16]
 
 
 def _run_cells(run: active.ActiveRun) -> tuple:
@@ -360,9 +370,9 @@ class _Section(QWidget):
         fit_table_height(view)
         # The hint goes with the rows: inviting a double-click on a table with none is the
         # empty-state class this page's own notice exists to avoid.
-        self._caption.setText(
-            summary + (" — double-click a row to open it" if runs else "")
-        )
+        hint = " — double-click a row to open it" if runs else ""
+        self._caption.setText(summary + hint if summary else "")
+        self._caption.setVisible(bool(summary))
         if kept is not None and self.select(kept):
             view.verticalScrollBar().setValue(scrolled)
         self.selection_changed.emit()
@@ -392,6 +402,7 @@ class _Section(QWidget):
         is running.
         """
         self._runs = {}
+        self._caption.show()
         self._caption.setText(
             unreadable_ui.table_notice(f"The {self._title.lower()}", entry)
         )
@@ -406,10 +417,10 @@ class _Section(QWidget):
 class QueueBar(QWidget):
     """The queue's line above the Runs table: what the queue is doing, and its buttons.
 
-    The line is the queue's headline (``QueueState.headline``): ``Queue: running. 1
-    running, 4 waiting.``, or ``Queue is paused. 4 waiting.``, ending with how many runs
-    a restart cut off while there are any. Then **Pause queue** or **Resume queue**,
-    **Resume cut-off runs** while a restart has paused runs, and **Queue settings…**.
+    The line says ``Queue running`` or ``Queue paused`` and nothing else: how many runs
+    there are, and which were cut off, the table shows. Then **Pause queue** or **Resume
+    queue**, **Resume cut-off runs** while a restart has paused runs, and **Queue
+    settings…**.
     Under the line, in a muted colour, the *Queue put back* text while it applies.
 
     It reads nothing and sends nothing: the page gives it each reading
@@ -457,8 +468,8 @@ class QueueBar(QWidget):
         one (what ``Queue.rebuilt_notice`` returns)."""
         self._unreadable = None
         self._headline.setPalette(self._plain)
-        self._headline.setText(state.headline)
         paused = state.paused_reason is not None
+        self._headline.setText(QUEUE_PAUSED if paused else QUEUE_RUNNING)
         self.pause.setText("Resume queue" if paused else "Pause queue")
         self.resume_cut_off.setVisible(state.cut_off > 0)
         self._notice.setText(rebuilt_notice or "")
@@ -559,7 +570,9 @@ class RowButtons:
     """What the buttons under the Runs table offer for one selected row.
 
     Each of the five is ``""`` when the button applies, else why it is greyed (its
-    tooltip). ``resumes`` is whether the one Pause / Resume button reads **Resume**.
+    tooltip). ``resumes`` is whether the one Pause / Resume button reads **Resume**, and
+    ``removes`` whether the last one reads **Remove from queue** and not **Cancel run**:
+    a run nothing of which has started is taken out, and any other is cancelled.
     """
 
     move_up: str
@@ -568,6 +581,7 @@ class RowButtons:
     start_anyway: str
     cancel: str
     resumes: bool = False
+    removes: bool = False
 
 
 def _cancel_reason(run: active.ActiveRun, entry: QueueEntry | None) -> str:
@@ -575,9 +589,7 @@ def _cancel_reason(run: active.ActiveRun, entry: QueueEntry | None) -> str:
     if run.kind not in CANCEL_QUESTIONS or run.kind not in cancels:
         return NO_CANCEL
     if entry is not None:
-        # The other side of the queue's rule for Remove from queue: what Remove is refused
-        # for, Cancel run is the way out of.
-        return NOTHING_STARTED if entry.why_not_removed is None else ""
+        return ""
     return "" if run.is_active else HAS_ENDED
 
 
@@ -599,7 +611,8 @@ def row_buttons(
     if run is None:
         return RowButtons(*([SELECT_A_RUN] * 5))
     if entry is not None and entry.state == "removing":
-        return RowButtons(*([queue_store.BEING_REMOVED_TEXT] * 5))
+        # A removal that stopped half way: removing it again finishes it.
+        return RowButtons(*([queue_store.BEING_REMOVED_TEXT] * 4), "", removes=True)
     label = run.label if entry is None else entry.label
     busy_gpu = entry is not None and (entry.waiting_for or ("", ""))[0] == "gpu_other"
     start_anyway = "" if busy_gpu else not_waiting_for_a_busy_gpu(label)
@@ -613,6 +626,7 @@ def row_buttons(
         start_anyway=start_anyway,
         cancel=cancel,
         resumes=entry.paused,
+        removes=entry.why_not_removed is None,
     )
 
 
@@ -636,7 +650,31 @@ def _scan() -> tuple[object, list[active.ActiveRun]]:
         seen: object = _signature(Queue.local().state())  # off-thread
     except (OSError, ValueError, experiment_lock.ComputerIdError):
         seen = None
-    return seen, active.list_active()
+    return seen, [run for run in active.list_active() if _belongs_here(run)]
+
+
+def _belongs_here(run: active.ActiveRun) -> bool:
+    """Whether a run is listed on this page, or only on its experiment's own. Off the UI
+    thread: it looks at the folder of a failed run.
+
+    ``list_active`` keeps every run that failed or was cancelled until it is deleted, so
+    the queue's table filled up with them. A run the user cancelled is not news to them.
+    One that failed is, for :data:`FAILED_SHOWN_DAYS`: counted from the last change in its
+    folder, since a record does not say when it ended and an old run that was tried again
+    may have failed last night.
+    """
+    if run.kind in (_EXPORT_KIND, _IMPORT_KIND) or run.entry_id is not None:
+        return True
+    if run.status == JobStatus.CANCELLED.value:
+        return False
+    if not run.is_failed:
+        return True
+    folder = api_queue.run_folder(run.experiment_dir, run.kind, run.run_id)
+    try:
+        changed = folder.stat().st_mtime if folder is not None else time.time()
+    except OSError:
+        return True  # it cannot be told how old it is, and it did fail
+    return time.time() - changed < FAILED_SHOWN_DAYS * 24 * 3600
 
 
 def _resume_cut_off_runs() -> None:
@@ -780,7 +818,7 @@ class ActiveProcessesPage(QWidget):
         self._move_down.clicked.connect(lambda: self._move(1))
         self._pause.clicked.connect(lambda: self._pause_or_resume_run())
         self._start_anyway.clicked.connect(lambda: self._read_start_anyway_offer())
-        self._cancel.clicked.connect(lambda: self._cancel_run())
+        self._cancel.clicked.connect(lambda: self._cancel_or_remove())
         for button in self._row_buttons():
             line.addWidget(button)
         line.addStretch(1)
@@ -859,20 +897,23 @@ class ActiveProcessesPage(QWidget):
 
     def _changed_by_the_queue(self, runs) -> list[active.ActiveRun]:
         """Those of ``runs`` whose entry, in the last reading, says something else of
-        them than their row does: each with its place, GPUs and status text as read."""
+        them than their row does: each with its place, GPUs, status text and
+        start as read."""
         changed = []
         for run in runs:
             entry = self._entries.get(run.entry_id)
             if entry is None:
                 continue
-            now = (entry.position, entry.gpus, entry.status_text)
-            if now != (run.position, run.gpus, run.status_text):
+            started = entry.started_at or ""
+            now = (entry.position, entry.gpus, entry.status_text, started)
+            if now != (run.position, run.gpus, run.status_text, run.started_at):
                 changed.append(
                     dataclasses.replace(
                         run,
                         position=entry.position,
                         gpus=entry.gpus,
                         status_text=entry.status_text,
+                        started_at=started,
                     )
                 )
         return changed
@@ -930,7 +971,8 @@ class ActiveProcessesPage(QWidget):
         # which someone will report — rather than in no section at all, which is a row that
         # exists in the API and appears on no screen and which nothing would fail over.
         others = [r for r in rows if r.kind not in (_EXPORT_KIND, _IMPORT_KIND)]
-        self._runs.set_runs(others, _summary(others))
+        # No caption: the queue's line is above, and the rest is what the table shows.
+        self._runs.set_runs(others, "")
 
     # -- the preview builds' row ------------------------------------------------------- #
     def _previews(self) -> tuple[str, int, int] | None:
@@ -964,6 +1006,7 @@ class ActiveProcessesPage(QWidget):
         run, entry = self._selected()
         state = row_buttons(run, entry, len(self._entries))
         self._pause.setText("Resume" if state.resumes else "Pause")
+        self._cancel.setText("Remove from queue" if state.removes else "Cancel run")
         reasons = (
             state.move_up,
             state.move_down,
@@ -1057,6 +1100,21 @@ class ActiveProcessesPage(QWidget):
             self._ask(
                 lambda: Queue.local().start_anyway(offer.entry_id, offer.gpu_index)
             )
+
+    def _cancel_or_remove(self) -> None:
+        run, entry = self._selected()
+        if row_buttons(run, entry, len(self._entries)).removes:
+            self._set_busy(True)
+            run_queue.remove_from_queue(
+                self,
+                self._runs,
+                entry.id,
+                removed=lambda _nothing: self._answered(),
+                declined=lambda: self._set_busy(False),
+                refused=self._refused,
+            )
+        else:
+            self._cancel_run()
 
     def _cancel_run(self) -> None:
         """Cancel the selected run, after the question its own page asks: through the
