@@ -178,6 +178,7 @@ def a_holder(experiment_name: str = "open_field") -> api_queue.QueueEntry:
         paused=False,
         paused_reason=None,
         use_busy_gpus=False,
+        why_not_removed="detection has started, so it cannot be removed. Cancel it instead.",
         added_at="2026-12-15T09:43:00Z",
         started_at="2026-12-15T09:43:14Z",
         steps=(step,),
