@@ -1640,8 +1640,6 @@ Imports …        (and one row for the open experiment's preview builds)
   | **Start anyway** | the code of `E.waiting_for` is `gpu_other` (the app goes by the code, never by the sentence) | `{label} is not waiting for a GPU that another program is using.` | the question below, then `Queue.start_anyway` |
   | **Remove from queue** / **Cancel run** (one button; its text follows `E.why_not_removed`) | **Remove** when it is `None`, a removal that stopped half way included; **Cancel** for any other `E`, and for an active run that is not in the queue | `This run has ended.` | `run_queue.remove_from_queue`; or `pages._confirm_and_cancel` with the question that run's own page asks (`pages.CANCEL_QUESTIONS`), then `Queue.cancel(E.id)`; for a row not in the queue, the cancel its kind names in `api.active.RUN_KINDS` |
 
-- **A run that is being removed** (`E.state` is `removing`) greys every button with
-  `queue_store.BEING_REMOVED_TEXT`: its Remove, on its own page, is what is left.
 - **Start anyway asks first**, with the question of `api.queue.start_anyway_offer`, read off
   the UI thread, and a yes is for the GPU the question named (`Queue.start_anyway(E.id, gpu)`).
   The question is declared in `requirements._CONFIRMATIONS`.
