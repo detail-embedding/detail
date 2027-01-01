@@ -136,7 +136,7 @@ def test_pause_queue_then_move_down_change_the_queue_and_the_page_shows_it(
     drain_until(qapp, lambda: page._state is not None and not page._reading)
     page._timer.stop()
     _read_again(qapp, page)
-    assert page._bar.headline() == "Queue: running. 1 running, 2 waiting."
+    assert page._bar.headline() == "Queue running"
     assert [(place, run) for place, run, _status in _rows(page)] == [
         ("1", "an_01"),
         ("2", "an_02"),
@@ -148,7 +148,7 @@ def test_pause_queue_then_move_down_change_the_queue_and_the_page_shows_it(
     drain_until(qapp, lambda: not page._busy, timeout_ms=60_000)
     assert queue_store.read_queue()["paused"] is True
     _read_again(qapp, page)
-    assert page._bar.headline() == "Queue is paused. 2 waiting."
+    assert page._bar.headline() == "Queue paused"
     assert page._bar.pause.text() == "Resume queue"
     assert _rows(page)[1] == ("2", "an_02", "waiting: the queue is paused")
 

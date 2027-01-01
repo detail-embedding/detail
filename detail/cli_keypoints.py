@@ -21,6 +21,7 @@ from detail.cli_compute import compute_target
 from detail.cli_numbers import FINITE_FLOAT
 from detail.cli_numbers import finite_float_range
 from detail.cli_paths import UserPath
+from detail.cli_queue import interactive_tool
 from detail.cli_queue import no_wait_option
 from detail.configs.keypoint_dataset import KeypointDatasetConfig
 from detail.configs.keypoint_detect import KeypointDetectConfig
@@ -992,20 +993,23 @@ def keypoints_test(
         label_devices,
         {"decode": decode, "side_rule": side_rule, "crop_px": crop_px},
     )
-    bar = _StageProgress()
-    try:
-        result = proj.test_keypoints(
-            n_frames=n_frames,
-            seed=seed,
-            exclude_audit_s=exclude_audit_s,
-            every_n_frames=every_n_frames,
-            progress=bar,
-            **teacher_args,
-        )
-    except _RECOVERABLE as e:
-        raise _fail(e)
-    finally:
-        bar.close()
+    # Not queued: it runs at once, and tells the queue it is there (§6). The command's
+    # own handler is inside, so what a hello that fails means is decided in one place.
+    with interactive_tool():
+        bar = _StageProgress()
+        try:
+            result = proj.test_keypoints(
+                n_frames=n_frames,
+                seed=seed,
+                exclude_audit_s=exclude_audit_s,
+                every_n_frames=every_n_frames,
+                progress=bar,
+                **teacher_args,
+            )
+        except _RECOVERABLE as e:
+            raise _fail(e)
+        finally:
+            bar.close()
     if cutoff is None:
         cutoff = result.default_cutoff
     scale = (
