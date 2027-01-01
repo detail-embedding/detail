@@ -937,6 +937,32 @@ class IndexTable(QWidget):
         self._view.setVisible(bool(rows))
         self._notice.setVisible(not rows)
 
+    def update_row(self, key, row: tuple) -> bool:
+        """Replace the cells of the row stamped ``key``, where it is; ``False`` when no
+        row carries that key.
+
+        For a page that reads again every few seconds (Active processes, while the queue
+        works): no row is removed, so the selection, the place the list was scrolled to
+        and the column widths someone dragged all stay, which a :meth:`set_rows` every
+        two seconds would undo each time. A table with a sort chosen is sorted again,
+        since a changed cell may belong elsewhere.
+        """
+        model = self._view.model()
+        for r in range(model.rowCount()):
+            if row_id(model.index(r, 0)) != key:
+                continue
+            for c, value in enumerate(row):
+                item = _cell(value)
+                item.setFont(MONO)
+                if c == 0:
+                    stamp_row_id(item, key)
+                model.setItem(r, c, item)
+            if self._view.isSortingEnabled():
+                header = self._view.horizontalHeader()
+                model.sort(header.sortIndicatorSection(), header.sortIndicatorOrder())
+            return True
+        return False
+
 
 #: The label and count columns of an overview row, wide enough for the longest of each
 #: ("Recording information", "6 columns · 2 rows") so the buttons line up down the page.
@@ -999,6 +1025,45 @@ def _index_caption(summary: str, *, rows: int | None = None) -> QLabel:
     exist, and it is composed here, before the table is even built.
     """
     return _instructions(_caption_text(summary, rows=rows))
+
+
+#: What each kind of run's cancel asks first: the question's title, and its text with
+#: the run's id as ``{id}``. Keyed by the kind in ``api.active.RUN_KINDS``. One table,
+#: because a run is cancelled from two places, its own page and Active processes, and
+#: both ask the same question (``tests/gui/test_active_processes.py`` holds the table to
+#: ``RUN_KINDS`` and every ``_confirm_and_cancel`` in the package to the table).
+CANCEL_QUESTIONS: dict[str, tuple[str, str]] = {
+    "run": ("Cancel run", "Cancel run {id}? Its in-flight workers will be stopped."),
+    "dataset": ("Cancel dataset", "Cancel dataset {id}? Its worker will be stopped."),
+    "export": (
+        "Cancel export",
+        "Cancel export {id}? Whatever it has already written is kept.",
+    ),
+    "model": (
+        "Cancel model",
+        "Cancel model {id}? Its training worker will be stopped and this run "
+        "discarded. To keep the weights it has reached, use Stop and keep.",
+    ),
+    "distill": (
+        "Cancel distill",
+        "Cancel distill run {id}? Its coordinator and stage worker will be stopped.",
+    ),
+    "analysis_run": (
+        "Cancel analysis",
+        "Cancel analysis {id}? Its worker will be stopped.",
+    ),
+}
+
+
+def cancel_question(kind: str, run_id: str) -> tuple[str, str]:
+    """The title and the text of the question asked before a run of ``kind`` is
+    cancelled (:data:`CANCEL_QUESTIONS`), for :func:`_confirm_and_cancel`.
+
+    Raises:
+        KeyError: ``kind`` has no cancel question.
+    """
+    title, text = CANCEL_QUESTIONS[kind]
+    return title, text.format(id=run_id)
 
 
 def _confirm_and_cancel(widget, title: str, message: str, fn, on_done) -> None:
@@ -6611,8 +6676,7 @@ class RunDetailPage(QWidget):
     def _cancel(self) -> None:
         _confirm_and_cancel(
             self,
-            "Cancel run",
-            f"Cancel run {self._run_id}? Its in-flight workers will be stopped.",
+            *cancel_question("run", self._run_id),
             lambda: self._experiment.cancel_run(self._run_id),
             self._build,
         )
@@ -7327,8 +7391,7 @@ class DatasetDetailPage(_FitDetailPage):
     def _cancel(self) -> None:
         _confirm_and_cancel(
             self,
-            "Cancel dataset",
-            f"Cancel dataset {self._dataset_id}? Its worker will be stopped.",
+            *cancel_question("dataset", self._dataset_id),
             lambda: self._experiment.cancel_dataset(self._dataset_id),
             self._build,
         )
@@ -7466,8 +7529,7 @@ class ExportRunDetailPage(_FitDetailPage):
     def _cancel(self) -> None:
         _confirm_and_cancel(
             self,
-            "Cancel export",
-            f"Cancel export {self._run_id}? Whatever it has already written is kept.",
+            *cancel_question("export", self._run_id),
             lambda: self._experiment.cancel_export(self._run_id),
             self._build,
         )
@@ -7578,9 +7640,7 @@ class ModelDetailPage(_FitDetailPage):
     def _cancel(self) -> None:
         _confirm_and_cancel(
             self,
-            "Cancel model",
-            f"Cancel model {self._model_id}? Its training worker will be stopped and this "
-            "run discarded. To keep the weights it has reached, use Stop and keep.",
+            *cancel_question("model", self._model_id),
             lambda: self._experiment.cancel_model(self._model_id),
             self._build,
         )
@@ -7885,9 +7945,7 @@ class DistillRunDetail(_FitDetailPage):
     def _cancel(self) -> None:
         _confirm_and_cancel(
             self,
-            "Cancel distill",
-            f"Cancel distill run {self._run_id}? Its coordinator and stage worker "
-            "will be stopped.",
+            *cancel_question("distill", self._run_id),
             lambda: self._experiment.cancel_distill(self._run_id),
             self._build,
         )
@@ -8849,8 +8907,7 @@ class AnalysisRunDetailPage(_FitDetailPage):
     def _cancel(self) -> None:
         _confirm_and_cancel(
             self,
-            "Cancel analysis",
-            f"Cancel analysis {self._run_id}? Its worker will be stopped.",
+            *cancel_question("analysis_run", self._run_id),
             lambda: self._experiment.cancel_analysis(self._run_id),
             self._build,
         )

@@ -628,6 +628,21 @@ class MainWindow(QMainWindow):
         if opener is not None:
             opener(run.run_id)
 
+    def _preview_counts(self) -> tuple[str, int, int] | None:
+        """The open experiment's preview builds, for the one row Active processes lists
+        of them: the experiment's name, the recordings built and their total since the
+        queue was last idle (``PreviewQueue.counts``). ``None`` while nothing builds."""
+        queue = self._preview_queue
+        if queue is None or not queue.busy:
+            return None
+        try:
+            name = queue.experiment.name
+        except (OSError, ValueError):
+            # Its folder is gone or its config cannot be read: there is no name to list
+            # the builds under, and the page asks again every two seconds.
+            return None
+        return (name, *queue.counts())
+
     def _active_run_openers(self) -> dict:
         """Which page shows each kind of run the Active-runs listing can show.
 
@@ -673,7 +688,10 @@ class MainWindow(QMainWindow):
             self._set_page_help("experiments_group")
         elif mode == "runs":
             self._show(
-                ActiveProcessesPage(on_open=self._open_active_run), "Active processes"
+                ActiveProcessesPage(
+                    on_open=self._open_active_run, preview_counts=self._preview_counts
+                ),
+                "Active processes",
             )
             # Every other branch here sets the page help and this one did not, so arriving from
             # Configuration left the Info button up and pointing at the Configuration doc.

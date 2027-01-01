@@ -871,3 +871,69 @@ def test_the_export_packs_no_lock_folder_and_an_import_places_none(
     dest = export_store.import_experiment(older, workspace)
     assert (dest / "config.yaml").is_file()
     assert not el.lock_dir(dest).exists()
+
+
+# --------------------------------------------------------------------------- #
+# a hold taken for one piece of work
+# --------------------------------------------------------------------------- #
+def test_a_hold_taken_for_one_piece_of_work_is_not_let_go_of_under_a_later_asker(exp):
+    """**The class: a resource with one owner slot, lent out by "was it held before I
+    came?".** The app cancels a run of an experiment it does not have open: it opens the
+    experiment for the cancel, and lets go of it afterwards because it did not have it
+    before. A hold is one for each folder for the whole process and is not counted, so
+    when the user opens that same experiment in the app while the cancel still runs
+    (it can take seconds), the app's ``hold`` finds the cancel's hold and takes none.
+    The cancel's plain ``release`` then let go of the experiment the app showed as
+    open: another computer could take it over while the app wrote in it.
+
+    ``release_unless_asked_again`` is the borrower's way to let go: it does nothing
+    when anything in this process asked for the experiment since it was taken, in one
+    step with the check. The later asker's own ``release`` still lets go."""
+    el.hold(exp)  # the cancel's
+    el.hold(exp)  # the app opens the experiment meanwhile: it finds the hold
+
+    assert el.release_unless_asked_again(exp) is False
+    assert el.held_here(exp)
+
+    el.release(exp)  # the app closes it: a hold is not counted, one close lets go
+    assert not el.held_here(exp)
+
+
+def test_a_hold_taken_for_one_piece_of_work_is_let_go_of_when_nobody_else_asked(exp):
+    el.hold(exp)
+    assert el.release_unless_asked_again(exp) is True
+    assert not el.held_here(exp)
+    assert el.read_holder(exp).released  # the clean stop was written
+
+    # And of what is not held, nothing: as ``release``.
+    assert el.release_unless_asked_again(exp) is True
+
+    # A hold taken again starts with nobody else having asked.
+    el.hold(exp)
+    assert el.release_unless_asked_again(exp) is True
+
+
+def test_a_hold_let_go_of_during_a_later_askers_look_is_taken_anew(exp, monkeypatch):
+    """The later asker's ``hold`` looks at the hold it found (a read of ``lock.yaml``)
+    before it counts itself on it. The borrower can let go in that moment: it still
+    sees nobody else. The asker must then take the experiment anew. It used to return
+    as if it held it: the app showed an experiment open that nothing held, the very
+    thing ``release_unless_asked_again`` is for. No threads here: the borrower's letting
+    go is made to happen inside the asker's look."""
+    el.hold(exp)  # the borrower's
+    look = el._check_hold
+    let_go = []
+
+    def look_while_the_borrower_lets_go(experiment_dir, hold_, cid):
+        answer = look(experiment_dir, hold_, cid)
+        if not let_go:
+            let_go.append(el.release_unless_asked_again(experiment_dir))
+        return answer
+
+    monkeypatch.setattr(el, "_check_hold", look_while_the_borrower_lets_go)
+
+    el.hold(exp)  # the app opens the experiment
+
+    assert let_go == [True]  # the borrower did let go, in that moment
+    assert el.held_here(exp)
+    assert not el.read_holder(exp).released

@@ -43,6 +43,18 @@ and for a copy of Detail's code to be made. The app called both inside the open 
 experiment, so the window could stand still for that long with nothing said. They are seams
 now, with ``ensure_scheduler``, the call under both that does the waiting.
 ``tests/gui/test_queue_on_open.py`` is the behaviour.
+
+**A fifth class: a request another process answers, sent inside a click** (#287). Every
+change of the job queue (pause, resume, move, start anyway, remove, cancel, the setting) is
+a request the scheduler answers, and the sender waits up to ten seconds for the answer and
+may start a scheduler first. Every read of the queue is a read of ``queue.json``, cheap and
+still a file that may sit on a share. So **nothing of this computer's queue is asked on the
+UI thread**: ``Queue.local(`` is the seam, wherever it is written, with the methods whose
+names are theirs alone for a call through a bound name, and ``read_gpus(``, which asks the
+GPU driver. A function that runs off the UI thread as a whole says so on the line
+(``# off-thread``), like every other seam here.
+``tests/gui/test_active_processes.py`` is the behaviour: each button's request is spied and
+the spy records its thread.
 """
 
 import re
@@ -212,6 +224,26 @@ _SEAMS = (
     "pick_up_requests(",
     "queue_store.wake(",
     "ensure_scheduler(",
+    # The job queue from the app (the fifth class above). `Queue.local(` is every use of
+    # this computer's queue: its reads (`state`, `find`, `entry`, `readers_of`) and its
+    # requests (`pause`, `resume`, `move`, `remove`, `cancel`), whose names alone would
+    # match half the package (`.move(`, `.remove(`, `.cancel(`, `.find(`). The rest are the
+    # methods and functions whose names are the queue's own, for a call through a name the
+    # queue was bound to: the two entry requests, Start anyway and the offer with its
+    # question, the setting, the GPU's holder and the two notices. `.start_anyway(` is
+    # dotted so that a method named `_confirm_start_anyway(` is not taken for it.
+    "Queue.local(",
+    "pause_entry(",
+    "resume_entry(",
+    ".start_anyway(",
+    "start_anyway_offer(",
+    "set_cpu_slots(",
+    "gpu_holder(",
+    "restart_notice(",
+    "rebuilt_notice(",
+    # One reading of the computer's GPUs asks the driver, which can take a while and can
+    # hang (#283). A window takes it once, in a `BackgroundCall`.
+    "read_gpus(",
 )
 
 #: Launch methods this scan does not look for, and why. An entry that is no longer a launch
@@ -406,6 +438,51 @@ def test_the_scan_would_catch_an_inline_launch():
     assert (
         _seams_in("            self._experiment.delete_distill(self._run_id)") == set()
     )
+
+
+def test_the_scan_would_catch_a_queue_request_or_read_on_the_ui_thread():
+    """Each button of the queue's screen as it would read with its request sent inside
+    the click, and the page's read as it would read inside a timer's slot."""
+    inline = {
+        "        Queue.local().pause()": {"Queue.local("},
+        "        Queue.local().move(entry.id, by=-1)": {"Queue.local("},
+        "        Queue.local().cancel(entry.id)": {"Queue.local("},
+        "        Queue.local().pause_entry(entry.id)": {"Queue.local(", "pause_entry("},
+        "        Queue.local().start_anyway(entry.id)": {
+            "Queue.local(",
+            ".start_anyway(",
+        },
+        "        Queue.local().set_cpu_slots(self.cpu_slots())": {
+            "Queue.local(",
+            "set_cpu_slots(",
+        },
+        "        self._show(Queue.local().state())": {"Queue.local("},
+        "        entry = Queue.local().find(experiment.dir, kind, run_id)": {
+            "Queue.local("
+        },
+        # Through a name the queue was bound to: the binding is the line that is caught,
+        "        queue = Queue.local()": {"Queue.local("},
+        # and so is each call whose name is the queue's own.
+        "            queue.resume_entry(entry.id)": {"resume_entry("},
+        "        notice = queue.rebuilt_notice()": {"rebuilt_notice("},
+        "        holder = queue.gpu_holder(gpu)": {"gpu_holder("},
+        "        offer = api_queue.start_anyway_offer(entry.id)": {
+            "start_anyway_offer("
+        },
+        "        reading = gpu_state.read_gpus()": {"read_gpus("},
+    }
+    for line, seams in inline.items():
+        assert _seams_in(line) == seams, line
+    # ...and none fires on the request as it is written now, handed to a busy call,
+    assert _seams_in("            self._ask(lambda: Queue.local().pause())") == set()
+    assert (
+        _seams_in("        call = BackgroundCall(gpu_state.read_gpus, receiver=self)")
+        == set()
+    )
+    # nor on a function that runs off the UI thread as a whole and says so,
+    assert _seams_in("    queue = Queue.local()  # off-thread") == set()
+    # nor on the page's own method that asks the question before Start anyway.
+    assert _seams_in("        self._confirm_start_anyway(offer)") == set()
 
 
 def test_the_scan_would_catch_a_queue_call_inside_an_open_or_a_click():
