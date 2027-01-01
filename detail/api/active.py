@@ -68,6 +68,8 @@ class ActiveRun:
     gpus: tuple[int, ...] = ()
     status_text: str = ""
     entry_id: str | None = None
+    #: When the first of the entry's pieces started; "" while none has.
+    started_at: str = ""
 
     @property
     def is_failed(self) -> bool:
@@ -282,7 +284,7 @@ def waiting_ids(experiment) -> dict[str, list[str]]:
 
 def _queue_columns(experiment, runs: list[ActiveRun], listed: dict) -> list[ActiveRun]:
     """``runs`` of one experiment, each that the queue lists with its entry's place, GPUs,
-    status text and id.
+    status text, id and start.
 
     A record is matched to an entry as `Queue.find` matches one: by the experiment as
     `queue_store.experiment_key` spells it, the run's kind and its id. So any spelling of the
@@ -304,6 +306,7 @@ def _queue_columns(experiment, runs: list[ActiveRun], listed: dict) -> list[Acti
                 gpus=entry.gpus,
                 status_text=entry.status_text,
                 entry_id=entry.id,
+                started_at=entry.started_at or "",
             )
         out.append(run)
     return out

@@ -462,7 +462,7 @@ def test_own_pids_of_the_real_process_hold_its_own_pid():
     assert os.getpid() in gpus._own_pids()
 
 
-# --- the free GPU among some: what Choose another GPU ticks (#287) --------------------- #
+# --- the free GPU among some: what the out-of-memory window picks (#287) --------------- #
 def test_the_pick_among_some_gpus_is_the_free_one_of_those_alone(monkeypatch, tmp_path):
     """The window an interactive tool opens when it runs out of memory on GPU 1 asks
     for the free GPU among the others. GPU 1 is the emptiest of the three and is not

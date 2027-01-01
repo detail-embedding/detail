@@ -46,8 +46,6 @@ HOLDER_TEXT = (
     "Pause the queue, or choose another GPU. The GPU is free once the running work "
     "finishes."
 )
-#: What a command adds after it.
-PAUSE_SENTENCE = 'Run "detail queue pause" to pause the queue.'
 
 
 def out_of_memory() -> BaseException:
@@ -241,7 +239,8 @@ def assert_the_one_error_line(result, text: str, *, held: bool) -> None:
     # A command with a progress bar may have drawn it before the model ran out; what
     # the command says of the failure is its last line, and its only ``Error:`` line.
     lines = result.output.splitlines()
-    assert lines[-1] == f"Error: {text} {PAUSE_SENTENCE}", result.output
+    named = text.replace("Pause the queue,", 'Pause the queue ("detail queue pause"),')
+    assert lines[-1] == f"Error: {named}", result.output
     assert sum("Error:" in line for line in lines) == 1, result.output
     assert "Traceback" not in result.output, result.output
     me = os.getpid()

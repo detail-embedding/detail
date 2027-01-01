@@ -73,7 +73,6 @@ from detail.checks import commands
 from detail.core import gpu_state
 from detail.core import hostinfo
 from detail.core.dataclasses import CheckResult, CheckStatus, ComputeTarget
-from detail.executor import scheduler
 from detail.gui import app as app_module
 from detail.gui import arena
 from detail.gui import cuda_doctor, pages, streams
@@ -83,7 +82,6 @@ from detail.gui.compute_target import GpuChoice
 from detail.storage import locations
 from detail.storage import models as models_store
 from detail.storage import queue_store
-from detail.storage import runs as runs_store
 
 _ROOT = Path(__file__).resolve().parent.parent
 _SAMPLE = _ROOT / "docs" / "assets" / "sample-data"
@@ -2435,195 +2433,20 @@ def _render_clustering_chapter(demo_dir: Path) -> None:
     _render_clustering_views(demo_dir)
 
 
-#: The stand-in computer's GPUs as its queue file lists them (``queue.json``'s ``gpus``):
-#: GPU 0 has the running run, and another program is using GPU 1.
-_QUEUE_GPUS = [
-    {
-        "index": 0,
-        "uuid": "GPU-00000000-d72c-4106-c12f-20bd9faed9f6",
-        "name": "NVIDIA RTX A6000",
-        "memory_gb": 48.0,
-        "memory_used_gb": 3.0,
-        "use": "detail",
-        "other_pids": [],
-    },
-    {
-        "index": 1,
-        "uuid": "GPU-00000001-d72c-4106-c12f-20bd9faed9f6",
-        "name": "NVIDIA RTX A6000",
-        "memory_gb": 48.0,
-        "memory_used_gb": 11.2,
-        "use": "other",
-        "other_pids": [4242],
-    },
-]
-
-
-def _queued_run(
-    experiment: Experiment,
-    run_id: str,
-    module_id: str,
-    created_at: str,
-    *,
-    status: str = "pending",
-    state: str = "waiting",
-    waiting_for: tuple[str, str] | None = ("gpu", "waiting for a GPU"),
-    status_text: str | None = None,
-    paused_reason: str | None = None,
-    piece: dict | None = None,
-) -> dict:
-    """A processing run on one recording: its record as its launch leaves it, and its
-    entry as the scheduler lists it (``DESIGN_PLAN.md`` §6 *queue.json*).
-
-    The entry is made by the one builder of an entry (``queue_store.entry_for_run``); the
-    members a scheduler adds to it are added here, since no scheduler runs. Its ``launch``
-    is empty: only a scheduler reads that, to start the run.
-    """
-    runs_store.run_dir(experiment.dir, run_id).mkdir(parents=True, exist_ok=True)
-    runs_store.write_run(
-        experiment.dir,
-        run_id,
-        {
-            "id": run_id,
-            "module_id": module_id,
-            "recording_ids": [],
-            "config": {},
-            "per_recording": {},
-            "created_at": created_at,
-            "status": status,
-        },
-    )
-    step = queue_store.StepSpec(
-        kind="processing",
-        module_id=module_id,
-        run_id=run_id,
-        run_dir=f"runs/{run_id}",
-        allowed_gpus="any",
-        pieces=(("recording_001", "recording_001", 1),),
-    )
-    entry = queue_store.entry_for_run(
-        experiment.dir, "run", [step], label=module_id, launch={}, added_from="gui"
-    )
-    reason = None if waiting_for is None else dict(zip(("code", "text"), waiting_for))
-    entry.update(
-        paused=paused_reason is not None,
-        paused_reason=paused_reason,
-        state=state,
-        waiting_for=reason,
-        status_text=status_text or (reason["text"] if reason else ""),
-    )
-    for each in entry["steps"][0]["pieces"]:
-        each.update(
-            {
-                "gpus": [],
-                "pid": None,
-                "coordinator_pid": None,
-                "stage_run_id": None,
-                "run_dir": None,
-                "status": None,
-                "reason": None,
-                "granted_at": None,
-                "started_at": None,
-                "ended_at": None,
-                **(piece or {}),
-            }
-        )
-    return entry
-
-
-def _full_queue(parent: Path) -> Experiment:
-    """Two experiments under ``parent`` and a queue of five runs across them, one of each
-    thing a row can be, with one failed run the queue does not list. Returns the first.
-
-    The same cast as the tests of the queue's screen read (``tests/gui/queue_rows.py``),
-    written as a scheduler that has since exited left it. No scheduler runs on it
-    (:func:`_stand_in_machine`).
-    """
-    demo = Experiment.create("Top-down demo", parent_dir=parent)
-    other = Experiment.create("Home cage", parent_dir=parent)
-    busy = "waiting for GPU 1, in use by another program"
-    cut_off = "cut off by a restart; resume it to run it again"
-    entries = [
-        _queued_run(
-            demo,
-            "run_021",
-            "detection",
-            "2026-12-28T09:10:00Z",
-            status="running",
-            state="running",
-            waiting_for=None,
-            status_text="detection · 14 of 50",
-            piece={"state": "running", "gpus": [0]},
-        ),
-        _queued_run(demo, "run_022", "tracking", "2026-12-28T09:20:00Z"),
-        _queued_run(
-            other,
-            "run_004",
-            "detection",
-            "2026-12-28T09:30:00Z",
-            waiting_for=("gpu_other", busy),
-        ),
-        _queued_run(
-            other,
-            "run_005",
-            "embedding",
-            "2026-12-28T09:40:00Z",
-            state="paused",
-            waiting_for=("paused", "paused"),
-            paused_reason="user",
-        ),
-        _queued_run(
-            demo,
-            "run_019",
-            "detection",
-            "2026-12-27T22:00:00Z",
-            status="running",
-            state="cut_off",
-            waiting_for=("cut_off", cut_off),
-            paused_reason="restart",
-            piece={"state": "cut_off"},
-        ),
-    ]
-    # Failed, and so not in the queue: listed after it, with no place.
-    runs_store.run_dir(demo.dir, "run_017").mkdir(parents=True, exist_ok=True)
-    runs_store.write_run(
-        demo.dir,
-        "run_017",
-        {
-            "id": "run_017",
-            "module_id": "detection",
-            "recording_ids": [],
-            "config": {},
-            "per_recording": {},
-            "created_at": "2026-12-27T18:00:00Z",
-            "status": "failed",
-        },
-    )
-    scheduler.write_queue_file(
-        queue_store.queue_dir() / queue_store.QUEUE_FILENAME,
-        {
-            "schema_version": 1,
-            "computer": "lab-pc",
-            "scheduler": None,
-            "paused": False,
-            "paused_reason": None,
-            "paused_at": None,
-            "rebuilt_at": None,
-            "settings": {"cpu_slots": 8},
-            "gpus": _QUEUE_GPUS,
-            "gpu_reading": {"state": "read", "error": None},
-            "interactive": [],
-            "entries": entries,
-            "answers": {},
-        },
-    )
-    return demo
-
-
 def _render_queue(parent: Path) -> None:
     """Active processes as the job queue's screen, and a run's page while the run waits."""
+    # The queue the screens' tests read: one of each thing a row can be, under the names of
+    # the guide's experiments. No scheduler runs on it (:func:`_stand_in_machine`).
+    if str(_ROOT) not in sys.path:
+        sys.path.insert(0, str(_ROOT))
+    from detail.storage.code_copies import CodeCopy
+    from tests import code_stand_in
+    from tests.gui import queue_rows
+
+    # What an entry says its run starts from. Nothing starts here, so no copy is made.
+    code_stand_in._session_copy = CodeCopy("0" * 16, "", _ROOT, sys.executable, "")
     out = "queue"
-    demo = _full_queue(parent)
+    demo = queue_rows.full_queue(parent, ("Top-down demo", "Home cage")).open_field
     window = MainWindow()
     window._build_label.hide()
     window.resize(1240, 760)

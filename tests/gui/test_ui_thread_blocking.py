@@ -258,7 +258,7 @@ _SEAMS = (
     # The out-of-memory window of an interactive tool (`gui/gpu_memory.py`): which run of
     # the queue is on the GPU is a read of the queue's file under another name
     # (`gpu_memory_holder(` does not contain `gpu_holder(`), and the GPU ticked under
-    # Choose another GPU is a reading of the GPUs, by either of its two names.
+    # Which of the other GPUs is free is a reading of the GPUs, by either of its two names.
     "gpu_memory_holder(",
     "pick_free_gpu(",
     "pick_free_gpu_among(",

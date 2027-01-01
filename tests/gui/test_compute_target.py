@@ -277,28 +277,8 @@ def test_set_value_ticks_the_gpus_named_and_leaves_out_one_not_listed(qapp):
     assert choice.value() == "any"
 
 
-def test_a_gpu_the_control_leaves_out_is_never_offered_nor_ticked(qapp):
-    """The window an interactive tool opens when it runs out of memory on a GPU offers
-    the others (``gui/gpu_memory.py``). A GPU left out has no tick box under any
-    reading, and cannot be ticked by number; every form's control leaves none out."""
-    choice = GpuChoice(leave_out=[0])
-    choice.set_reading(TWO_GPUS)
-    assert _box_texts(choice) == ["Any free GPU", "GPU 1 · NVIDIA GeForce RTX 2080 Ti"]
-    assert choice.gpu_numbers() == [1]
-    choice.set_value([0, 1])
-    assert choice.value() == [1]
-    choice.set_value([0])
-    assert choice.value() == "any"
-    choice.set_reading(TWO_GPUS)  # read again: still left out
-    assert choice.gpu_numbers() == [1]
-
-    every = GpuChoice()
-    every.set_reading(TWO_GPUS)
-    assert every.gpu_numbers() == [0, 1]
-
-
 def test_a_row_can_be_told_to_tick_one_gpu_and_no_other(qapp):
-    """What *Choose another GPU* does to the form of the tool that ran out of GPU
+    """What **Run again** does to the form of the tool that ran out of GPU
     memory: the row shows where the tool runs now. A GPU the row does not list leaves
     it as it was."""
     _host, _form, row = _row_in_a_form()
