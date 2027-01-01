@@ -785,7 +785,7 @@ def test_a_run_queued_again_says_what_it_replaced(experiment, followed, monkeypa
     # runs the record said its recordings read.
     assert entry["record_before"] == {
         "status": "failed",
-        "error": None,
+        "error": "coordinator error: OSError: it stopped",
         "per_recording": {
             "recording_000": {
                 "run_id": "probe_01",

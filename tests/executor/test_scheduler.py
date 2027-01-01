@@ -4943,7 +4943,8 @@ def test_an_experiment_that_is_slow_to_refuse_is_not_tried_at_every_tick(
     now[0] += 2.0
     assert sched.tick() and tried.count("dead") == 2
     # An entry that is added again once the last one left is tried at once.
-    assert _send(sched, "remove", {"entry_id": waits["id"]})["ok"]
+    for step in ("remove", "removed"):
+        assert _send(sched, step, {"entry_id": waits["id"]})["ok"]
     waits = queue_stand_in.job_entry(dead)
     _add(sched, waits)
     assert tried.count("dead") == 3
