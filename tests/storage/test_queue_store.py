@@ -45,6 +45,7 @@ test has its own config folder (``conftest._isolate_machine_storage``).
 
 from __future__ import annotations
 
+import ast
 import collections
 import json
 import os
@@ -2126,3 +2127,80 @@ def test_the_queues_one_setting_has_its_bounds_and_its_words():
         "advanced": True,
     }
     assert list(QueueSettings.model_fields) == ["cpu_slots"]
+
+
+#: The calls that read ``queue.json`` or a request and raise when it cannot be read.
+_LOOKUPS = {
+    "read_queue",
+    "read_request",
+    "listed_entries",
+    "find_listed",
+    "find_entry",
+    "entry_of_run_dir",
+}
+_QUEUE_LOOKUPS = {"find", "readers_of", "entry", "state"}  # of ``Queue.local()``
+
+
+def _half_caught(source: str) -> list[int]:
+    """The line of each ``except`` that names the error of a damaged file, and not the
+    system's refusal, around a lookup in the queue's files."""
+
+    def looks_up(node: ast.AST) -> bool:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            return node.func.id in _LOOKUPS
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            return False
+        if node.func.attr in _LOOKUPS:
+            return True
+        owner = node.func.value
+        return node.func.attr in _QUEUE_LOOKUPS and "Queue.local" in ast.unparse(owner)
+
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Try):
+            continue
+        if not any(looks_up(n) for part in node.body for n in ast.walk(part)):
+            continue
+        caught = [ast.unparse(h.type) if h.type else "OSError" for h in node.handlers]
+        whole = any("CANNOT_READ" in c or "Exception" in c for c in caught)
+        named = {name.strip("() ") for c in caught for name in c.split(",")}
+        if "StoredFormatError" in named and not whole and "OSError" not in named:
+            lines.append(node.handlers[0].lineno)
+    return lines
+
+
+def test_no_caller_answers_for_a_damaged_queue_file_only():
+    """A damaged file and a refused read are both "it cannot be told"
+    (``queue_store.CANNOT_READ``): a caller that answers for one answers for both."""
+    root = Path(queue_store.__file__).resolve().parents[1]
+    found = {
+        path.relative_to(root).as_posix(): len(lines)
+        for path in sorted(root.rglob("*.py"))
+        if (lines := _half_caught(path.read_text(encoding="utf-8-sig")))
+    }
+    # `_waiting_adds` lets the refusal through on purpose: the request may be the very
+    # one its caller looks for.
+    assert found == {"storage/queue_store.py": 1}
+
+
+@pytest.mark.parametrize(
+    "caught, problem",
+    [
+        ("StoredFormatError", True),
+        ("(FileNotFoundError, StoredFormatError)", True),
+        ("(OSError, StoredFormatError)", False),
+        ("queue_store.CANNOT_READ", False),
+        ("(*queue_store.CANNOT_READ, ComputerIdError)", False),
+    ],
+)
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        "Queue.local().find(a, b, c)",
+        "queue_store.read_request(path)",
+        "read_queue()",
+    ],
+)
+def test_the_scan_would_catch_half_an_answer(lookup, caught, problem):
+    source = f"try:\n    x = {lookup}\nexcept {caught}:\n    x = None\n"
+    assert bool(_half_caught(source)) is problem

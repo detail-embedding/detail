@@ -58,6 +58,12 @@ worker.
   process could not be started leaves the queue in the tick that tried, and the
   reason was on its pieces: it went with them, and the run's record waited with
   nothing to say why. The reason is kept in ``not_started``, a row for each run.
+- *A run that ended, told from one that never was by a file its process had not
+  written yet.* A worker or a coordinator writes its pid once it holds its
+  experiment. One that ended before that left a record that says ``pending`` with
+  no pid, which is what a run that was never added looks like, and it was failed
+  as ``not in the queue``. The scheduler started the process and saw it end: it
+  keeps the reason in ``not_started``, as for a process it could not start.
 - *A run started with another launch's environment.* With no saved environment for
   its entry, a process was started with the scheduler's own, which is that of
   whatever launch started the scheduler. It is not started at all now.
@@ -139,6 +145,7 @@ from detail.executor import scheduler
 from detail.storage import code_copies
 from detail.storage import experiment_lock
 from detail.storage import queue_store
+from detail.storage import runs as runs_store
 from detail.storage.code_copies import CodeCopy
 from tests import code_stand_in
 from tests import gpu_readings
@@ -2581,16 +2588,65 @@ def test_why_a_process_could_not_be_started_is_kept_for_the_runs_record(
     assert sched.tick() and _read()["not_started"] == [{**row, "at": at}]
 
 
+def _first_process_ends(sched, entry: dict, entry_kind: str, *, wrote_pid: bool):
+    """The first process of ``entry`` is started and ends without a word: a single
+    job's worker, or a run's coordinator. With ``wrote_pid`` it had got as far as
+    writing its pid into the run's files, as each does once it holds its experiment."""
+    run_dir = queue_stand_in.make_run_dirs(entry)
+    if entry_kind == "job":
+        _write_job_json(run_dir, "pending")  # as its launch wrote it, with no pid
+    _add(sched, entry)
+    (start,) = sched.starts.calls
+    if wrote_pid and entry_kind == "job":
+        rundir.set_pid(run_dir, start.proc.pid)
+    elif wrote_pid:
+        runs_store.set_coordinator_pid(run_dir, start.proc.pid)
+    queue_stand_in.stop(start.proc)
+    assert sched.tick()
+
+
+@pytest.mark.parametrize("entry_kind", sorted(_ENTRIES_THAT_START_SOMETHING))
+def test_a_first_process_that_ends_before_it_writes_its_pid_leaves_its_reason(
+    make, exp, ended, entry_kind
+):
+    """Its entry leaves the queue, and its record still says ``pending`` with no pid:
+    exactly what a run that was never added looks like, so reconcile failed it as
+    ``not in the queue``. The queue did start it, and saw it end. The reason is kept
+    as the reason of a process that could not be started is, and reconcile copies it."""
+    sched = make()
+    step_kind, _pieces_ended = _ENTRIES_THAT_START_SOMETHING[entry_kind]
+    entry = _entry_of_kind(exp, entry_kind)
+    run_id = entry["steps"][0]["run_id"]
+    _first_process_ends(sched, entry, entry_kind, wrote_pid=False)
+    assert _entry(entry) is None and {status for _k, status, _t in ended} == {"failed"}
+    rows = _read()["not_started"]
+    assert [(row["entry_id"], row["run_id"], row["reason"]) for row in rows] == [
+        (entry["id"], run_id, _STOPPED)
+    ], "the queue kept no reason for a run whose process it saw end"
+    # What reconcile asks for the run's record.
+    assert local.not_started_reason(exp, step_kind, run_id, entry["id"]) == _STOPPED
+
+
+@pytest.mark.parametrize("entry_kind", sorted(_ENTRIES_THAT_START_SOMETHING))
+def test_a_first_process_that_wrote_its_pid_and_ended_leaves_no_reason(
+    make, exp, entry_kind
+):
+    """With a pid in the run's files, reconcile sees a process that is gone and says
+    so in its own words, as before. Only a run with no pid reads as never added."""
+    sched = make()
+    entry = _entry_of_kind(exp, entry_kind)
+    _first_process_ends(sched, entry, entry_kind, wrote_pid=True)
+    assert _entry(entry) is None and _read()["not_started"] == []
+
+
 def test_an_entry_that_starts_keeps_no_reason(make, exp):
     sched = make()
     job = queue_stand_in.job_entry(exp)
     run = queue_stand_in.run_entry(exp, ("recording_001",), gpus_wanted=0)
     assert _add(sched, job) is not None and _add(sched, run) is not None
     assert len(sched.starts.calls) == 2 and _read()["not_started"] == []
-    # A process the scheduler saw die is no process that could not be started.
-    sched.starts.stop_all()
-    assert sched.tick() and _read()["entries"] == []
-    assert _read()["not_started"] == []
+    # What a process that then ends leaves is the two tests above: a reason when it
+    # ended before it wrote its pid, none once the run's files hold one.
 
 
 def test_each_step_that_names_a_run_has_its_row_and_an_entry_has_its_rows_once(

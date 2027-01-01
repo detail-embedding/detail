@@ -32,6 +32,7 @@ from tests import code_stand_in
 from tests import gpu_readings
 from tests import queue_files
 from tests import queue_stand_in
+from tests.file_handles import read_refused
 from tests.executor.test_coordinator_queue import _kill
 from tests.executor.test_coordinator_queue import _paused
 from tests.executor.test_coordinator_queue import _resumed
@@ -235,3 +236,5 @@ def test_a_queue_file_that_cannot_be_read_says_nothing_of_why_the_run_waits(tmp_
     assert run.waiting is None  # no queue file: nothing lists the run
     queue_files.spoil_queue()
     assert run.waiting is None
+    with read_refused(queue_files.write_queue([])):  # another program has it open
+        assert run.waiting is None
