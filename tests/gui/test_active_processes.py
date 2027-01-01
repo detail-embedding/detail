@@ -55,6 +55,7 @@ import ast
 import os
 import pathlib
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,7 @@ from detail.gui.app import _quit_message  # noqa: E402
 from detail.storage import experiment_lock  # noqa: E402
 from detail.storage import queue_store  # noqa: E402
 from detail.storage import recording as recording_store  # noqa: E402
+from detail.storage import runs as runs_store  # noqa: E402
 from tests import queue_files  # noqa: E402
 from tests.gui import queue_rows  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
@@ -567,23 +569,6 @@ def test_the_caption_counts_each_status_in_its_own_bucket(status):
     assert _summary([_row("run", "run_001", status=status.value)]) == expected
 
 
-def test_a_cancelled_run_is_not_counted_as_finished_on_the_page(qapp):
-    """The report: cancel a run in one experiment, let one finish elsewhere, and the caption
-    said "1 finished" for the run that was stopped."""
-    page = ActiveProcessesPage(on_open=lambda _r: None)
-    page._show(
-        [
-            _row("run", "run_001", status="cancelled"),
-            _row("run", "run_002", status="failed"),
-            _row("run", "run_003", status="running"),
-        ]
-    )
-    assert (
-        page._runs._caption.text()
-        == "1 running · 1 failed · 1 cancelled — double-click a row to open it"
-    )
-
-
 def test_a_status_outside_the_table_is_named_not_called_finished():
     from detail.gui.active_processes import _summary
 
@@ -761,16 +746,15 @@ def _click(qapp, page, button: QPushButton) -> None:
     _settle(qapp, page)
 
 
-def test_the_runs_section_is_the_queue_line_columns_order_and_caption(qapp, queue):
+def test_the_runs_section_is_the_queue_line_columns_and_order(qapp, queue):
     """From a queue of five and one failed run that is not in it: the line above the
     table, the seven columns, the rows in queue order with the run that is not in the
-    queue last and without a place, and the caption, running before waiting."""
+    queue last and without a place. The line says only whether the queue runs: the counts
+    are the table's. A run that waits has no start."""
     page = _shown(qapp)
 
     assert page._bar.isVisibleTo(page)
-    assert page._bar.headline() == (
-        "Queue: running. 1 running, 3 waiting. 1 run was cut off by a restart."
-    )
+    assert page._bar.headline() == "Queue running"
     model = page._runs.view.model()
     across = Qt.Orientation.Horizontal
     assert [model.headerData(c, across) for c in range(len(_COLUMNS))] == [
@@ -783,17 +767,14 @@ def test_the_runs_section_is_the_queue_line_columns_order_and_caption(qapp, queu
         "started",
     ]
     assert _cells(page) == [
-        ["1", "open_field", "detection", "run_021", "detection · 14 of 50", "0", "2026-12-28 09:10"],
-        ["2", "open_field", "tracking", "run_022", "waiting for a GPU", "", "2026-12-28 09:20"],
-        ["3", "home_cage", "detection", "run_004", queue_rows.BUSY_GPU["text"], "", "2026-12-28 09:30"],
-        ["4", "home_cage", "embedding", "run_005", "paused", "", "2026-12-28 09:40"],
-        ["5", "open_field", "detection", "run_019", queue_rows.CUT_OFF["text"], "", "2026-12-27 22:00"],
+        ["1", "open_field", "detection", "run_021", "detection · 14 of 50", "0", "2026-12-28 09:12"],
+        ["2", "open_field", "tracking", "run_022", "waiting for a GPU", "", ""],
+        ["3", "home_cage", "detection", "run_004", queue_rows.BUSY_GPU["text"], "", ""],
+        ["4", "home_cage", "embedding", "run_005", "paused", "", ""],
+        ["5", "open_field", "detection", "run_019", queue_rows.CUT_OFF["text"], "", "2026-12-27 22:01"],
         ["", "open_field", "detection", "run_017", "failed", "", "2026-12-27 18:00"],
     ]  # fmt: skip
-    # The cut-off run's record still says running, which is what the caption counts.
-    assert page._runs._caption.text() == (
-        "2 running · 3 waiting · 1 failed — double-click a row to open it"
-    )
+    assert page._runs._caption.isHidden() and page._runs._caption.text() == ""
 
 
 def test_the_order_column_sorts_by_place_with_the_unlisted_last(qapp, queue):
@@ -833,7 +814,7 @@ _BUTTON_CASES = [
         "",
         "",
         _NOT_BUSY.format(label="tracking"),
-        "Nothing has started yet; Remove from queue takes it out.",
+        "",
         "Pause",
         id="waiting-for-a-gpu",
     ),
@@ -844,7 +825,7 @@ _BUTTON_CASES = [
         "",
         "",
         "",
-        "Nothing has started yet; Remove from queue takes it out.",
+        "",
         "Pause",
         id="waiting-for-a-busy-gpu",
     ),
@@ -854,7 +835,7 @@ _BUTTON_CASES = [
         "",
         "",
         _NOT_BUSY.format(label="embedding"),
-        "Nothing has started yet; Remove from queue takes it out.",
+        "",
         "Resume",
         id="paused-by-the-user",
     ),
@@ -920,14 +901,14 @@ def test_each_button_is_offered_or_greyed_with_its_reason_for_each_kind_of_row(
             reasons[name],
         ), name
     assert page._pause.text() == pause_reads
+    not_started = run_id in ("run_022", "run_004", "run_005")
+    assert page._cancel.text() == ("Remove from queue" if not_started else "Cancel run")
 
 
 def test_a_run_with_a_recording_done_or_cancelled_is_cancelled_not_removed(queue):
-    """Cancel run is the other side of the queue's rule for Remove, which takes out only
-    an entry none of whose pieces ever left waiting. A recording that is done, or was
-    cancelled while it waited, or waits again after a resume with its reason kept, has
-    left it: Remove is refused for such a run, so Cancel run must not be greyed with
-    "Remove from queue takes it out"."""
+    """One button: Remove from queue takes out only an entry none of whose pieces ever
+    left waiting. A recording that is done, or was cancelled while it waited, or waits
+    again after a resume with its reason kept, has left it: the button is Cancel run."""
     run = active.list_active()[1]
     assert run.run_id == "run_022"
     for piece in (
@@ -941,29 +922,97 @@ def test_a_run_with_a_recording_done_or_cancelled_is_cancelled_not_removed(queue
         )
         queue_files.write_queue([listed])
         entry = Queue.local().state().entries[0]
-        assert active_processes.row_buttons(run, entry, 1).cancel == "", piece
+        buttons = active_processes.row_buttons(run, entry, 1)
+        assert (buttons.cancel, buttons.removes) == ("", False), piece
     queue_files.write_queue([queue.waiting])
     entry = Queue.local().state().entries[0]
-    assert active_processes.row_buttons(run, entry, 1).cancel == (
-        "Nothing has started yet; Remove from queue takes it out."
-    )
+    buttons = active_processes.row_buttons(run, entry, 1)
+    assert (buttons.cancel, buttons.removes) == ("", True)
 
 
-def test_remove_from_queue_is_not_under_the_table(qapp, queue):
-    """It deletes a waiting run's record, and a delete lives on the page of what it
-    deletes, which a double-click on the row opens."""
+def test_remove_from_queue_asks_first_then_removes_off_the_ui_thread(
+    qapp, queue, monkeypatch, boxes
+):
+    """The question is the queue's, which says what is not kept."""
+    spied = _Spied(monkeypatch, "remove", "cancel")
     page = _shown(qapp)
-    texts = [button.text() for button in page.findChildren(QPushButton)]
-    assert texts == [
-        "Pause queue",
-        "Resume cut-off runs",
-        "Queue settings…",
-        "Move up",
-        "Move down",
-        "Pause",
-        "Start anyway",
-        "Cancel run",
+    _select(qapp, page, "run_022")
+    assert page._cancel.text() == "Remove from queue"
+    _click(qapp, page, page._cancel)
+    assert boxes["question"] == [
+        (
+            "Remove from queue",
+            "Remove tracking from the queue? Nothing has run; its settings are not kept.",
+        )
     ]
+    assert spied.calls == [("remove", (queue.waiting["id"],), {})]
+    assert spied.on_ui_thread == [False]
+
+
+def test_remove_declined_sends_nothing(qapp, queue, monkeypatch):
+    spied = _Spied(monkeypatch, "remove", "cancel")
+    page = _shown(qapp)
+    _select(qapp, page, "run_022")
+    _click(qapp, page, page._cancel)
+    assert spied.calls == []
+    assert page._cancel.isEnabled() and page._cancel.text() == "Remove from queue"
+
+
+def test_a_run_that_started_before_the_remove_is_neither_removed_nor_cancelled(
+    qapp, queue, monkeypatch, boxes
+):
+    """It started between the page's reading and the click: the queue's refusal is
+    shown, and the button then reads what applies."""
+    started = "tracking has started, so it cannot be removed. Cancel it instead."
+    cancels = _Spied(monkeypatch, "cancel")
+
+    def refuse(_self, _entry_id):
+        running = queue_rows.entry(
+            queue.open_field,
+            "run_022",
+            "tracking",
+            state="running",
+            pieces={"recording_001": {"state": "running"}},
+        )
+        queue_files.write_queue([{**running, "id": queue.waiting["id"]}])
+        raise QueueRefusedError(started)
+
+    monkeypatch.setattr(Queue, "remove", refuse)
+    page = _shown(qapp)
+    _select(qapp, page, "run_022")
+    _click(qapp, page, page._cancel)
+    assert boxes["critical"] == [("Queue", started)]
+    assert cancels.calls == []
+    drain_until(qapp, lambda: page._cancel.text() == "Cancel run")
+
+
+def test_ended_runs_do_not_fill_the_table(qapp, queue):
+    """A cancelled run is not listed, and a failed one for a week after the last change
+    in its folder: a record does not say when it ended, and an old run that was tried
+    again may have failed last night. What is in the queue is always listed."""
+    week = active_processes.FAILED_SHOWN_DAYS * 24 * 3600
+    for run_id, status, age in (
+        ("run_040", "cancelled", 0),
+        ("run_041", "failed", week - 3600),
+        ("run_042", "failed", week + 3600),
+    ):
+        queue_rows.write_run(
+            queue.open_field, run_id, status, created_at="2020-01-01T00:00:00Z"
+        )
+        folder = runs_store.run_dir(queue.open_field.dir, run_id)
+        os.utime(folder, (time.time() - age,) * 2)
+    page = _shown(qapp)
+    assert sorted(_run_ids(page)) == [
+        "run_004",
+        "run_005",
+        "run_017",
+        "run_019",
+        "run_021",
+        "run_022",
+        "run_041",
+    ]
+    # The listing itself keeps them all, for `detail queue list --all`.
+    assert {"run_040", "run_042"} <= {run.run_id for run in active.list_active()}
 
 
 def test_a_double_click_on_a_queued_row_opens_that_run(qapp, queue):
@@ -1069,8 +1118,10 @@ def test_start_anyway_of_a_run_that_no_longer_waits_shows_the_queues_refusal(
     assert spied.calls == []
 
 
-def test_a_run_that_is_being_removed_offers_nothing_but_says_why(qapp, queue):
-    """Nothing of it will start, and only its Remove, on its own page, is left to do."""
+def test_a_removal_that_stopped_half_way_can_be_finished(
+    qapp, queue, monkeypatch, boxes
+):
+    """Nothing of it will start, and its Remove is all that is left to do."""
     entries = queue_store.read_queue()["entries"]
     for raw in entries:
         if raw["id"] == queue.waiting["id"]:
@@ -1078,15 +1129,22 @@ def test_a_run_that_is_being_removed_offers_nothing_but_says_why(qapp, queue):
     queue_files.write_queue(entries)
     page = _shown(qapp)
     _select(qapp, page, "run_022")
-    assert {
-        (button.isEnabled(), button.toolTip()) for button in _buttons(page).values()
-    } == {(False, queue_store.BEING_REMOVED_TEXT)}
+    buttons = _buttons(page)
+    remove = buttons.pop("cancel")
+    assert {(button.isEnabled(), button.toolTip()) for button in buttons.values()} == {
+        (False, queue_store.BEING_REMOVED_TEXT)
+    }
+    assert remove.isEnabled() and remove.text() == "Remove from queue"
     row = _run_ids(page).index("run_022")
     texts = {
         page._runs.view.model().index(row, column).data()
         for column in range(page._runs.view.model().columnCount())
     }
     assert "being removed" in texts
+    spied = _Spied(monkeypatch, "remove")
+    _click(qapp, page, remove)
+    assert len(boxes["question"]) == 1
+    assert spied.calls == [("remove", (queue.waiting["id"],), {})]
 
 
 def test_cancel_run_asks_the_run_pages_question_then_tells_the_queue(
@@ -1238,9 +1296,7 @@ def test_pause_queue_and_resume_queue_are_one_button_by_the_users_pause(
     page._tick()
     _settle(qapp, page)
     assert page._bar.pause.text() == "Resume queue"
-    assert page._bar.headline() == (
-        "Queue is paused. 3 waiting. 1 run was cut off by a restart."
-    )
+    assert page._bar.headline() == "Queue paused"
     _click(qapp, page, page._bar.pause)
 
     assert spied.calls == [("pause", (), {}), ("resume", (), {})]
@@ -1255,7 +1311,7 @@ def test_resume_cut_off_runs_is_shown_only_while_a_run_is_cut_off(qapp, queue):
     page._tick()
     _settle(qapp, page)
     assert not page._bar.resume_cut_off.isVisibleTo(page)
-    assert page._bar.headline() == "Queue: running. 1 running, 3 waiting."
+    assert page._bar.headline() == "Queue running"
 
 
 def test_resume_cut_off_runs_resumes_each_such_run_and_ends_no_pause(
@@ -1300,7 +1356,7 @@ def test_the_queue_put_back_text_is_shown_under_the_line_while_it_applies(qapp, 
     )
     assert page._bar.notice() == said
     assert page._bar._notice.isVisibleTo(page)
-    assert page._bar.headline().startswith("Queue: running.")
+    assert page._bar.headline() == "Queue running"
 
 
 def test_a_queue_file_that_cannot_be_read_says_so_and_greys_the_lines_buttons(
@@ -1323,7 +1379,7 @@ def test_a_queue_file_that_cannot_be_read_says_so_and_greys_the_lines_buttons(
     queue.write()
     page._tick()
     _settle(qapp, page)
-    assert page._bar.headline().startswith("Queue: running.")
+    assert page._bar.headline() == "Queue running"
     assert page._bar.pause.isEnabled() and page._bar.pause.toolTip() == ""
     assert page._bar._headline.palette() == page._bar._plain
     assert [row[0] for row in _cells(page)] == ["1", "2", "3", "4", "5", ""]
@@ -1482,7 +1538,6 @@ def test_a_change_in_the_entries_runs_the_record_scan_again(qapp, queue, monkeyp
     assert scans == [1]
     assert _run_ids(page) == ["run_022", "run_004", "run_005", "run_019", "run_017"]
     assert _cells(page)[0][:1] + _cells(page)[0][4:6] == ["1", "tracking · 0 of 1", "0"]
-    assert page._runs._caption.text().startswith("2 running · 2 waiting · 1 failed")
 
 
 # --------------------------------------------------------------------------- #
