@@ -124,9 +124,12 @@ class FullQueue:
         )
 
 
-def full_queue(root: Path) -> FullQueue:
+def full_queue(
+    root: Path, names: tuple[str, str] = ("open_field", "home_cage")
+) -> FullQueue:
     """Two experiments under ``root`` and a queue of five runs across them, with one
-    failed run the queue does not list.
+    failed run the queue does not list. The docs' pictures are drawn from it too, under the
+    names of the guide's experiments (``scripts/gen_docs_screens.py``).
 
     | place | experiment | run | what | state |
     |---|---|---|---|---|
@@ -137,8 +140,7 @@ def full_queue(root: Path) -> FullQueue:
     | 5 | open_field | run_019 | detection | cut off by a restart |
     | | open_field | run_017 | detection | failed, not in the queue |
     """
-    open_field = Experiment.create("open_field", root)
-    home_cage = Experiment.create("home_cage", root)
+    open_field, home_cage = (Experiment.create(name, root) for name in names)
     write_run(open_field, "run_021", "running", created_at="2026-12-28T09:10:00Z")
     write_run(
         open_field,

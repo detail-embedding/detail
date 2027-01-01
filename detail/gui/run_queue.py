@@ -76,12 +76,9 @@ QUEUE_POLL_S = 2
 #: The title of the box a refusal of the queue is shown in.
 REFUSAL_TITLE = "Queue"
 
-#: Why Remove from queue is greyed for a run the queue does not list.
-NOT_IN_QUEUE = "This run is not in the queue."
-#: Why Pause is greyed for a run the queue does not list.
-NOT_PAUSABLE = "Only work in the queue can be paused."
-#: Why both buttons are greyed between a click and the scheduler's answer.
-ASKING = "Waiting for the queue to answer."
+#: While a request waits for the queue's answer: the busy label of a wait, and why every
+#: button of the queue is greyed meanwhile.
+WAITING_FOR_QUEUE = "Waiting for the queue…"
 
 
 def queue_line(entry: QueueEntry) -> str:
@@ -350,17 +347,12 @@ class QueueRunRow(QWidget):
     def _show_entry(self) -> None:
         entry = self._entry
         self.setVisible(entry is not None)
-        if entry is None:
-            self._line.set_line("")
-            self._pause.setText("Pause")
-            sizing.set_available(self._remove, False, NOT_IN_QUEUE)
-            sizing.set_available(self._pause, False, NOT_PAUSABLE)
-        else:
+        if entry is not None:
             self._line.set_line(queue_line(entry))
             self._pause.setText("Resume" if entry.paused else "Pause")
             if self._asking:
-                sizing.set_available(self._remove, False, ASKING)
-                sizing.set_available(self._pause, False, ASKING)
+                sizing.set_available(self._remove, False, WAITING_FOR_QUEUE)
+                sizing.set_available(self._pause, False, WAITING_FOR_QUEUE)
             else:
                 refusal = entry.why_not_removed
                 sizing.set_available(self._remove, refusal is None, refusal or "")

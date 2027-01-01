@@ -162,9 +162,8 @@ HAS_ENDED = "This run has ended."
 #: A run of a kind ``pages.CANCEL_QUESTIONS`` or ``RUN_KINDS`` names no cancel for. No kind
 #: the app lists is one: ``tests/gui/test_active_processes.py`` holds both tables together.
 NO_CANCEL = "Detail has no cancel for this kind of run."
-#: While a request waits for the queue's answer: the busy label, and why every button of
-#: the queue is greyed meanwhile.
-WAITING_FOR_QUEUE = "Waiting for the queue…"
+#: The one text of a wait for the queue, also a waiting run's page's.
+WAITING_FOR_QUEUE = run_queue.WAITING_FOR_QUEUE
 #: What Queue settings says when it is closed while its request still waits.
 STILL_WAITING = (
     "Still waiting for the queue to answer. This window closes when it does."
