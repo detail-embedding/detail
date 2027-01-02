@@ -22,6 +22,7 @@ import pytest
 
 from detail.configs.training import UltralyticsYOLOConfig
 from detail.core.registries import TRAINERS
+from detail.models._ultralytics import OLDEST_VERSION
 from detail.trainers.ultralytics_yolo import UltralyticsYOLOTrainer
 
 
@@ -90,6 +91,7 @@ def test_train_passes_patience_to_model_train(tmp_path, monkeypatch):
             captured.update(kwargs)
 
     fake_module = types.ModuleType("ultralytics")
+    fake_module.__version__ = OLDEST_VERSION
     fake_module.YOLO = _FakeYOLO
     monkeypatch.setitem(sys.modules, "ultralytics", fake_module)
     monkeypatch.setattr(ultralytics_yolo, "_weights_dir", lambda: tmp_path / "cache")
@@ -172,6 +174,7 @@ def test_train_uses_ultralytics_own_argument_names(tmp_path, monkeypatch):
             captured.update(kwargs)
 
     fake_module = types.ModuleType("ultralytics")
+    fake_module.__version__ = OLDEST_VERSION
     fake_module.YOLO = _StrictYOLO
     monkeypatch.setitem(sys.modules, "ultralytics", fake_module)
     monkeypatch.setattr(ultralytics_yolo, "_weights_dir", lambda: tmp_path / "cache")
@@ -294,6 +297,7 @@ def _fake_yolo_module(monkeypatch, tmp_path, yolo_cls):
     from detail.trainers import ultralytics_yolo
 
     module = types.ModuleType("ultralytics")
+    module.__version__ = OLDEST_VERSION
     module.YOLO = yolo_cls
     monkeypatch.setitem(sys.modules, "ultralytics", module)
     monkeypatch.setattr(ultralytics_yolo, "_weights_dir", lambda: tmp_path / "cache")
