@@ -50,6 +50,9 @@ ALLOWED = {
     ("storage/previews.py", "rows_for"),
     # Selects the track's rows, then groups them with core/subject.group_by_frame.
     ("pipeline/embedding.py", "_turned_box_bounds"),
+    # Copies every row's assignment, so no piece is dropped; the track's summary counts a
+    # frame once, at its most confident row.
+    ("pipeline/track_clean.py", "run"),
 }
 
 

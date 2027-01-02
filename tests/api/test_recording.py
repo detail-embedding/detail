@@ -1607,9 +1607,11 @@ def test_dependency_edges_come_from_the_module_registry():
             refs.append(module.lineage_ref)
         refs.extend(getattr(module, "aux_refs", ()))
         for parent, ref_field in refs:
-            assert (module.module_id, module.runs_key, ref_field) in (
-                recording_api._downstream_edges(parent)
-            ), f"{module.module_id} reads {parent} but is not among its dependents"
+            # by the list it writes: a module sharing another's list (track_clean writes
+            # tracking_runs) is spoken for by the list's owner, not listed twice
+            assert (module.runs_key, ref_field) in {
+                edge[1:] for edge in recording_api._downstream_edges(parent)
+            }, f"{module.module_id} reads {parent} but is not among its dependents"
 
 
 def test_dependency_edges_fill_the_registry_before_reading_it(monkeypatch):

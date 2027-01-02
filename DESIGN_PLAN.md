@@ -13656,7 +13656,7 @@ to the script's list):
 | `streams` | every stream importer once; an alignment offset |
 | `spatial` | an arena, an ROI, a moving point, a two-point and a scalar calibration |
 | `detection` | sam3 with one class and with two, every 2nd frame, a saved prompt test |
-| `tracking` | every tracker; one inside an arena |
+| `tracking` | every tracker; one inside an arena; a copy of a track with frames left out |
 | `archives` | the experiment bundle and the recordings table exported; an experiment archive with and without video |
 | `saved_setups` | a stream preset, a heading definition, an example set, an audit set, a library skeleton, and one exported file of each |
 | `keypoints` | dinov3_match with both decodes; every keypoint track method |

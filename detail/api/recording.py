@@ -117,7 +117,19 @@ def _downstream_edges(module_id: str) -> list[tuple[str, str, str]]:
         for aux_module, ref_field in getattr(m, "aux_refs", ())
         if aux_module == module_id
     }
-    return sorted(edges)
+    # Two modules that write one runs list (``track_clean`` shares ``tracking_runs``) read the
+    # same entries through the same field: one edge, or each dependent is reported twice. The
+    # module that owns the list by name (``tracking`` -> ``tracking_runs``) speaks for it.
+    spokesman: dict[tuple[str, str], tuple[bool, str]] = {}
+    for downstream_module, runs_key, ref_field in edges:
+        rank = (runs_key != f"{downstream_module}_runs", downstream_module)
+        key = (runs_key, ref_field)
+        if key not in spokesman or rank < spokesman[key]:
+            spokesman[key] = rank
+    return sorted(
+        (module, runs_key, ref_field)
+        for (runs_key, ref_field), (_, module) in spokesman.items()
+    )
 
 
 #: The stages ``add_video_part`` reports, in the order it runs them. Named because the import
