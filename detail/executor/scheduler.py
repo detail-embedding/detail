@@ -156,8 +156,10 @@ _START_SLACK_S = 1.0
 #: and 0.26 s later for 4.3 GB on a 2080 Ti, measured under load.
 GONE_GPU_PROCESS_S = 5.0
 
-# The values format 1 gives the members that say what a scheduler must do. A value
-# outside its list was written by a newer Detail. ``chain``, the step states ``waiting``
+# The values format 1 gives the members that say what a scheduler must do. **Whoever
+# adds a value here raises the number of ``queue.json`` for a file that holds it**
+# (``core/formats.py``, ``queue_file``): that number is the one thing that keeps an older
+# scheduler off such a file. ``chain``, the step states ``waiting``
 # and ``checking`` and the piece state ``left_out`` are in the format and belong to
 # chains of steps, a later feature: this scheduler does not know them either.
 _ENTRY_KINDS = ("run", "job", "distill")
@@ -1214,7 +1216,7 @@ class Scheduler:
         that is damaged is left as it is."""
         entry, refusal = self._named_entry(body)
         if entry is not None and not knows(entry):
-            return None, (False, OLDER_QUEUE_TEXT)
+            return None, (False, DAMAGED_ENTRY_TEXT)
         if entry is not None and queue_store.is_removing(entry):
             return None, (False, queue_store.BEING_REMOVED_TEXT)
         return entry, refusal
@@ -1429,7 +1431,7 @@ class Scheduler:
             return True, None  # already cancelled, or gone
         recording_id = body.get("recording_id")
         if recording_id is not None and not knows(entry):
-            return False, OLDER_QUEUE_TEXT
+            return False, DAMAGED_ENTRY_TEXT
         if recording_id is not None and queue_store.is_removing(entry):
             return False, queue_store.BEING_REMOVED_TEXT
         now = utc_timestamp()
