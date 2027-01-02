@@ -827,8 +827,8 @@ _UNFINISHED = {
     "running": {"state": "running"},
     "paused": {"state": "paused", "paused": True, "paused_reason": "user"},
     "cut-off": {"state": "cut_off", "paused": True, "paused_reason": "restart"},
-    # One the scheduler does not act on: the next scheduler starts from its copy.
-    "not-acted-on": {"kind": "chain", "place": "elsewhere"},
+    # One that does not read as an entry, which says nothing about its copy.
+    "damaged": {"kind": "chain", "place": "elsewhere"},
 }
 
 

@@ -26,11 +26,11 @@ follow from that order:
 - a ``starting`` piece with no pid is never simply started again: the scheduler first
   looks for its process.
 
-**What it does not know, it keeps and does not act on.** ``queue.json`` passes between
-schedulers that run different copies of Detail. The file is held in memory as it was
-read and written back whole, so a key this scheduler does not know is kept. An entry
-that holds a value this scheduler does not know, in a member that says what a scheduler
-must do, is never given anything, started, cut off or settled (:func:`knows`).
+**A newer Detail's work is refused, not half understood.** A request with a value this
+scheduler does not know is answered with :data:`OLDER_QUEUE_TEXT`, and a ``queue.json``
+with a higher number, which a newer Detail gives a file that holds such a value, is left
+alone: this scheduler stops. So an entry of a file with this number that does not read as
+one (:func:`knows`) is damaged. It is kept, said to be so, and nothing is done for it.
 
 **Why a process could not be started is kept, not written.** The scheduler writes no
 record of a run. An entry whose first process cannot be started (its copy is gone, its
@@ -42,7 +42,7 @@ copies it into the run's record (``queue_store.not_started``).
 **Kept thin for tests.** ``main`` is the copy guard, then a :class:`Scheduler` whose
 ``start``, ``tick`` and ``stop`` hold everything else, so a test can drive the rules in
 its own process. The one call that starts a process is a name of this module's own
-(``_start_process``), as is the one that starts the next scheduler at an exit.
+(``_start_process``).
 """
 
 from __future__ import annotations
@@ -113,6 +113,10 @@ OLDER_QUEUE_TEXT = (
     "The queue on this computer is run by an older Detail that is still finishing its "
     "work, and it cannot do this. Try again when that work is done."
 )
+#: What an entry of ``queue.json`` says that cannot be read as one.
+DAMAGED_ENTRY_TEXT = (
+    "cannot run: its entry in the queue is damaged. Cancel it, then start it again."
+)
 #: The requests that change an entry the user sees. In a tick that makes the pass after
 #: a restart they are applied after it: the pass is what finds out that a run was cut
 #: off, and a resume applied before it resumed nothing (:meth:`Scheduler._after_restart`).
@@ -138,10 +142,9 @@ WAS_CUT_OFF = queue_store.WAS_CUT_OFF
 #: was ``starting`` (``_apply_cancel``).
 CANCEL_REQUESTED = queue_store.CANCEL_REQUESTED
 
-#: The one call that starts a process of a run, and the one that starts the scheduler
-#: that takes over at an exit. Names of this module's own, so a test can stand in.
+#: The one call that starts a process of a run. A name of this module's own, so a test
+#: can stand in.
 _start_process = local.start_detached
-_start_scheduler = local.start_scheduler
 
 _QUEUE_FORMAT = "queue_file"
 _REQUEST_FORMAT = "queue_request"
@@ -153,8 +156,10 @@ _START_SLACK_S = 1.0
 #: and 0.26 s later for 4.3 GB on a 2080 Ti, measured under load.
 GONE_GPU_PROCESS_S = 5.0
 
-# The values format 1 gives the members that say what a scheduler must do. A value
-# outside its list was written by a newer Detail. ``chain``, the step states ``waiting``
+# The values format 1 gives the members that say what a scheduler must do. **Whoever
+# adds a value here raises the number of ``queue.json`` for a file that holds it**
+# (``core/formats.py``, ``queue_file``): that number is the one thing that keeps an older
+# scheduler off such a file. ``chain``, the step states ``waiting``
 # and ``checking`` and the piece state ``left_out`` are in the format and belong to
 # chains of steps, a later feature: this scheduler does not know them either.
 _ENTRY_KINDS = ("run", "job", "distill")
@@ -167,8 +172,7 @@ _LATER_KINDS = ("reserved", "checked", "replace_step")
 
 _ACTIVE = ("starting", "running")
 _ENDED = queue_store.ENDED_STATES
-#: The states in which a piece is at work on nothing. In any other state, one this
-#: scheduler does not know included, it may be at work on its recording.
+#: The states in which a piece is at work on nothing.
 _NOT_AT_WORK = ("waiting", "cut_off", *_ENDED)
 _TERMINAL = ("complete", "failed", "cancelled", "partial")
 
@@ -307,9 +311,9 @@ def knows(entry: object) -> bool:
     """Whether every member of ``entry`` that says what a scheduler must do holds a
     value this scheduler knows.
 
-    An entry it does not know is kept in ``queue.json`` as it is and never acted on:
-    none of its pieces is given a GPU, started, cut off or settled, and no experiment
-    is held for it. An ``add`` of such an entry is refused.
+    An ``add`` of an entry it does not know is refused. One that is in ``queue.json`` is
+    damaged (module docstring): it is kept as it is until it is cancelled, and is given
+    nothing, holds nothing and keeps nothing waiting.
     """
     if not isinstance(entry, Mapping):
         return False
@@ -1209,10 +1213,10 @@ class Scheduler:
         self, body: Mapping
     ) -> tuple[dict | None, tuple[bool, str] | None]:
         """As :meth:`_named_entry`, for a request that changes the entry itself: one
-        this scheduler does not act on is left as it is."""
+        that is damaged is left as it is."""
         entry, refusal = self._named_entry(body)
         if entry is not None and not knows(entry):
-            return None, (False, OLDER_QUEUE_TEXT)
+            return None, (False, DAMAGED_ENTRY_TEXT)
         if entry is not None and queue_store.is_removing(entry):
             return None, (False, queue_store.BEING_REMOVED_TEXT)
         return entry, refusal
@@ -1395,8 +1399,8 @@ class Scheduler:
             return refusal
         if queue_store.is_removing(entry):
             return True, None
-        # Also for an entry this scheduler does not act on: the rule reads nothing of
-        # a piece that it cannot read on any entry.
+        # Also for a damaged entry: the rule reads nothing of a piece that it cannot
+        # read on any entry.
         why = queue_store.why_not_removed(entry)
         if why is not None:
             return False, why
@@ -1427,7 +1431,7 @@ class Scheduler:
             return True, None  # already cancelled, or gone
         recording_id = body.get("recording_id")
         if recording_id is not None and not knows(entry):
-            return False, OLDER_QUEUE_TEXT
+            return False, DAMAGED_ENTRY_TEXT
         if recording_id is not None and queue_store.is_removing(entry):
             return False, queue_store.BEING_REMOVED_TEXT
         now = utc_timestamp()
@@ -2064,49 +2068,20 @@ class Scheduler:
     def _holding_pieces(
         self, holds_nothing_in: tuple[str, ...]
     ) -> Iterator[tuple[dict, dict, dict]]:
-        """Each ``(entry, step, piece)``, of every entry, that may hold something: its
-        state is none of ``holds_nothing_in``, one this scheduler does not know
-        included.
-
-        A piece of an entry this scheduler does not act on holds something only while
-        its process can still be there. Nothing ever ends such a piece here (its
-        ``finished`` is refused), so one that names a process which is gone, or whose
-        pid is another program's now, holds nothing. One that names no process may be
-        starting, and holds.
-
-        For what is only read, never for what is acted on: an entry this scheduler
-        does not act on may lack any member or hold another type, and nothing here
-        raises on one.
-        """
+        """Each ``(entry, step, piece)`` that holds something: its state is none of
+        ``holds_nothing_in``. An entry that is being removed counts; a damaged one holds
+        nothing."""
         for entry in self._entries():
-            if not isinstance(entry, dict):
+            if not knows(entry):
                 continue
-            acted = knows(entry)
             for step, piece in _all_pieces(entry):
-                if piece.get("state") in holds_nothing_in:
-                    continue
-                if not acted and self._process_gone(entry, step, piece):
-                    continue
-                yield entry, step, piece
-
-    def _process_gone(self, entry: Mapping, step: Mapping, piece: Mapping) -> bool:
-        """Whether a piece names a process, by a pid that can be read, that is gone.
-        A live pid is believed as for every piece (:meth:`_alive`): by the run
-        directory on its command line where the piece gives one, asked once."""
-        pid = piece.get("pid")
-        if not _whole(pid):
-            return False
-        return not self._alive(pid, self._worker_mark(entry, step, piece))
+                if piece.get("state") not in holds_nothing_in:
+                    yield entry, step, piece
 
     def _taken_gpus(self) -> set[int]:
         """The GPUs that are not to be given to anything: those of every piece that
         has not ended, in every entry, and those a process is still on after its piece
         ended or left the queue.
-
-        A piece of an entry this scheduler does not act on counts while its process
-        can still be there (:meth:`_holding_pieces`), and one in a state it does not
-        know counts as not ended: the other side would start a second job on a GPU a
-        newer Detail's piece is running on.
         """
         taken = self._piece_gpus()
         for _started_at, numbers in self._gpu_processes.values():
@@ -2437,10 +2412,7 @@ class Scheduler:
 
     def _busy_recordings(self) -> dict[tuple, Mapping]:
         """``(experiment, recording, module)`` -> the step of the piece at work on it,
-        over every entry. A piece of an entry this scheduler does not act on counts
-        while its process can still be there (:meth:`_holding_pieces`), and one in a
-        state it does not know counts as at work: the other side would start a second
-        job of one stage on one recording."""
+        over every entry."""
         busy = {}
         for entry, step, piece in self._holding_pieces(_NOT_AT_WORK):
             same = self._same_work(entry, step, piece)
@@ -2504,7 +2476,7 @@ class Scheduler:
     # -------------------------------------------- what readers are told
     def _describe(self) -> None:
         """Each entry's ``state``, ``waiting_for`` and ``status_text``, derived for
-        readers. Of an entry this scheduler does not act on, only the last two."""
+        readers. Of a damaged entry, only the last two."""
         queue_paused = bool(self.queue.get("paused"))
         taken = self._taken_gpus()
         for row in self.queue["gpus"]:
@@ -2514,13 +2486,7 @@ class Scheduler:
             if not isinstance(entry, dict):
                 continue
             if not knows(entry):
-                launch = entry.get("launch")
-                code = launch.get("code") if isinstance(launch, Mapping) else None
-                entry["waiting_for"] = _reason(
-                    "newer_queue",
-                    f"waiting for a newer Detail: this work was added by {code}, and "
-                    "the queue is run by an older one",
-                )
+                entry["waiting_for"] = _reason("damaged", DAMAGED_ENTRY_TEXT)
                 entry["status_text"] = entry["waiting_for"]["text"]
                 continue
             entry["start_anyway_gpu"] = self._start_anyway_gpu(entry)
@@ -2964,11 +2930,7 @@ class Scheduler:
                 name: self.queue[name]
                 for name in ("rebuilt_at", "rebuilt_from_nothing")
             }
-            if all(knows(entry) for entry in self._entries()):
-                self.queue["scheduler"]["exited_at"] = utc_timestamp()
-            # Else an entry this scheduler does not act on remains, and no scheduler
-            # that acts on it saw what became of its processes: with no ``exited_at``
-            # the one that follows makes the pass after a restart for it.
+            self.queue["scheduler"]["exited_at"] = utc_timestamp()
             self.queue.update(rebuilt_at=None, rebuilt_from_nothing=False)
             written = self._write_if_changed(force=True)
             if written is _Written.REFUSED:
@@ -2981,37 +2943,7 @@ class Scheduler:
                 return True
             self._log(f"scheduler {self._me['pid']} exits: the queue is empty")
             self.stop()
-            self._start_the_next()
         return True
-
-    def _start_the_next(self) -> None:
-        """An entry this scheduler does not act on remains, added by a newer Detail:
-        start a scheduler from the copy of the most recently added one, newer code
-        that can run it. Never from this scheduler's own copy, so two schedulers never
-        hand an entry back and forth."""
-        left = [
-            entry
-            for entry in self._entries()
-            if isinstance(entry, Mapping) and not knows(entry)
-        ]
-        left.sort(key=lambda entry: str(entry.get("added_at")), reverse=True)
-        for entry in left:
-            launch = entry.get("launch")
-            if not isinstance(launch, Mapping):
-                continue
-            if launch.get("code_key") == self._code_key:
-                continue
-            try:
-                code = CodeCopy.from_launch(launch)
-            except CodeCopyMissingError:
-                continue
-            try:
-                pid = _start_scheduler(self.dir, code=code)
-            except OSError as failed:
-                self._log(f"could not start a scheduler from {code.key}: {failed}")
-                return
-            self._log(f"started a newer scheduler ({pid}) for {entry.get('id')}")
-            return
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -15,8 +15,8 @@ worker.
   ``queue.json`` that records it, and one whose id already has an answer is skipped.
 - *A process nothing knows about.* A piece is ``starting`` in the file before its
   process exists, and a ``starting`` piece with no pid is looked for, not started again.
-- *A scheduler that does a newer Detail's work wrongly.* An entry that holds a value it
-  does not know is kept as it is and never acted on; a rewrite keeps every key.
+- *A scheduler that does a newer Detail's work wrongly.* A request it does not know is
+  refused, a file with a higher number is left alone, and a rewrite keeps every key.
 - *Two writers of one queue.* Before every write the file must still name this
   scheduler.
 - *Work interrupted twice.* After a restart what was cut off waits for a person, and
@@ -25,16 +25,10 @@ worker.
   it.* The scheduler counted the GPUs of the starting and running pieces of the
   entries it acts on, and nothing else. A worker whose entry was cancelled, or that
   had just reported ``finished``, was still on its GPU, and its memory was Detail's
-  own in the reading, so the next piece got that GPU at once. A newer Detail's entry,
-  which an older scheduler does not act on, was not counted at all. A GPU stays taken
-  until the process that was on it is gone, and every entry's pieces count, whatever
-  they hold. A piece of an entry the scheduler does not act on counts only while its
-  process can still be there: nothing ever ends such a piece in the file, so counted
-  for good it would keep the scheduler's own work waiting without end.
-- *A rule skipped for an entry the scheduler does not act on, where what the rule
-  reads can be read all the same.* Remove was allowed for such an entry whatever had
-  started, and an exit that left one made the next scheduler judge its lost
-  processes as ones it had seen die.
+  own in the reading, so the next piece got that GPU at once. A GPU stays taken until the process that
+  was on it is gone.
+- *A rule skipped for a damaged entry, where what the rule reads can be read all the
+  same.* Remove was allowed for such an entry whatever had started.
 - *A thread that ends on an error and leaves its flag set.* The GPU reader caught
   one kind of error. Any other ended it with "a read is running" still set, and the
   scheduler had no reading of its GPUs for the rest of its life. The line it writes
@@ -137,6 +131,7 @@ import yaml
 
 from detail.core import atomic
 from detail.core import child_python
+from detail.core import formats
 from detail.core import gpu_state
 from detail.core import gpus as core_gpus
 from detail.core import processes
@@ -1237,6 +1232,42 @@ _UNKNOWN = [
 ]
 
 
+#: What a scheduler acts on, by the number of ``queue.json``.
+_ACTED_ON = {
+    1: {
+        "_ENTRY_KINDS": ("run", "job", "distill"),
+        "_PLACES": ("local",),
+        "_STEP_KINDS": (
+            "processing",
+            "analysis",
+            "dataset",
+            "model",
+            "export",
+            "distill",
+        ),
+        "_STEP_STATES": ("ready", "done"),
+        "_PIECE_STATES": (
+            "waiting",
+            "starting",
+            "running",
+            "done",
+            "cut_off",
+            "cancelled",
+        ),
+    }
+}
+
+
+def test_a_new_value_a_scheduler_acts_on_comes_with_a_higher_number():
+    """An older scheduler takes an entry it does not understand for a damaged one, and
+    counts its GPU as free. Only the file's number keeps it off a newer Detail's queue.
+    So a change to these lists raises ``queue_file``'s number, and adds a row here."""
+    number = formats.get("queue_file").current
+    assert {name: getattr(scheduler, name) for name in _ACTED_ON[number]} == _ACTED_ON[
+        number
+    ]
+
+
 @pytest.mark.parametrize("what", _UNKNOWN)
 def test_an_add_whose_entry_holds_a_value_it_does_not_know_is_refused(make, exp, what):
     sched = make()
@@ -1250,12 +1281,11 @@ def test_an_add_whose_entry_holds_a_value_it_does_not_know_is_refused(make, exp,
 def test_an_entry_it_does_not_know_is_kept_and_never_acted_on(
     make, exp, monkeypatch, tmp_path, what
 ):
-    """Written by a newer scheduler that has since stopped: nothing of it is given,
-    started, cut off or settled, no experiment is held for it, and it does not keep
-    this scheduler from exiting."""
+    """A newer Detail's file has a higher number and is left alone, so in this one such
+    an entry is damaged: it says so, nothing of it is given, started, cut off or settled,
+    no experiment is held for it, and it does not keep this scheduler from exiting."""
     gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
     entry = _unknown(queue_stand_in.job_entry(exp, gpus_wanted=1), what)
-    entry["launch"]["code"] = "v9.0.0"
     # A piece that says it runs, with a pid that is gone: a known entry would be cut
     # off after a restart, and failed in a tick.
     if what != "piece state":
@@ -1263,26 +1293,23 @@ def test_an_entry_it_does_not_know_is_kept_and_never_acted_on(
     _write_queue([entry], clean_exit=False)
     before = json.loads(json.dumps(entry))
     monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "0")
-    monkeypatch.setattr(scheduler, "_start_scheduler", lambda folder, code: 1)
     sched = make()
     answer = queue_store.send_request("pause_entry", {"entry_id": entry["id"]})
     assert sched.tick()  # the request keeps it from being idle this once
-    assert _read()["answers"][answer]["message"] == _OLDER
-    (kept,) = _read()["entries"]
     text = (
-        "waiting for a newer Detail: this work was added by v9.0.0, and the queue is "
-        "run by an older one"
+        "cannot run: its entry in the queue is damaged. Cancel it, then start it again."
     )
-    assert kept.pop("waiting_for") == {"code": "newer_queue", "text": text}
+    assert _read()["answers"][answer]["message"] == text
+    (kept,) = _read()["entries"]
+    assert kept.pop("waiting_for") == {"code": "damaged", "text": text}
     assert kept.pop("status_text") == text
     assert kept == before
     assert sched.starts.calls == []
     assert not experiment_lock.lock_dir(exp).exists()
-    # Idle, though the entry is there: it exits. It writes no ``exited_at``, so that
-    # the scheduler that follows makes the pass after a restart for the entry.
+    # Idle, though the entry is there: it exits.
     assert sched.tick() is False
     assert not queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
-    assert "exited_at" not in _read()["scheduler"] and len(_read()["entries"]) == 1
+    assert _read()["scheduler"]["exited_at"] and len(_read()["entries"]) == 1
 
 
 def test_an_entry_it_does_not_know_can_still_be_moved_removed_and_cancelled(make, exp):
@@ -1330,8 +1357,7 @@ def test_an_entry_it_does_not_know_can_still_be_moved_removed_and_cancelled(make
     ],
 )
 def test_remove_counts_what_it_cannot_read_of_an_entry_as_started(make, steps):
-    """An entry this scheduler does not act on may lack any member, or hold another
-    type. Nothing raises on one, and what cannot be read is on the safe side."""
+    """A damaged entry may lack any member, or hold another type. Nothing raises on one, and what cannot be read is on the safe side."""
     entry = {"id": "q00000a", "label": "odd"}
     if steps is not None:
         entry["steps"] = steps
@@ -1347,148 +1373,11 @@ def test_remove_counts_what_it_cannot_read_of_an_entry_as_started(make, steps):
     assert _read()["entries"] == []
 
 
-def _newer(entry: dict, **members) -> dict:
-    """``entry`` as a newer Detail's scheduler left it: of a place this scheduler does
-    not know, its first piece holding ``members``."""
-    return _set_piece(_unknown(entry, "place"), **members)
-
-
-@pytest.mark.parametrize(
-    "state, process, kept",
-    [
-        ("running", "none named", True),
-        ("starting", "none named", True),
-        ("from_a_later_detail", "none named", True),
-        ("done", "none named", False),
-        ("cancelled", "none named", False),
-        ("running", "gone", False),
-        ("from_a_later_detail", "gone", False),
-    ],
-)
-def test_the_gpu_of_a_piece_of_an_entry_it_does_not_act_on_is_not_given_again(
-    make, exp, monkeypatch, tmp_path, state, process, kept
-):
-    """Two Detail versions on one computer: a newer one's piece runs on GPU 0 while
-    an older scheduler has the queue. A state it does not know counts as not ended,
-    and a piece that names no process may be starting. One whose process is gone
-    holds nothing: this scheduler refuses its ``finished``, so nothing else would
-    ever free the GPU."""
-    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
-    theirs = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
-    pid = _free_pid() if process == "gone" else None
-    _write_queue([_newer(theirs, state=state, gpus=[0], pid=pid)])
-    sched = make()
-    mine = queue_stand_in.job_entry(exp, run_id="an_02", gpus_wanted=1)
-    _add(sched, mine)
-    if kept:
-        assert _gpus_of(mine) == [[]]
-        assert _waiting_for(mine) == ("gpu", "waiting for a GPU")
-        assert _read()["gpus"][0]["use"] == "detail"
-    else:
-        assert _gpus_of(mine) == [[0]]
-
-
-@pytest.mark.parametrize(
-    "state, process, at_work",
-    [
-        ("running", "none named", True),
-        ("from_a_later_detail", "none named", True),
-        ("waiting", "none named", False),
-        ("done", "none named", False),
-        ("running", "gone", False),
-    ],
-)
-def test_a_recording_a_piece_of_an_entry_it_does_not_act_on_works_on_is_left_to_it(
-    make, exp, monkeypatch, tmp_path, state, process, at_work
-):
-    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
-    theirs = queue_stand_in.run_entry(exp, ("recording_001",), run_id="run_001")
-    pid = _free_pid() if process == "gone" else None
-    gpus = [] if state in ("waiting", "done") else [0]
-    _write_queue([_newer(theirs, state=state, gpus=gpus, pid=pid)])
-    sched = make()
-    mine = queue_stand_in.run_entry(
-        exp, ("recording_001", "recording_002"), run_id="run_002"
-    )
-    _add(sched, mine)
-    if at_work:
-        assert _states_of(mine) == ["waiting", "starting"]
-        assert _gpus_of(mine) == [[], [1]]
-        assert _waiting_for(mine) == (
-            "same_recording",
-            "waiting for run_001, which runs detection on the same recording",
-        )
-    else:
-        assert _states_of(mine) == ["starting", "starting"]
-
-
-def test_a_piece_of_an_entry_it_does_not_act_on_holds_while_its_process_lives(
-    make, exp, monkeypatch, tmp_path
-):
-    """Its GPU and its recording, until the tick after its worker is gone."""
-    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
-    theirs = queue_stand_in.run_entry(exp, ("recording_001",), run_id="run_001")
-    run_dir = "recordings/recording_001/detections/det_01"
-    worker = queue_stand_in.sleeper(
-        tmp_path, str(Path(theirs["experiment_dir"]) / run_dir)
-    )
-    try:
-        running = {"state": "running", "gpus": [0], "pid": worker.pid}
-        _write_queue([_newer(theirs, run_dir=run_dir, **running)])
-        sched = make()
-        on_its_gpu = queue_stand_in.job_entry(exp, gpus_wanted=1, allowed_gpus=[0])
-        on_its_recording = queue_stand_in.run_entry(
-            exp, ("recording_001",), run_id="run_002"
-        )
-        _add(sched, on_its_gpu)
-        _add(sched, on_its_recording)
-        assert sched.tick()
-        assert _waiting_for(on_its_gpu) == ("gpu", "waiting for a GPU")
-        assert _waiting_for(on_its_recording) == (
-            "same_recording",
-            "waiting for run_001, which runs detection on the same recording",
-        )
-    finally:
-        queue_stand_in.stop(worker)
-    assert sched.tick()
-    assert _gpus_of(on_its_gpu) == [[0]] and _gpus_of(on_its_recording) == [[1]]
-    # The entry itself is as it was written: nothing of it is settled here.
-    assert _states_of(theirs) == ["running"]
-
-
-def test_a_pid_of_an_entry_it_does_not_act_on_that_is_another_programs_now_holds_nothing(
-    make, exp, monkeypatch, tmp_path
-):
-    """A live pid is believed by the run directory on its command line, as for every
-    piece, and that is asked once: it starts a program, too slow for every tick."""
-    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
-    theirs = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
-    # This process: alive, and no run directory of the entry is on its command line.
-    _write_queue([_newer(theirs, state="running", gpus=[0], pid=os.getpid())])
-    asked = []
-    real = local.process_is_ours
-
-    def process_is_ours(pid: int, mark: str) -> bool:
-        asked.append((pid, mark))
-        return real(pid, mark)
-
-    monkeypatch.setattr(local, "process_is_ours", process_is_ours)
-    sched = make()
-    mine = queue_stand_in.job_entry(exp, run_id="an_02", gpus_wanted=1)
-    _add(sched, mine)
-    assert _gpus_of(mine) == [[0]]
-    assert sched.tick() and sched.tick()
-    mark = str(Path(theirs["experiment_dir"]) / "analysis" / "an_01")
-    assert [each for each in asked if each[0] == os.getpid()] == [(os.getpid(), mark)]
-
-
 def test_whatever_an_entry_it_does_not_act_on_holds_the_tick_goes_on(
     make, exp, monkeypatch, tmp_path
 ):
-    """Members of another type, and members that are missing, in what is only read:
-    the GPUs that are taken and the recordings that are worked on. What can be read
-    of it still counts: the one whole number among a piece's ``gpus`` (``False`` is
-    no GPU 0)."""
+    """Members of another type, and members that are missing: a damaged entry stops no
+    tick and holds nothing, so what can be read as one runs beside it."""
     gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
     odd_piece = {
         "gpus": [False, "0", 1],
@@ -1516,67 +1405,10 @@ def test_whatever_an_entry_it_does_not_act_on_holds_the_tick_goes_on(
     second = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
     _add(sched, first)
     _add(sched, second)
-    # GPU 1 is the odd piece's, GPU 0 the first entry's: the second waits.
-    assert _gpus_of(first) == [[0]] and _gpus_of(second) == [[]]
+    assert _gpus_of(first) == [[0]] and _gpus_of(second) == [[1]]
     assert [row["use"] for row in _read()["gpus"]] == ["detail", "detail"]
     assert _read()["entries"][0] == "not an entry"
     assert sched.tick()
-
-
-def _second_copy(tmp_path: Path, key: str = "b" * 16) -> dict:
-    """The ``launch`` of a second stand-in copy of Detail's code: a folder that holds
-    the facts file of the session's copy, under another key."""
-    session = code_stand_in.session_copy()
-    root = tmp_path / "copies" / key
-    facts = Path("detail") / "_copy" / "build.yaml"
-    (root / facts).parent.mkdir(parents=True)
-    (root / facts).write_bytes((session.root / facts).read_bytes())
-    return {
-        **session.to_launch(runner_modules=()),
-        "pythonpath": str(root),
-        "code_key": key,
-    }
-
-
-def test_as_it_exits_it_starts_a_scheduler_from_the_copy_of_an_entry_it_does_not_know(
-    make, exp, monkeypatch, tmp_path
-):
-    """Newer code that can run the entry. Never from its own copy: two schedulers
-    would hand the entry back and forth for ever."""
-    session = code_stand_in.session_copy()
-    monkeypatch.setattr(code_copies, "current_copy", lambda: session)
-    started = []
-    monkeypatch.setattr(
-        scheduler,
-        "_start_scheduler",
-        lambda folder, code: started.append((folder, code)) or 1,
-    )
-    monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "0")
-    own = _unknown(queue_stand_in.job_entry(exp, run_id="an_01"), "kind chain")
-    own["added_at"] = (
-        "2026-12-20T00:00:00Z"  # added last, and named by this scheduler's copy
-    )
-    _write_queue([own])
-    first = make()
-    assert _read()["scheduler"]["code_key"] == session.key
-    assert first.tick() is False and started == []
-
-    older = _unknown(queue_stand_in.job_entry(exp, run_id="an_02"), "kind chain")
-    older.update(
-        added_at="2026-12-18T00:00:00Z", launch=_second_copy(tmp_path, "a" * 16)
-    )
-    newer = _unknown(queue_stand_in.job_entry(exp, run_id="an_03"), "kind chain")
-    newer.update(
-        added_at="2026-12-19T00:00:00Z", launch=_second_copy(tmp_path, "b" * 16)
-    )
-    _write_queue([older, newer, own])
-    second = make()
-    assert second.tick() is False
-    ((folder, code),) = started
-    assert folder == queue_store.queue_dir()
-    assert code == CodeCopy.from_launch(newer["launch"]) and code.key == "b" * 16
-    # It let go of the folder before it started the next one.
-    assert not queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
 
 
 # --------------------------------------------------------------------------- #
@@ -4123,32 +3955,6 @@ def test_it_exits_once_idle_and_a_request_written_while_it_decides_is_not_lost(
     assert isinstance(_read()["scheduler"]["exited_at"], str)
     assert not queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
     assert any("exits: the queue is empty" in line for line in sched.lines)
-
-
-def test_an_exit_that_leaves_an_entry_it_does_not_act_on_is_followed_by_the_restart_pass(
-    make, exp, monkeypatch, ended
-):
-    """A computer restart, then an older Detail's scheduler, then the newer one it
-    starts as it exits. No scheduler that acts on the newer entry was there while its
-    worker was lost, so the one that follows must treat it as after a restart: cut
-    off and paused for a person, not failed as a process it saw die."""
-    monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "0")
-    monkeypatch.setattr(scheduler, "_start_scheduler", lambda folder, code: 1)
-    theirs = queue_stand_in.job_entry(exp, gpus_wanted=1)
-    _write_queue([_newer(theirs, state="running", gpus=[0], pid=_free_pid())])
-    older = make()
-    assert older.tick() is False
-    assert "exited_at" not in _read()["scheduler"]
-    assert not queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
-    # The newer Detail's scheduler: one that knows the entry's place.
-    monkeypatch.setattr(scheduler, "_PLACES", (*scheduler._PLACES, "elsewhere"))
-    monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "3600")
-    newer = make()
-    assert any("after a restart" in line for line in newer.lines)
-    assert newer.tick()
-    kept = _entry(theirs)
-    assert (kept["paused"], kept["paused_reason"]) == (True, "restart")
-    assert _states_of(theirs) == ["cut_off"] and ended == []
 
 
 # --------------------------------------------------------------------------- #

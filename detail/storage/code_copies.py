@@ -22,7 +22,7 @@ removed, with the queue*):
 1. a live in-use file names it;
 2. an entry of this computer's ``queue.json`` names it as ``launch.code_key``. The file
    lists only unfinished entries, and every one counts: waiting, running, paused, cut off
-   by a restart, and one the scheduler does not act on;
+   by a restart, and a damaged one;
 3. an ``add`` request still waiting in the queue's requests folder names it. A launch
    lets go of its own hold once the scheduler answers; a request no scheduler has applied
    yet keeps its copy until one does.

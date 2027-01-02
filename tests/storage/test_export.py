@@ -145,6 +145,17 @@ def test_export_full_includes_video_and_datasets(tmp_path):
     assert (dest / "datasets" / "dataset_001" / "images" / "a.jpg").is_file()
 
 
+@pytest.mark.parametrize("gzip", [False, True])
+def test_an_archive_does_not_say_who_made_it(tmp_path, gzip):
+    """``tarfile`` writes the owner of each file, by number and by name, and an archive is
+    made to be sent to somebody: every one held the account name of whoever exported."""
+    archive = _experiment(tmp_path / "a").export(tmp_path / "study.tar", gzip=gzip)
+    with tarfile.open(archive) as tar:
+        owners = {(m.uid, m.gid, m.uname, m.gname) for m in tar.getmembers()}
+        assert len(tar.getmembers()) > 1
+    assert owners == {(0, 0, "", "")}
+
+
 def test_import_collision_requires_replace(tmp_path):
     proj = _experiment(tmp_path / "a")
     archive = proj.export(tmp_path / "s.tar")
