@@ -45,6 +45,8 @@ REAL_RUN_CEILING: dict[str, int] = {
     "tests/api/test_analysis.py": 4,
     # Two apiece: one per method the module registers, which is the thing under test.
     "tests/pipeline/test_temporal_clustering_module.py": 2,
+    # Starts none: each launch here is refused before it writes anything, which is the test.
+    "tests/api/test_unknown_settings_at_launch.py": 2,
 }
 
 #: Not a test module: a run started here is shared by every test that asks for the fixture, which is

@@ -222,7 +222,9 @@ calls `Model.model_validate(config)` and keeps the checks that need recording da
 `{**config, **model.model_dump()}` only when the model covers every key; for a subset model it
 returns the enriched `config` unchanged — never merge a partial `model_dump()`. The GUI form and
 CLI `--help` read the field metadata; hand-writing a range, help or default in a widget or
-`@click.option` is the bug. A new module ships a config model (`config_model`).
+`@click.option` is the bug. A new module ships a config model (`config_model`), and a
+`launch_model` listing every key its code reads, so a launch refuses a misspelled setting
+(`configs/launch.py`). Guard: `tests/configs/test_launch_settings.py`.
 
 **A resolved default is persisted; a headline metric ships with its floor** (Tenet 9).
 - Never hand-write `record["params"]`: derive it from the job (`runners.job_params`), and build

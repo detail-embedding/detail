@@ -37,6 +37,7 @@ import numpy as np
 from detail.api._runner_modules import PIPELINE_RUNNERS
 from detail.configs.display import KEEP_ALL_PROPOSALS
 from detail.configs.quick_segment import QuickSegmentConfig
+from detail.configs.quick_segment import QuickSegmentLaunch
 from detail.core.dataclasses import ToolResult
 from detail.core.errors import UserInputError
 from detail.core.progress import ThrottledProgress
@@ -89,6 +90,7 @@ class QuickSegment(Tool):
     description = "Run a segmentation model on a short clip."
     category = "Detection & segmentation"
     config_model = QuickSegmentConfig
+    launch_model = QuickSegmentLaunch
 
     def run(
         self,

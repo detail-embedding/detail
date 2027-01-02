@@ -24,6 +24,9 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from detail.configs.launch import hints_for
+from detail.core.errors import UnknownSettingError
+
 
 def resolve_method_params(
     method: Any, raw: dict | None, *, owner_id: str | None = None
@@ -50,9 +53,10 @@ def resolve_method_params(
     values = dict(raw or {})
     unknown = sorted(set(values) - set(model_cls.model_fields))
     if unknown:
-        raise ValueError(
+        raise UnknownSettingError(
             f"{method_id} has no parameter(s) {unknown}; it takes "
-            f"{sorted(model_cls.model_fields)}"
+            f"{sorted(model_cls.model_fields)}. "
+            + " ".join(hints_for(model_cls, unknown))
         )
     flags = sorted(
         key

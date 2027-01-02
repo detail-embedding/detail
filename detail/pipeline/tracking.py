@@ -79,6 +79,11 @@ class TrackingModule(ProcessingModule):
 
     module_id = "tracking"
     config_model = TrackingConfig
+    launch_model = TrackingConfig
+
+    def owned_settings(self) -> dict[str, dict[str, type]]:
+        return {"hyperparams": {i: cls.config_model for i, cls in TRACKERS.items()}}
+
     id_prefix = "track"
     runs_key = "tracking_runs"
     upstream = "detection"

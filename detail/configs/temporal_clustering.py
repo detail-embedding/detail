@@ -11,6 +11,8 @@ so a parameter's range or default is written once here rather than hand-copied i
 option decorator (§6.5).
 """
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -48,4 +50,18 @@ class TemporalClusteringConfig(BaseModel):
         "the square of the bout count. The two tie on vocabulary quality. A registry key rather "
         "than a hardcoded call, so a further method needs no change here.",
         json_schema_extra={"label": "Method"},
+    )
+
+
+class TemporalClusteringLaunch(TemporalClusteringConfig):
+    """Every key a temporal-clustering launch may carry (``configs/launch.py``)."""
+
+    method_params: Any = Field(
+        None,
+        description="The chosen method's own settings, listed on the method's page.",
+    )
+    trajectory_split_gap_ns: Any = Field(
+        None,
+        description="A break in tracking longer than this (nanoseconds) splits a "
+        "trajectory.",
     )

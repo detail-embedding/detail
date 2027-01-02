@@ -337,5 +337,7 @@ def test_a_selector_config_is_the_manifest_key_for_medpc_and_boris(tmp_path):
     }
     errors, _ = mf.validate_manifest(bundle, manifest, [])
     assert (
-        len(errors) == 1 and "typo" in errors[0] and "invalid config" in errors[0]
+        len(errors) == 1
+        and "stream 'typo'" in errors[0]
+        and "'subjcet'. Did you mean 'subject'?" in errors[0]
     ), errors

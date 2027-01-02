@@ -4,10 +4,13 @@ typed shape of an embedding run. The nested compute target, the resolved rendere
 resolves / checks them and returns the enriched config; the model only enforces the modelled scalars
 and carries the metadata each surface (GUI tooltip, CLI help, docs) reads."""
 
+from typing import Any
+from typing import ClassVar
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from detail.configs.launch import filled_in
 from detail.transforms.constructors import DEFAULT_CONSTRUCTOR
 
 # The centered canvas is derived from the data, and resolved either from each recording alone
@@ -171,3 +174,36 @@ class EmbeddingConfig(BaseModel):
         ),
         json_schema_extra={"advanced": True, "label": "Facing-camera ratio"},
     )
+
+
+class EmbeddingLaunch(EmbeddingConfig):
+    """Every key an embedding launch may carry (``configs/launch.py``)."""
+
+    retired_settings: ClassVar[dict[str, str]] = {
+        "num_workers": "Embedding reads frames on threads and no longer uses it. Leave "
+        "it out.",
+    }
+
+    track_ids: Any = Field(
+        None,
+        description="The track ids to embed. Leave out when all_tracks is on.",
+    )
+    renderer_spec: Any = Field(
+        None,
+        description="The input image as an explicit list of transform steps, in place of "
+        "a named constructor.",
+    )
+    compute: Any = Field(
+        None,
+        description="The device to run on (a ComputeTarget). Omit for the fastest this "
+        "model can use here.",
+    )
+    canvas_px: Any = filled_in(
+        "The canvas size resolved over the whole selection.", relaunched=True
+    )
+    bg_color: Any = filled_in(
+        "The background colour resolved over the selection.", relaunched=True
+    )
+    heading_definition: Any = filled_in("The heading definition as resolved.")
+    heading_cutoff: Any = filled_in("The point cut-off the heading was read at.")
+    keypoint_track_identity: Any = filled_in("The keypoint track run's settings.")

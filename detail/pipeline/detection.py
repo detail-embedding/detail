@@ -30,6 +30,7 @@ from pathlib import Path
 from detail.configs.detection import (
     BATCHABLE_DEFAULT_BATCH_SIZE,
     DetectionConfig,
+    DetectionLaunch,
 )
 from detail.core.dataclasses import (
     ACTIVE_STATUSES,
@@ -505,6 +506,7 @@ class DetectionModule(ProcessingModule):
 
     module_id = "detection"
     config_model = DetectionConfig
+    launch_model = DetectionLaunch
     id_prefix = "det"
     runs_key = "detection_runs"
     upstream = "video"

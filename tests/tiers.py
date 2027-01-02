@@ -369,6 +369,9 @@ GUARD_FILES = frozenset(
         # --- registry / capability parity ----------------------------------------- #
         "tests/configs/test_record_completeness.py",
         "tests/configs/test_identity_completeness.py",
+        # Every run type, tool and export target lists every setting its code reads, so a
+        # launch can refuse a misspelled one.
+        "tests/configs/test_launch_settings.py",
         # Walks the command tree against the config models: a surface that writes a default
         # in by hand is a second copy of a fact, and the copies drift in silence.
         "tests/configs/test_cli_defaults_match_models.py",

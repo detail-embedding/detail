@@ -44,6 +44,7 @@ detail/
 │   │                     # MODEL_REGISTRIES makes the three model dicts one model-id namespace
 │   ├── errors.py         # UserInputError: an ordinary input mistake, shown by the CLI root
 │   │                     # as one `Error:` line (cli.USER_ERRORS) and by GUI dialogs
+│   ├── names.py          # closest: the name somebody meant, for the message refusing theirs
 │   ├── records.py        # the record doorway (DESIGN_PLAN §2): read_record / write_record /
 │   │                     # update_record for every YAML and JSON file Detail owns; checks and
 │   │                     # writes the format's number. Reached as storage/records.py
@@ -119,6 +120,9 @@ detail/
 │   ├── stream_select.py  # MED-PC session / BORIS observation+subject selectors (§3)
 │   ├── windows.py        # §23 the window model: where a measure is evaluated
 │   ├── display.py        # view parameters: what a finished result shows, not what a run computes
+│   ├── launch.py         # the one check that a launch names only settings its run type has:
+│   │                     # refuse_unknown_settings (what a person passes), known_settings
+│   │                     # (what is read back), filled_in, retired_settings; §6.5
 │   ├── describe.py       # renders the generated parameter reference from the models (§7)
 │   ├── baselines.py      # loads named presets from configs/baselines/ (none ship today)
 │   ├── tracker_params.py # each tracker's settings model (AnchorTrackerConfig …), §13

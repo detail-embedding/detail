@@ -4,7 +4,11 @@ typed shape of a detection run. The nested prompt / compute-target inputs stay t
 prompt against it), so they are not modelled here; ``weights_source`` is resolved there too.
 """
 
+from typing import Any
+
 from pydantic import BaseModel, Field
+
+from detail.configs.launch import filled_in
 
 # Default frames-per-forward-pass for a batch-capable model (YOLO) when the user
 # leaves batch_size unset. Non-batching models (SAM3) default to 1.
@@ -48,3 +52,18 @@ class DetectionConfig(BaseModel):
         ),
         json_schema_extra={"label": "Use every"},
     )
+
+
+class DetectionLaunch(DetectionConfig):
+    """Every key a detection launch may carry (``configs/launch.py``)."""
+
+    prompt: Any = Field(
+        None,
+        description="What to detect (a Prompt); an empty one for a closed-set model.",
+    )
+    compute: Any = Field(
+        None,
+        description="The device to run on (a ComputeTarget). Omit for the fastest this "
+        "model can use here.",
+    )
+    weights_source: Any = filled_in("Where the model id was found.")

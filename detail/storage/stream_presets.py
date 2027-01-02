@@ -40,7 +40,10 @@ import contextlib
 from pathlib import Path
 
 
+from detail.configs.launch import refuse_unknown_settings
 from detail.core import atomic
+from detail.core.registries import STREAM_IMPORTERS
+from detail.importers import import_stream_importers
 from detail.storage import records
 from detail.storage.user_yaml import read_user_yaml
 
@@ -127,6 +130,22 @@ def _refuse_taken(presets: list[dict], name: str) -> None:
         )
 
 
+def check_settings(importer: str, config: dict | None) -> None:
+    """Refuse a setting ``importer`` does not have, before a person's setup is saved.
+
+    At the save and not only at the use: a saved setup is read past what this Detail does not
+    know, since another version may have written it, so a misspelled one would be ignored on
+    every recording it is used for.
+
+    Raises:
+        UnknownSettingError: naming each unknown setting and what was probably meant.
+    """
+    import_stream_importers()
+    model = getattr(STREAM_IMPORTERS.get(importer), "config_model", None)
+    if model is not None:
+        refuse_unknown_settings(f"importer {importer!r}", model, config or {})
+
+
 def save_preset(
     experiment_dir: Path | str,
     name: str,
@@ -138,8 +157,9 @@ def save_preset(
 ) -> None:
     """Save (or, with ``overwrite``, replace) a named importer setup.
 
-    The ``config`` is stored as given and validated by the importer at *use* time, through
-    the same path a direct import takes. Checking it here as well would put a second copy of
+    The ``config`` is stored as given (its setting names are :func:`check_settings`'s, called
+    by the API) and its values validated by the importer at *use* time, through the same path
+    a direct import takes. Checking it here as well would put a second copy of
     each importer's rules in the storage layer, which is the drift this indirection avoids.
 
     Args:

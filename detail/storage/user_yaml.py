@@ -29,6 +29,7 @@ import yaml
 
 from detail.core import atomic
 from detail.core.errors import UserInputError
+from detail.core.names import closest
 from detail.core.records import UniqueKeyLoader
 
 
@@ -103,7 +104,9 @@ def refuse_unknown_keys(
     """
     unknown = [k for k in data if k not in allowed]
     if unknown:
+        near = [closest(str(k), allowed) for k in unknown]
+        hints = " ".join(f"Did you mean {n!r}?" for n in near if n is not None)
         raise UserInputError(
             f"{source}: {what} has unknown key(s) {', '.join(map(repr, unknown))}; "
-            f"the keys it takes are {', '.join(allowed)}"
+            f"the keys it takes are {', '.join(allowed)}. {hints}".rstrip()
         )

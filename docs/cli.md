@@ -1005,6 +1005,10 @@ starts past the last frame, and a `--target` given twice. A target that always c
 run, such as `performance`, is written whole beside targets that do narrow, and `export.yaml`
 lists it under `whole`; asked for alone with a scope, it is refused.
 
+An option is refused the same way when none of the targets you ask for uses it: `--size` with
+`--target instances` stops and names the targets it is for. With several targets, one that uses it
+is enough.
+
 Figure options, for every target that writes a figure (`instances`, `ethogram`):
 `--theme light|dark`. Figures are light, for print, unless you pass `--theme dark` (for slides).
 A comparison's figures are exported with `comparison export`, which takes the same `--theme`.

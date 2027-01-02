@@ -150,7 +150,7 @@ def run(job: ExportJob, run_dir, progress_cb, stop_event) -> None:
         progress=_reporter(progress_cb, len(targets)),
         stop_check=stop_event.is_set,
         folder=job.folder,
-        **job.options,
+        **exporters.known_options(targets, job.options),
     )
 
     record = export_store.read_export_yaml(run_dir)

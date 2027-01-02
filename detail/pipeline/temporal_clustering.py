@@ -33,6 +33,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from detail.configs.method_params import resolve_method_params
 from detail.core import run_selection
 from detail.core.installed import is_importable
 from detail.core.progress import PhaseClock, ThrottledProgress
@@ -409,6 +410,17 @@ class TemporalClusteringModule(AnalysisModule):
     # run" — the affordance would imply an immutability this lifecycle does not have.
     mutable = True
 
+    def owned_settings(self) -> dict[str, dict[str, type]]:
+        from detail.cluster_methods import import_temporal_cluster_methods
+        from detail.core.registries import TEMPORAL_CLUSTER_METHODS
+
+        import_temporal_cluster_methods()
+        return {
+            "method_params": {
+                i: cls.config_model for i, cls in TEMPORAL_CLUSTER_METHODS.items()
+            }
+        }
+
     def validate(self, experiment_dir, config: dict) -> dict:
         from detail.configs.temporal_clustering import TemporalClusteringConfig
 
@@ -428,24 +440,10 @@ class TemporalClusteringModule(AnalysisModule):
                 'the `analysis` extra: install it with `uv pip install -e ".[analysis]"`, or '
                 "choose another method"
             )
-        # Refused, not dropped: pydantic ignores an unknown field, so a knob the method does not
-        # have — or one it no longer has, like codebook_viterbi's `fit_rows` — would do nothing
-        # and the run would look as if it had honoured it. Launch only: a stored run's params are
-        # read back without this check, so a run recorded before a rename still opens.
-        given = set(config.get("method_params") or {})
-        unknown = sorted(given - set(method.config_model.model_fields))
-        if unknown:
-            raise ValueError(
-                f"{', '.join(unknown)} is not a parameter of temporal-clustering method "
-                f"{model.method!r}; it accepts "
-                f"{', '.join(sorted(method.config_model.model_fields))}"
-                + (
-                    ". `fit_rows` was replaced by `fit_share` (percent of each recording) and "
-                    "`codewords`"
-                    if "fit_rows" in unknown
-                    else ""
-                )
-            )
+        # A name the method does not have, or no longer has, is refused (``resolve_method_params``).
+        # Launch only: a stored run's params are read back without it, so a run recorded
+        # before a rename still opens.
+        method_params = resolve_method_params(method, config.get("method_params"))
         # Each recording's own run with the selected settings (§6.5), refusing rather than
         # guessing when the default is ambiguous (§22, Tenet 9).
         selection = self.resolve_selection(experiment_dir, recordings, config)
@@ -459,9 +457,7 @@ class TemporalClusteringModule(AnalysisModule):
             **config,
             **model.model_dump(),
             **selection,
-            "method_params": method.config_model()
-            .model_validate(config.get("method_params") or {})
-            .model_dump(),
+            "method_params": method_params,
         }
 
     def build_job(self, run_id: str, config: dict) -> TemporalClusteringJob:
@@ -621,8 +617,10 @@ class TemporalClusteringModule(AnalysisModule):
 def _set_config_model() -> None:
     """Attach the config model after import, so the module and its config cannot cycle."""
     from detail.configs.temporal_clustering import TemporalClusteringConfig
+    from detail.configs.temporal_clustering import TemporalClusteringLaunch
 
     TemporalClusteringModule.config_model = TemporalClusteringConfig
+    TemporalClusteringModule.launch_model = TemporalClusteringLaunch
 
 
 _set_config_model()

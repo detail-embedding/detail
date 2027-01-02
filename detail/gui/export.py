@@ -736,7 +736,7 @@ class ExportDialog(Dialog):
         subject = self._subject
         target_ids = [t.id for t in chosen]
         scope = self._final_scope()
-        options = self._options()
+        options = self._options_for(chosen)
         parent = self._out.text().strip() or None
         self._estimate_generation += 1
         generation = self._estimate_generation
@@ -876,6 +876,11 @@ class ExportDialog(Dialog):
             options.setdefault(key, value)
         return options
 
+    def _options_for(self, chosen) -> dict:
+        """:meth:`_options` as the targets ticked take them: a control shows for every target
+        the subject has, and an export refuses an option none of its targets reads."""
+        return exporters.known_options(chosen, self._options())
+
     def _export(self) -> None:
         parent = self._out.text().strip()
         if not parent:
@@ -887,7 +892,7 @@ class ExportDialog(Dialog):
         if not chosen:
             QMessageBox.warning(self, "Export", "Tick at least one thing to export.")
             return
-        options = self._options()
+        options = self._options_for(chosen)
         if any(t.renders for t in chosen) and not options.get("renders"):
             QMessageBox.warning(
                 self,

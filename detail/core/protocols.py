@@ -652,6 +652,8 @@ class Tool(ABC):
     description: str  # one line, shown in the tools list
     category: str  # grouping in the tools list (e.g. "Detection & segmentation")
     config_model: type  # pydantic model for the scalar parameters
+    #: Every key ``config`` may hold (``configs/launch.py``); required of a shipped tool.
+    launch_model: type | None = None
 
     @abstractmethod
     def run(

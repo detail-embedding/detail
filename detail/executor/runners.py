@@ -122,6 +122,10 @@ class ProcessingModule(ABC):
     # The pydantic config model (§6.5) — feeds the docs parameter reference; None
     # until the module is migrated off a dict config.
     config_model: type | None = None
+    # Every key a launch of this module may carry (``configs/launch.py``): ``config_model`` plus
+    # the nested and resolved ones. Required of a registered module, so a launch can refuse a
+    # misspelled setting; ``tests/configs/test_launch_settings.py`` is the guard.
+    launch_model: type | None = None
     # Run identity (§6.5 "Upstream run specs"): the record keys whose values define
     # this run's spec, and the (upstream_module_id, record_ref_field) its lineage
     # recurses through. A module that roots at the recording's video (detection) has
@@ -144,6 +148,19 @@ class ProcessingModule(ABC):
     # a transform fit across all selected recordings. The per-recording hooks below are then
     # unused; ``BatchProcessingModule`` supplies ``validate_batch`` / ``run_batch``.
     batch: bool = False
+
+    def owned_settings(self) -> dict[str, dict[str, type]]:
+        """``{config key: {owner id: its config model}}`` for settings that belong to
+        something the config picks from a registry (a tracker, a method), so a launch can
+        say where one passed at the wrong level goes. Default: none."""
+        return {}
+
+    def reference_settings(self) -> set[str]:
+        """The config keys that name an upstream run by its settings, derived from
+        ``lineage_ref`` and ``aux_refs`` (``run_spec.resolve_into_config`` reads them).
+        """
+        refs = [self.lineage_ref] if self.lineage_ref is not None else []
+        return {f"{module}_spec" for module, _ref in (*refs, *self.aux_refs)}
 
     @abstractmethod
     def validate(self, recording_dir, recording_data: dict, config: dict) -> dict:
@@ -296,6 +313,51 @@ class BatchProcessingModule(ProcessingModule):
     run_dir_for = _no_per_recording
 
 
+#: What a batch run's coordinator adds to each recording's settings: the batch it is part of.
+_COORDINATOR_KEYS = ("processing_run_id",)
+
+
+def stored_launch_settings(module_id: str, config: dict) -> dict:
+    """A saved run's settings as a launch takes them: without what this Detail does not know.
+
+    They were checked when a person launched them. A retried run's may still hold a setting
+    from another version of Detail, which is read past and never refused (``DESIGN_PLAN.md``
+    §2 *Members this Detail does not know*).
+    """
+    from detail.configs.launch import known_settings
+
+    module = PROCESSING_MODULES.get(module_id)
+    if module is None or module.launch_model is None:
+        return dict(config)
+    also = module.reference_settings()
+    return {
+        **known_settings(module.launch_model, config),
+        **{key: value for key, value in config.items() if key in also},
+    }
+
+
+def check_launch_settings(module, config: dict) -> None:
+    """Refuse a setting ``module`` does not have, before anything is checked or written.
+
+    For settings a person passes; ones read back from a saved run go through
+    :func:`stored_launch_settings` first.
+
+    Raises:
+        UnknownSettingError: naming each unknown setting and what was probably meant.
+    """
+    from detail.configs.launch import refuse_unknown_settings
+
+    if module.launch_model is None:
+        return  # a test's stand-in; the guard requires one of every shipped module
+    refuse_unknown_settings(
+        module.module_id,
+        module.launch_model,
+        config,
+        also={*module.reference_settings(), *_COORDINATOR_KEYS},
+        owned=module.owned_settings(),
+    )
+
+
 def register_processing_module(cls: type) -> type:
     """Register a ProcessingModule and wire all three seams (§6.5).
 
@@ -406,6 +468,8 @@ class AnalysisModule(ABC):
     # The pydantic config model (§6.5) — feeds the docs parameter reference; None
     # until the module is migrated off a dict config.
     config_model: type | None = None
+    # Every key a launch of this module may carry: see ``ProcessingModule.launch_model``.
+    launch_model: type | None = None
     # Run identity (§6.5 "Upstream run specs"): the (upstream_module_id,
     # config_ref_field) this analysis selects per recording — explicit, since the ref
     # field is not always ``{module}_run_id`` (the clip modules use ``embed_run_id``).
@@ -416,6 +480,18 @@ class AnalysisModule(ABC):
     # decides "does this run have something to show" by listing status strings goes stale the
     # day a module adds a lifecycle, and nothing fails when it does.
     mutable: bool = False
+
+    def owned_settings(self) -> dict[str, dict[str, type]]:
+        """See ``ProcessingModule.owned_settings``."""
+        return {}
+
+    def reference_settings(self) -> set[str]:
+        """The config keys that name this analysis's upstream run by its settings, derived
+        from ``selects`` (``run_spec.resolve_analysis_selection`` reads them)."""
+        if self.selects is None:
+            return set()
+        upstream, _ref_field = self.selects
+        return {f"{upstream}_spec", f"{upstream}_specs"}
 
     @abstractmethod
     def validate(self, experiment_dir, config: dict) -> dict:

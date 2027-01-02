@@ -11,11 +11,18 @@ Defaults carry their evidence. Internal evaluations are behind the window and th
 behind `fit_share` and `codewords`, which replaced a single `fit_rows` total that did both jobs (#573).
 """
 
+from typing import ClassVar
+
 from pydantic import BaseModel, Field
 
 
 class TemporalCodebookConfig(BaseModel):
     """What the codebook+decode method needs, beyond the trajectories the module hands it."""
+
+    retired_settings: ClassVar[dict[str, str]] = {
+        "fit_rows": "`fit_rows` was replaced by `fit_share` (percent of each recording) "
+        "and `codewords`.",
+    }
 
     window_s: float = Field(
         0.53,

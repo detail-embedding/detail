@@ -6,9 +6,12 @@ enrichment ``KeypointDetectModule.validate`` writes back (Tenet 9) and stay outs
 ``validate`` returns the enriched config rather than merging a partial ``model_dump()``.
 """
 
+from typing import Any
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+from detail.configs.launch import filled_in
 
 #: The crop the research measured on (§26 *Open questions* 4); a multiple of the ViT patch.
 DEFAULT_CROP_PX = 448
@@ -120,3 +123,26 @@ class KeypointDetectConfig(BaseModel):
         ),
         json_schema_extra={"label": "Batch size"},
     )
+
+
+class KeypointDetectLaunch(KeypointDetectConfig):
+    """Every key a keypoint detect launch may carry (``configs/launch.py``)."""
+
+    compute: Any = Field(
+        None,
+        description="The device to run on (a ComputeTarget). Omit for the fastest this "
+        "model can use here.",
+    )
+    example_set: Any = filled_in(
+        "The example set as it was at launch.", relaunched=True
+    )
+    example_set_digest: Any = filled_in("The digest of that copy.")
+    skeleton: Any = filled_in("The skeleton the run places.", relaunched=True)
+    skeleton_digest: Any = filled_in("The skeleton's digest.")
+    skeleton_ref: Any = filled_in("The library skeleton it came from.", relaunched=True)
+    weights_source: Any = filled_in("Where the method id was found.")
+    backbone: Any = filled_in("The shared backbone the method runs on.")
+    backbone_id: Any = filled_in("The backbone's id.")
+    backbone_variant: Any = filled_in("The backbone's size.")
+    matching: Any = filled_in("The method's matching constants.")
+    n_candidates: Any = filled_in("How many candidates are kept per point.")

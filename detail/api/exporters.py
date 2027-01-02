@@ -39,6 +39,7 @@ from pathlib import Path
 
 from detail.core.errors import UnreadableFileError
 from detail.core.errors import UserInputError
+from detail.core.names import closest
 
 #: What a target may be narrowed to. `None` scope always means the whole subject.
 SCOPE_KINDS = ("cluster", "selection", "frames", "recordings")
@@ -247,6 +248,9 @@ class ExportTarget:
     #: Renders this target accepts, when it writes clips. Empty for everything else.
     renders: tuple[str, ...] = field(default_factory=tuple)
     estimate: Callable[..., Estimate] | None = None
+    #: The ``**options`` this target reads. One that no chosen target reads is refused
+    #: (:func:`check_request`), never ignored.
+    options: tuple[str, ...] = ()
 
     def included_files(self) -> tuple[str, ...]:
         """Every file this target puts in the folder besides the artifact itself.
@@ -424,7 +428,9 @@ def check_request(
       (``export_targets.scope_problem``);
     - a clip ``size`` outside ``clip_render.CLIP_SIZE_RANGE``, the range the dialog's box
       offers. Checked nowhere before, so ``--size 0`` wrote 2-pixel clips, or failed inside
-      the resize once cropped, and a huge one allocated it squared per open bout.
+      the resize once cropped, and a huge one allocated it squared per open bout;
+    - an option none of the chosen targets reads, misspelled or meant for another target:
+      ``include_vidoe`` wrote a bundle with no video and called it complete.
 
     Raises:
         ExportError: naming the target, and what it can be narrowed to or what is missing.
@@ -449,12 +455,45 @@ def check_request(
             f"{names} always writes the whole {subject.kind.replace('_', ' ')}, so "
             f"{scope.describe()} narrows nothing; export it without a scope"
         )
+    problem = _option_problem(targets, options or {})
+    if problem is not None:
+        raise ExportError(problem)
     _load()
     from detail.api import export_targets
 
     problem = export_targets.scope_problem(subject, scope)
     if problem is not None:
         raise ExportError(problem)
+
+
+def known_options(targets: Sequence[ExportTarget], options: Mapping) -> dict:
+    """``options`` without those no target in ``targets`` reads: how the options of a stored
+    export job, or of a dialog showing controls for targets not picked, are narrowed."""
+    taken = {name for target in targets for name in target.options}
+    return {name: value for name, value in options.items() if name in taken}
+
+
+def _option_problem(
+    targets: Sequence[ExportTarget], options: Mapping[str, object]
+) -> str | None:
+    """Why ``options`` names something no target reads, or ``None``."""
+    taken = list(dict.fromkeys(n for target in targets for n in target.options))
+    unknown = [name for name in options if name not in taken]
+    if not unknown or not targets:
+        return None
+    hints = []
+    for name in unknown:
+        near = closest(name, taken)
+        takers = [t.label for t in _TARGETS if name in t.options]
+        if near is not None:
+            hints.append(f"Did you mean {near!r}?")
+        elif takers:
+            hints.append(f"{name!r} is for: {', '.join(dict.fromkeys(takers))}.")
+    return (
+        f"{', '.join(t.label for t in targets)} has no option "
+        f"{', '.join(map(repr, unknown))}; it takes {', '.join(taken) or 'none'}. "
+        + " ".join(hints)
+    ).rstrip()
 
 
 def _clip_size_problem(size: object) -> str | None:
@@ -879,7 +918,8 @@ def write_export(
         progress: a ``(stage, fraction, detail)`` callback — decoding clips is long.
         **options: target-specific knobs (``renders``, ``crop``, ``size``, ``max_per_cluster``,
             and ``theme`` — ``"light"`` or ``"dark"`` — for every target that draws a figure).
-            Each target takes what it recognises and ignores the rest.
+            Each target reads the ones it declares (``ExportTarget.options``); one that
+            none of them declares is refused.
 
     Raises:
         ExportError: if no target was asked for, one does not belong to this subject kind,

@@ -36,6 +36,7 @@ from detail.analysis import cohort, compare, measures, node_measures, provenance
 from detail.analysis import location_measures
 from detail.analysis.comparison_report import DEFAULT_FORMATS
 from detail.configs.comparison import ComparisonConfig
+from detail.configs.launch import refuse_unknown_settings
 from detail.core.errors import UserInputError
 from detail.core.utils import utc_timestamp
 from detail.report.tables import write_tidy_csv
@@ -498,6 +499,36 @@ class Prepared:
     source_hash: str
 
 
+#: What a comparison's record holds beside its settings. A whole record may be passed as the
+#: settings of another (to run it again, or screen it at another threshold), and these keys
+#: are then read past and resolved again. In a config that is not a record they are refused
+#: like any unknown one: ``min_units`` there is a misspelling of ``min_units_fraction``.
+_RECORD_MARK = "design_reason"
+_RESOLVED_KEYS = frozenset(
+    {
+        "schema_version",
+        "id",
+        "status",
+        "created_at",
+        "provenance",
+        "design",
+        "design_column",
+        _RECORD_MARK,
+        "n_units",
+        "min_units",
+        "ranking_measure",
+        "ranking_statistic",
+        "verdict",
+        "groups",
+        "n_observations",
+        "left_out",
+        "location_export",
+        "screened_labels",
+        "remainder_labels",
+    }
+)
+
+
 def prepare_comparison(
     experiment,
     config,
@@ -512,6 +543,13 @@ def prepare_comparison(
     hang (CLAUDE.md). ``stop_check()`` is polled per unit; a stopped run measures what it reached
     and raises, so there is no half-record to find later.
     """
+    if not isinstance(config, ComparisonConfig):
+        refuse_unknown_settings(
+            "comparison",
+            ComparisonConfig,
+            config,
+            also=_RESOLVED_KEYS if _RECORD_MARK in config else (),
+        )
     cfg = (
         config
         if isinstance(config, ComparisonConfig)

@@ -37,10 +37,13 @@ import numpy as np
 
 from detail.analysis import keypoint_filters as filters
 from detail.configs.keypoint_track import (
+    METHOD_CONFIGS,
     DespikeSmoothConfig,
     KeypointTrackConfig,
+    KeypointTrackLaunch,
     TemporalDecodeConfig,
 )
+from detail.configs.method_params import resolve_method_params
 from detail.core.keypoints import KeypointProgressEvent, KeypointTrackJob, TrackPart
 from detail.core.progress import ThrottledProgress, remaining_seconds
 from detail.core.protocols import KeypointTrackMethod
@@ -510,6 +513,7 @@ class KeypointTrackModule(ProcessingModule):
     progress_counts_frames = True
     resumes = False  # no resume: a part is re-run whole
     config_model = KeypointTrackConfig
+    launch_model = KeypointTrackLaunch
     # The tracking run reaches identity as its spec (``tracking_identity``), never as its id:
     # ``track_01`` is a per-recording counter, so two recordings' ``track_01`` with different
     # settings would merge (embedding's ``keypoint_track_identity`` is the same rule).
@@ -531,6 +535,9 @@ class KeypointTrackModule(ProcessingModule):
 
     def output_path(self, run_id: str) -> str:
         return f"keypoint_track/{run_id}/"
+
+    def owned_settings(self) -> dict[str, dict[str, type]]:
+        return {"config": dict(METHOD_CONFIGS)}
 
     def validate(self, recording_dir, recording_data: dict, config: dict) -> dict:
         """§26 "Validation checks" for the track stage; the tracking run, the match, the
@@ -606,10 +613,10 @@ class KeypointTrackModule(ProcessingModule):
                 f"{detect_run_id!r} stored one per point (n_candidates = "
                 f"{detect.n_candidates}); use one of {fits}"
             )
-        method_config = method_cls.config_model.model_validate(
-            config.get("config") or {}
+        # A name this method does not have is refused, one another method has included.
+        config["config"] = resolve_method_params(
+            method_cls, config.get("config"), owner_id=method_id
         )
-        config["config"] = method_config.model_dump()
         if not recording_data.get("video", {}).get("fps_actual"):
             raise ValueError(
                 "the recording has no fps_actual, so a window in seconds cannot be resolved "

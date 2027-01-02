@@ -19,6 +19,9 @@ from pydantic import ValidationError as PydanticValidationError
 
 
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
+from detail.configs.launch import hints_for
+from detail.configs.launch import known_settings
+from detail.configs.launch import refuse_unknown_settings
 from detail.core import atomic
 from detail.core import codefiles
 from detail.core.dataclasses import (
@@ -33,6 +36,7 @@ from detail.core.dataclasses import (
     RenderPreviewResult,
     TextCue,
 )
+from detail.core.errors import UnknownSettingError
 from detail.core.errors import UserInputError
 from detail.core.protocols import ModelNotReadyError
 from detail.core.registries import STREAM_CONSUMERS, STREAM_IMPORTERS, TRANSFORMS
@@ -42,7 +46,8 @@ from detail.executor import rundir
 from detail.executor.base import RunHandle
 from detail.executor.handles import ExecutorRunHandle
 from detail.executor.local import LocalExecutor, cancel_run_dir
-from detail.executor.runners import PROCESSING_MODULES, import_runner_modules
+from detail.executor.runners import PROCESSING_MODULES, check_launch_settings
+from detail.executor.runners import import_runner_modules
 from detail.importers import import_stream_importers
 from detail.models.resolve import resolve_detection_model_auto
 from detail.models.session import ModelSession
@@ -1435,9 +1440,10 @@ class Recording:
         self._require_complete_tracking(tracking_run_id)
         unknown = sorted(set(options) - set(_config.option_names()))
         if unknown:
-            raise UserInputError(
+            hints = hints_for(_config.LocationExportConfig, unknown)
+            raise UnknownSettingError(
                 f"location export has no option {', '.join(unknown)}; it has "
-                f"{', '.join(_config.option_names())}"
+                f"{', '.join(_config.option_names())}. {' '.join(hints)}".rstrip()
             )
         resolved = _config.options_from(options)
         on_rows = None
@@ -1777,6 +1783,7 @@ class Recording:
                 f"importer {importer!r} takes no config, but one was given "
                 f"({sorted(config)})"
             )
+        refuse_unknown_settings(f"importer {importer!r}", model, config)
         try:
             return model.model_validate(config).model_dump()
         except PydanticValidationError as exc:
@@ -1838,8 +1845,10 @@ class Recording:
         """Save an importer + config on the experiment, for its other recordings.
 
         Raises:
-            ValueError: An invalid name, or the name exists and ``overwrite`` is False.
+            ValueError: An invalid name, the name exists and ``overwrite`` is False, or
+                ``config`` has a setting the importer does not.
         """
+        stream_presets.check_settings(importer, config)
         stream_presets.save_preset(
             self._experiment_dir,
             name,
@@ -1875,15 +1884,20 @@ class Recording:
             ValueError: Unknown preset, or any ``add_stream`` error.
             FileNotFoundError: If ``raw_path`` is not a file.
         """
+        import_stream_importers()
         entry = stream_presets.get_preset(self._experiment_dir, preset)
         resolved_offset = entry.get("offset_ns", 0) if offset_ns is None else offset_ns
+        config = entry.get("config") or {}
+        model = getattr(STREAM_IMPORTERS.get(entry["importer"]), "config_model", None)
+        if model is not None:  # saved by any version of Detail: read, not refused
+            config = known_settings(model, config)
         self.add_stream(
             name,
             raw_path=raw_path,
             importer=entry["importer"],
             aux_paths=aux_paths,
             origin=origin,
-            config=entry.get("config") or None,
+            config=config or None,
             offset_ns=int(resolved_offset),
         )
 
@@ -2486,8 +2500,8 @@ class Recording:
         owns validation, job construction, and the recording.yaml record shape.
 
         Raises:
-            ValueError: For an unknown ``module_id`` or any failed pre-run
-                validation.
+            ValueError: For an unknown ``module_id``, a setting the module does not
+                have, or any failed pre-run validation.
             ModelNotReadyError: If a model-backed stage's weights/credentials
                 are not in place.
             CodeChangedError: Detail's code changed since this process started;
@@ -2503,6 +2517,7 @@ class Recording:
                 f"unknown module_id {module_id!r}; available: "
                 f"{sorted(PROCESSING_MODULES)}"
             )
+        check_launch_settings(module, config)
         data = recording_store.read_recording(self.dir)
         # Resolve a batch <upstream>_spec to this recording's own run id before validate
         # (§6.5). A no-op for the explicit-id path (CLI/typed wrappers) or a module

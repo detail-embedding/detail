@@ -118,7 +118,7 @@ def test_a_finished_run_reattaches_from_a_fresh_process(authored_cohort, tmp_pat
 
 
 def test_a_run_launched_with_clip_options_can_read_its_own_record_back(
-    authored_cohort, tmp_path
+    authored_cohort, tmp_path, monkeypatch
 ):
     """**The class.** *A value that survives one of a job's two writers and not the other.*
 
@@ -136,6 +136,9 @@ def test_a_run_launched_with_clip_options_can_read_its_own_record_back(
     Asserted through the real launch path and the real reader, not on `to_dict` alone: the bug
     was in the seam between them.
     """
+    monkeypatch.setattr(
+        exporters, "_option_problem", lambda *_: None
+    )  # `clips` is what takes `renders`, and it needs video this fixture does not have
     handle = authored_cohort.experiment.run_export(
         "analysis_run",
         "an_01",

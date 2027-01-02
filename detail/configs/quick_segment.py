@@ -10,6 +10,7 @@ proposal the model found, and the confidence a result is *shown* at is chosen af
 Baking a threshold into the run would throw away the rows the slider exists to show.
 """
 
+from typing import Any
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -52,3 +53,15 @@ class QuickSegmentConfig(BaseModel):
         if self.whole_video and self.mode != "consecutive":
             raise ValueError("whole_video applies to mode='consecutive' only")
         return self
+
+
+class QuickSegmentLaunch(QuickSegmentConfig):
+    """Every key a quick-segment run may carry (``configs/launch.py``)."""
+
+    videos: Any = Field(None, description="The clips to segment.")
+    video: Any = Field(None, description="One clip, in place of videos.")
+    prompts: Any = Field(None, description="The prompts to compare.")
+    prompt: Any = Field(None, description="One prompt, in place of prompts.")
+    model_id: Any = Field(None, description="The segmentation model.")
+    model_variant: Any = Field(None, description="Its size; omit for the default.")
+    compute: Any = Field(None, description="The device to run on (a ComputeTarget).")

@@ -70,7 +70,7 @@ class _Config(pydantic.BaseModel):
 
 class _Blocking:
     tool_id, label, description, category = "blocking", "Blocking", "", ""
-    config_model = _Config
+    config_model, launch_model = _Config, None
     def run(self, config, out_dir, progress, stop_check):
         Path(sys.argv[2]).touch()
         time.sleep(600)

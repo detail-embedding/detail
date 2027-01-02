@@ -6,10 +6,23 @@ is measured and how often, and this model is the single source for their bounds,
 help: the compute (``analysis/locations.py``), the CLI options and the launch form all read it.
 """
 
+from typing import Any
+from typing import ClassVar
+
 from pydantic import BaseModel, Field
+
+from detail.configs.launch import filled_in
 
 
 class LocationExportConfig(BaseModel):
+    #: Settings this had once: a config written for one is told, not measured without it.
+    retired_settings: ClassVar[dict[str, str]] = {
+        "remove_thin_parts": "Location export no longer removes thin parts: the body is "
+        "always the whole mask. Leave it out.",
+        "thin_part_scale": "Location export no longer removes thin parts: the body is "
+        "always the whole mask. Leave it out.",
+    }
+
     source_recording_ids: list[str] = Field(
         default_factory=list,
         description="Recordings whose tracks to export (the analysis run's selection).",
@@ -61,3 +74,14 @@ def options_from(values: dict) -> LocationExportConfig:
     return LocationExportConfig.model_validate(
         {name: values[name] for name in option_names() if name in values}
     )
+
+
+class LocationExportLaunch(LocationExportConfig):
+    """Every key a location-export launch may carry (``configs/launch.py``)."""
+
+    keypoint_track_spec: Any = Field(
+        None,
+        description="The keypoint track run by its settings, in place of an id: each "
+        "recording's own run with those settings is read.",
+    )
+    keypoint_run_ids: Any = filled_in("Each recording's own keypoint track run.")

@@ -17,6 +17,10 @@ class UserInputError(ValueError):
     """An ordinary input mistake: the message names the thing and says how to fix it."""
 
 
+class UnknownSettingError(UserInputError):
+    """A launch names a setting its run type does not have (``configs/launch.py``)."""
+
+
 class StoredFormatError(UserInputError):
     """A stored file this Detail cannot read as its format (``DESIGN_PLAN.md`` §2).
 

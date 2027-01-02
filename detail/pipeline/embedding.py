@@ -32,6 +32,7 @@ import numpy as np
 from detail.analysis import geometry
 from detail.core.visualize import bgr_to_rgb
 from detail.configs.embedding import EmbeddingConfig
+from detail.configs.embedding import EmbeddingLaunch
 from detail.core import subject
 from detail.core.dataclasses import (
     EmbeddingJob,
@@ -1482,6 +1483,7 @@ class EmbeddingModule(ProcessingModule):
     # aligned run reads its heading from. Resolved per recording like the upstream spec.
     aux_refs = (("keypoint_track", "keypoint_run_id"),)
     config_model = EmbeddingConfig
+    launch_model = EmbeddingLaunch
     id_prefix = "emb"
     runs_key = "embedding_runs"
     upstream = "tracking"
@@ -1713,7 +1715,7 @@ class EmbeddingModule(ProcessingModule):
             renderer_spec=config["renderer_spec"],
             batch_size=config.get("batch_size", 32),
             every_n_frames=int(config.get("every_n_frames") or 1),
-            num_workers=config.get("num_workers", 0),
+            num_workers=0,  # not read; the field stays for runs on disk
             compute=config["compute"],
             created_at=utc_timestamp(),
             canvas_scope=config.get("canvas_scope", "per_recording"),

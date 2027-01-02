@@ -1339,3 +1339,20 @@ def test_a_labelled_comparison_over_one_animal_runs_and_says_it_has_no_floor(tmp
     comp.export(formats=("png",))
     summary = (comp.dir / "summary.md").read_text(encoding="utf-8-sig")
     assert "No floor computed" in summary
+
+
+def test_a_saved_comparisons_record_can_be_run_again_and_a_typo_cannot(tmp_path):
+    """A whole record is taken as settings, with what it resolved read past. Beside ordinary
+    settings the same keys are mistakes: `min_units` is a misspelling."""
+    exp = _cohort(tmp_path, CROSSOVER)
+    comp = run_comparison(exp, _PAIRED)
+    again = run_comparison(exp, comp.record())
+    resolved = {"id", "provenance", "created_at"}
+    first, second = comp.record(), again.record()
+    assert {k: v for k, v in first.items() if k not in resolved} == {
+        k: v for k, v in second.items() if k not in resolved
+    }
+    with pytest.raises(ValueError, match="Did you mean 'min_units_fraction'"):
+        run_comparison(exp, {**_PAIRED, "min_units": 3})
+    with pytest.raises(ValueError, match="Did you mean 'aggregate_to'"):
+        run_comparison(exp, {**comp.record(), "agregate_to": []})
