@@ -138,7 +138,13 @@ def _cut_off(entry: dict) -> dict:
             "text": "cut off by a restart; resume it to run it again",
         },
         status_text="cut off by a restart; resume it to run it again",
-        pieces={first: {"state": "cut_off", "reason": "cut off by a restart"}},
+        pieces={
+            first: {
+                "state": "cut_off",
+                "reason": "cut off by a restart",
+                "was_cut_off": True,
+            }
+        },
     )
 
 
@@ -433,10 +439,17 @@ def test_a_run_id_finds_its_entry_under_any_spelling_of_the_experiments_folder(
     a_queue_of_two, experiment, tmp_path, monkeypatch
 ):
     running, _waiting = a_queue_of_two
-    link = tmp_path / "linked"
-    link.symlink_to(experiment.dir, target_is_directory=True)
     monkeypatch.chdir(tmp_path)
-    for spelling in (link, Path(experiment.dir.name)):
+    spellings = [Path(experiment.dir.name)]
+    link = tmp_path / "linked"
+    try:
+        link.symlink_to(experiment.dir, target_is_directory=True)
+    except OSError:
+        # Windows lets only some users make one: the relative spelling is still asked.
+        assert os.name == "nt"
+    else:
+        spellings.append(link)
+    for spelling in spellings:
         shown = _ok("queue", "show", "run_001", "--experiment", spelling)
         assert shown.splitlines()[0] == f"entry: {running['id']}"
 
@@ -533,6 +546,23 @@ def test_a_command_opens_its_experiment_when_the_queue_cannot_be_woken(
     assert out.out == ""
     assert out.err.splitlines() == [cli.COULD_NOT_WAKE_QUEUE.format(reason=error)]
     opened.close()
+
+
+def test_the_queue_that_cannot_be_woken_is_said_once_for_a_command(
+    experiment, monkeypatch
+):
+    """``detail queue cancel`` wakes the queue at its start, and again when it opens the
+    run's experiment. The warning was printed for each."""
+    entry = queue_files.listed(_run_entry(experiment, "run_001", "detection"))
+    queue_files.write_queue([entry])
+    error = OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(queue_store, "wake", _raises_it(error))
+
+    with queue_files.no_scheduler_answers(monkeypatch):
+        result = _detail("queue", "cancel", entry["id"])
+
+    line = cli.COULD_NOT_WAKE_QUEUE.format(reason=error)
+    assert result.stderr.splitlines().count(line) == 1, result.stderr
 
 
 def test_any_other_error_of_waking_the_queue_still_stops_the_command(monkeypatch):
@@ -710,7 +740,8 @@ _NOT_SENT = {
     # A number the root group has a sentence for.
     "no_space": (
         OSError(errno.ENOSPC, "No space left on device", "/queue/requests/r.tmp"),
-        "Error: no space left on the disk while writing /queue/requests. Free some "
+        f"Error: no space left on the disk while writing {Path('/queue/requests')}. "
+        "Free some "
         "space, then try again\n",
     ),
     # One it has none for: the error's own text, not a traceback.

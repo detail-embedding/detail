@@ -204,6 +204,7 @@ import os
 import sys
 from pathlib import Path
 
+from detail.core.dataclasses import JobStatus
 from detail.executor import rundir
 from detail.executor.runners import register_runner
 
@@ -221,8 +222,9 @@ def run(job, run_dir, progress_cb, stop_event):
 _MAIN = getattr(sys.modules["__main__"], "__spec__", None)
 if _MAIN is not None and _MAIN.name == "detail.executor.worker":
     _set_status = rundir.set_status
+    _set_running = rundir.set_running
 
-    def _noted(run_dir, status, error=None):
+    def _note(run_dir, status, error=None):
         written = {
             "status": status.value,
             "error": error,
@@ -230,9 +232,19 @@ if _MAIN is not None and _MAIN.name == "detail.executor.worker":
         }
         with open(Path(run_dir, "statuses.jsonl"), "a", encoding="utf-8") as notes:
             notes.write(json.dumps(written) + "\\n")
+
+    def _noted(run_dir, status, error=None):
+        _note(run_dir, status, error)
         _set_status(run_dir, status, error=error)
 
+    def _noted_running(run_dir):
+        ended = _set_running(run_dir)
+        if ended is None:
+            _note(run_dir, JobStatus.RUNNING)
+        return ended
+
     rundir.set_status = _noted
+    rundir.set_running = _noted_running
 
 if _MAIN is not None and _MAIN.name.endswith("coordinator"):
     import atexit

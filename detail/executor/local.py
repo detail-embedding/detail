@@ -35,6 +35,7 @@ from detail.core import processes
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
+from detail.core.errors import RunAlreadyQueuedError
 from detail.core.errors import StillRunningError
 from detail.core.errors import StoredFormatError
 from detail.core.errors import UnreadableFileError
@@ -708,11 +709,24 @@ def start_detached(
         _stop_unreturned(proc)
         if started != proc.pid:
             # What a launcher started is no part of the launcher's tree, by design.
-            _kill_tree(started, force=True)
+            _stop_launched(started, log_path.parent)
         raise
     if through_launcher:
         _LAUNCHED[proc] = started
     return proc
+
+
+def _stop_launched(pid: int, folder: Path) -> None:
+    """Stop the scheduler of ``folder`` that a launcher started as ``pid``, for a start
+    that failed after it.
+
+    Asked first whose process it is (:func:`_may_stop`), as everywhere a process is
+    stopped by its number: the scheduler is no child of this process, so nothing here
+    keeps its number, and one that ended by itself may have given it to another program.
+    One that is left running so is no harm: a scheduler with nothing to do ends."""
+    with processes.held(pid):
+        if _alive(pid) and _may_stop(pid, folder):
+            _kill_tree(pid, force=True)
 
 
 def _launched_pid(launcher: subprocess.Popen, module: str, log_path: Path) -> int:
@@ -891,6 +905,25 @@ def _wait_until_gone(pid: int, started: float | None, timeout_s: float) -> None:
         time.sleep(0.05)
 
 
+#: Whether a process of Detail's can be asked to end. Not on Windows: ``taskkill``
+#: without ``/F`` asks a program's window, a worker has none, and the answer is always
+#: "can only be terminated forcefully". A name of this module's own, so a test can take
+#: either system's way.
+_CAN_ASK_TO_END = os.name != "nt"
+
+
+def _ways_to_stop(run_dir: Path) -> tuple[bool, ...]:
+    """How a cancel stops the worker of ``run_dir``, for :func:`_stop_and_wait`: asked
+    and then forced, or forced at once where asking does nothing and the job still runs.
+
+    A worker that has written its outcome is on its way out, with its activity log and
+    its report to the queue still to write, so it keeps the first wait on every system.
+    """
+    if _CAN_ASK_TO_END or _status_or_none(run_dir) in _TERMINAL:
+        return (False, True)
+    return (True,)
+
+
 def _stop_and_wait(
     pid: int, ours: Callable[[], bool], run_dir: Path, *, forces: Sequence[bool]
 ) -> None:
@@ -910,7 +943,8 @@ def _stop_and_wait(
             if not (_still_there(pid) and ours()):
                 break
             started = processes.process_start(pid)
-            _kill_tree(pid, force=force)
+            if force or _CAN_ASK_TO_END:
+                _kill_tree(pid, force=force)
         _wait_until_gone(pid, started, _STOP_WAIT_S[force])
     if not _still_there(pid):
         return
@@ -966,7 +1000,8 @@ def cancel_run_dir(
     Graceful-then-force: request the cooperative cancel flag and give a
     loop-based runner ``grace_s`` to stop and write its own terminal status;
     if it's still alive (a blocking training call ignores the flag), kill the
-    worker's process group (SIGTERM, then SIGKILL). Writes ``cancelled`` only if
+    worker's process group (SIGTERM, then SIGKILL; on Windows ``taskkill /F`` at once,
+    :func:`_ways_to_stop`). Writes ``cancelled`` only if
     the worker didn't already land a terminal status (preserves a clean partial).
 
     **A final status does not end the wait; only the worker's exit does.** A worker that
@@ -1043,7 +1078,10 @@ def cancel_run_dir(
         if started is not None and _status_or_none(run_dir) in _TERMINAL:
             _wait_until_gone(each, started, _LEAVE_WAIT_S)
         _stop_and_wait(
-            each, functools.partial(ours, each), run_dir, forces=(False, True)
+            each,
+            functools.partial(ours, each),
+            run_dir,
+            forces=_ways_to_stop(run_dir),
         )
     if unreadable is not None:
         raise unreadable
@@ -1437,6 +1475,30 @@ def _added_not_answered(label: str) -> str:
     )
 
 
+def _stays_the_other_launchs(
+    entry: Mapping, reference: Path, before: Mapping | None
+) -> bool:
+    """Whether the run of ``entry``, which was not added, is in the queue already by
+    another launch (``queue_store.listed_already``). Its record is then that launch's,
+    and so is its libraries reference, which this launch may have written over: it is
+    made to name the entry that is listed, with what it held (``before``) when that was
+    the other launch's own."""
+    try:
+        listed, waiting = queue_store.listed_entries()
+    except queue_store.CANNOT_READ:
+        return False
+    other = queue_store.listed_already(entry, listed + waiting)
+    if other is None:
+        return False
+    # Whose the record is does not hang on this file.
+    with contextlib.suppress(OSError, StoredFormatError):
+        ours = run_facts.read_libraries(reference)
+        if ours is not None and ours.get("entry") == entry["id"]:
+            theirs = before if before and before.get("entry") == other["id"] else ours
+            run_facts.copy_libraries(reference, theirs, entry=other["id"])
+    return True
+
+
 def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
     """Add a run that a coordinator runs (a processing run, a distill) to the queue,
     and return the entry's id. Starts nothing.
@@ -1473,21 +1535,26 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
             added again. The record stays ``pending`` and the request stays in the
             folder. That is no answer in ``ANSWER_WAIT_S``, and also any error raised
             once the request file was written (the scheduler could not be started, the
-            queue's file could not be read for the answer): the error is this one's
-            cause.
+            queue's file could not be read for the answer, the user pressed Ctrl-C):
+            the error is this one's cause.
         QueueRefusedError: the scheduler refused the ``add`` (an older Detail's
             scheduler is still finishing its work); the message is the scheduler's.
             Nothing was added.
-        Exception: anything else was raised before the request file was written (the
-            libraries reference, the request itself), and is raised as it is. Nothing
-            was added.
+        RunAlreadyQueuedError: the run was not added, and the queue lists it already:
+            another process queued it again a moment before. **Its record is that
+            launch's**, so the caller must not undo it.
+        Exception, KeyboardInterrupt: anything else was raised before the request file
+            was written (the libraries reference, the request itself, a Ctrl-C), and is
+            raised as it is. Nothing was added.
     """
     run_dir = Path(run_dir)
     entry_id = entry["id"]
     env_file: Path | None = None
+    reference, before = run_dir / run_facts.LIBRARIES_FILENAME, None
     try:
+        before = run_facts.read_libraries(reference)
         run_facts.record_libraries(
-            run_dir / run_facts.LIBRARIES_FILENAME,
+            reference,
             entry=entry_id,
             copy_root=code.root,
             # Which queue the run waits in and what it will read, for another account
@@ -1501,7 +1568,9 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
         raise QueueNotAnsweringError(
             _added_not_answered(str(entry.get("label")))
         ) from None
-    except Exception as error:  # raised again, as it is or as "added, not answered"
+    except (Exception, KeyboardInterrupt) as error:
+        # Raised again, as it is or as "added, not answered". A Ctrl-C too: the command
+        # that launched is stopped, and the run is queued or it is not.
         refused = isinstance(error, QueueRefusedError)
         if not refused and queue_store.add_is_queued(entry_id):
             # The request was written before this was raised: the run is queued, and
@@ -1511,6 +1580,10 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
             ) from error
         if env_file is not None:
             atomic.unlink(env_file)  # nothing was added, so nothing will ever read it
+        if _stays_the_other_launchs(entry, reference, before):
+            raise RunAlreadyQueuedError(
+                queue_store.already_queued_text(entry.get("label"))
+            ) from error
         raise
     return entry_id
 

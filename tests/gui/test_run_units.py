@@ -117,6 +117,23 @@ def test_a_recording_shows_the_name_a_user_gave_it():
     assert units[0].name == "subject_03_day2"
 
 
+def test_a_retry_that_waits_in_the_queue_has_no_recording_running():
+    """A retry writes a first progress that names its first unfinished recording, before
+    the run is queued, so its rows said that one ran while the whole run waited."""
+    record = _record(["r1", "r2", "r3"], {"r1": {"status": "complete"}})
+    record["status"] = "pending"
+
+    waiting = processing_units(record, _Progress("r2", None))
+    # The page may still hold the record of the wait when the recording first reports.
+    started = processing_units(record, _Progress("r2", _Inner(5, 10)))
+    record["status"] = "running"
+    starting = processing_units(record, _Progress("r2", None))
+
+    assert [u.state for u in waiting] == [DONE, QUEUED, QUEUED]
+    assert [u.state for u in started] == [DONE, RUNNING, QUEUED]
+    assert [u.state for u in starting] == [DONE, RUNNING, QUEUED]
+
+
 # --- what a row says ---------------------------------------------------------- #
 def test_a_failed_row_names_the_reason_without_the_exception_class():
     """This row is why the page exists, so it has to read at a glance.
@@ -1209,6 +1226,22 @@ def test_the_target_after_the_last_recorded_one_is_the_one_running():
     )
     assert [u.state for u in units] == ["done", "running", "queued"]
     assert units[0].status == "2 file(s)"
+
+
+def test_an_export_that_waits_has_nothing_running():
+    """An export waits in the job queue with its record ``pending``, which is one of the
+    active statuses: its first target read "writing" while nothing had started. Its rows
+    say what a waiting run's rows say; the page's queue line says why it waits."""
+    from detail.gui.run_units import export_units
+
+    waiting = export_units(_export_record(status="pending"))
+    assert [(u.state, u.status) for u in waiting] == [("queued", "queued")] * 2
+    recordings = processing_units(
+        {"status": "pending", "recording_ids": ["recording_001"], "per_recording": {}}
+    )
+    assert {(u.state, u.status) for u in recordings} == {("queued", "queued")}
+    started = export_units(_export_record(status="running"))
+    assert [u.status for u in started] == ["writing", "queued"]
 
 
 def test_a_failed_target_row_carries_its_reason():

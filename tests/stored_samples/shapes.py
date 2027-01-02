@@ -118,6 +118,11 @@ def derive_set(root: Path) -> dict[str, dict[str, dict]]:
 #: written from a fresh build, and the three are optional in it, since the build also
 #: holds a reference as it was written before them (the older shape
 #: ``libraries_before_the_queue_reference``), which is what every committed set holds.
+#:
+#: ``run.yaml`` has a second revision waiting: ``upstream_runs``, the runs each recording
+#: was launched with. A build holds runs that name ids too, so it is optional in the
+#: saved shape. Two revisions of one number then wait for the same set, and both lines go
+#: with it.
 _NO_QUEUE_SET = (
     "no set has been built since the job queue was added (#281); the set that holds "
     "one, and its saved shape, come with #287"
@@ -130,6 +135,7 @@ _NO_QUEUED_RUN_SET = (
 NO_SAMPLE_YET: dict[tuple[str, int, int], str] = {
     ("job_envelope", 1, 3): _NO_QUEUED_RUN_SET,
     ("processing_run", 1, 2): _NO_QUEUED_RUN_SET,
+    ("processing_run", 1, 3): _NO_QUEUED_RUN_SET,
     ("queue_file", 1, 1): _NO_QUEUE_SET,
     ("queue_id", 1, 1): _NO_QUEUE_SET,
     ("queue_request", 1, 1): _NO_QUEUE_SET,

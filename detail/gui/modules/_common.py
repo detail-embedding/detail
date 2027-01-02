@@ -352,7 +352,7 @@ class PooledSpecPicker:
     comparable. One tick emits ``<upstream>_spec``, the record shape every earlier run wrote.
 
     A separate class, not a mode of :class:`UpstreamSpecPicker`, because a *processing* form's
-    spec is resolved per recording by ``run_spec.resolve_into_config``, which takes exactly
+    spec is resolved per recording by ``run_spec.choose_upstream_runs``, which takes exactly
     one: a multi-select there would offer a choice the run cannot honour.
 
     Same ``resolve`` (off the UI thread) / ``apply`` (UI thread, no disk) split. The form puts

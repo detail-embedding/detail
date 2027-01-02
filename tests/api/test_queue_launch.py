@@ -449,26 +449,29 @@ def experiment(tmp_path):
     return made
 
 
-def _failed_run(experiment, module_id: str) -> None:
-    runs_store.write_run(
-        experiment.dir,
-        "run_001",
-        {
-            "id": "run_001",
-            "module_id": module_id,
-            "recording_ids": ["recording_000"],
-            "config": {},
-            "per_recording": {
-                "recording_000": {
-                    "run_id": "probe_01",
-                    "status": "failed",
-                    "error": "it failed",
-                }
-            },
-            "status": "failed",
-            "created_at": "2026-01-01T00:00:00Z",
+def _failed_run_record(module_id: str) -> dict:
+    """A run whose coordinator ended it: it has an error of its own beside its
+    recording's (``coordinator._mark_terminal``)."""
+    return {
+        "id": "run_001",
+        "module_id": module_id,
+        "recording_ids": ["recording_000"],
+        "config": {},
+        "per_recording": {
+            "recording_000": {
+                "run_id": "probe_01",
+                "status": "failed",
+                "error": "it failed",
+            }
         },
-    )
+        "status": "failed",
+        "error": "coordinator error: OSError: it stopped",
+        "created_at": "2026-01-01T00:00:00Z",
+    }
+
+
+def _failed_run(experiment, module_id: str) -> None:
+    runs_store.write_run(experiment.dir, "run_001", _failed_run_record(module_id))
 
 
 def _training_job(model_id: str = "model_001") -> TrainingJob:
@@ -489,7 +492,8 @@ def _failed_model(experiment) -> Path:
     mdir = models_store.model_dir(experiment.dir, "model_001")
     mdir.mkdir(parents=True)
     models_store.write_model_yaml(
-        mdir, {"id": "model_001", "name": "m", "status": "failed"}
+        mdir,
+        {"id": "model_001", "name": "m", "status": "failed", "error": "it failed"},
     )
     rundir.init_run_dir(mdir, _training_job())
     rundir.set_pid(mdir, 999_999)
@@ -628,29 +632,29 @@ def _launch_distill(experiment, followed, monkeypatch):
     )
 
 
-def _write_failed_distill(experiment) -> None:
+def _failed_distill_record() -> dict:
     cpu = ComputeTarget.cpu().to_dict()
-    distill_store.write_run(
-        experiment.dir,
-        "distill_001",
-        {
-            "id": "distill_001",
-            "name": "m",
-            "status": "failed",
-            "error": "labeling failed",
-            "created_at": "2026-01-01T00:00:00Z",
-            "config": {
-                "source_recording_ids": ["recording_000"],
-                "label_compute": cpu,
-                "train_compute": cpu,
-            },
-            "stages": {
-                "label": {"status": "complete", "dataset_id": "dataset_001"},
-                "train": {"status": "failed", "model_id": "model_001"},
-            },
-            "resume": False,
+    return {
+        "id": "distill_001",
+        "name": "m",
+        "status": "failed",
+        "error": "training failed",
+        "created_at": "2026-01-01T00:00:00Z",
+        "config": {
+            "source_recording_ids": ["recording_000"],
+            "label_compute": cpu,
+            "train_compute": cpu,
         },
-    )
+        "stages": {
+            "label": {"status": "complete", "dataset_id": "dataset_001"},
+            "train": {"status": "failed", "model_id": "model_001"},
+        },
+        "resume": False,
+    }
+
+
+def _write_failed_distill(experiment) -> None:
+    distill_store.write_run(experiment.dir, "distill_001", _failed_distill_record())
 
 
 def _launch_resume_distill(experiment, followed, monkeypatch):
@@ -777,10 +781,11 @@ def test_each_launch_writes_its_record_pending_and_says_what_its_step_may_use(
 def test_a_run_queued_again_says_what_it_replaced(experiment, followed, monkeypatch):
     _launch_retry_run(experiment, followed, monkeypatch)
     [entry] = followed.entries
-    # The record's status and error, and each reset recording's entry as it was.
+    # The record's status and error, each reset recording's entry as it was, and the
+    # runs the record said its recordings read.
     assert entry["record_before"] == {
         "status": "failed",
-        "error": None,
+        "error": "coordinator error: OSError: it stopped",
         "per_recording": {
             "recording_000": {
                 "run_id": "probe_01",
@@ -788,6 +793,7 @@ def test_a_run_queued_again_says_what_it_replaced(experiment, followed, monkeypa
                 "error": "it failed",
             }
         },
+        "upstream_runs": None,  # it names nothing it reads by its settings
         "libraries": None,  # the run had no reference before this click
     }
     # Its pieces are the recordings that were not complete, reset in the record.
@@ -1043,7 +1049,7 @@ def test_a_launch_says_everything_its_step_reads(
         assert step["inputs"] == reads
 
 
-def test_a_stage_reads_the_runs_it_builds_on_a_trained_model_and_an_example_set():
+def test_a_stage_reads_the_runs_it_builds_on_its_own_model_and_an_example_set():
     """Each real stage, by what it declares (``lineage_ref`` and ``aux_refs``) and the
     two things a config names beside runs. What a config leaves empty is not read."""
     import_runner_modules(api_experiment._PIPELINE_RUNNERS)
@@ -1055,6 +1061,20 @@ def test_a_stage_reads_the_runs_it_builds_on_a_trained_model_and_an_example_set(
         on,
         {"weights_source": "trained", "model_id": "model_004"},
     ) == [_read(None, "model", "model_004")]
+    # A model of the computer's catalog, imported or promoted, is read the same.
+    for module_id in ("detection", "keypoint_detect"):
+        config = {"weights_source": "imported", "model_id": "rat_v2"}
+        assert _read(None, "model", "rat_v2") in reads(
+            PROCESSING_MODULES[module_id], on, config
+        )
+    assert (
+        reads(
+            PROCESSING_MODULES["detection"],
+            on,
+            {"weights_source": "pretrained", "model_id": "sam3"},
+        )
+        == []
+    )
     assert reads(
         PROCESSING_MODULES["tracking"], on, {"detection_run_id": "det_02"}
     ) == [_read(on, "detection", "det_02")]
@@ -1352,10 +1372,7 @@ def test_a_refused_add_puts_a_retried_run_back_as_it_was(
         experiment.retry_run("run_001")
 
     record = runs_store.read_run(experiment.dir, "run_001")
-    assert (record["status"], record["per_recording"]) == (
-        before[0]["status"],
-        before[0]["per_recording"],
-    )
+    assert record == before[0]
     # The reference the retry replaced is back, as the earlier start wrote it: the
     # retry's own named another entry.
     assert run_facts.read_libraries(earlier) == before[1]
@@ -1462,15 +1479,35 @@ def test_a_run_queued_again_and_removed_is_as_it_was(
 # later as `not in the queue`, and for a run queued again with what each recording had
 # ended with wiped. And an error raised once the request was written came out as it
 # was, though the run was queued, which invites a second launch of it.
+#
+# **The class again, for the error that is no ``Exception``**: a Ctrl-C in the terminal
+# (``KeyboardInterrupt``). Each of these handlers caught ``Exception``, so a launch
+# interrupted before its request was written left its record ``pending`` with nothing in
+# the queue (a retried run with its earlier results' run ids wiped), and one interrupted
+# after it left a run that was queued though the command had been stopped without a
+# word. So every failure point below is tried with both.
 _DISK_FULL = "[Errno 28] No space left on device"
+_STOPS = {
+    "a full disk": lambda: OSError(_DISK_FULL),
+    "Ctrl-C": KeyboardInterrupt,
+}
 
 
-def _disk_full(*_args, **_kwargs):
-    raise OSError(_DISK_FULL)
+def _raises(stop: str):
+    def raising(*_args, **_kwargs):
+        raise _STOPS[stop]()
+
+    return raising
+
+
+def _raised_as_it_was(stop: str, raised: BaseException) -> None:
+    expected = _STOPS[stop]()
+    assert (type(raised), str(raised)) == (type(expected), str(expected))
 
 
 #: What can fail before the `add` request is written, and where the launch reads it.
 _BEFORE_THE_REQUEST = {
+    "the modules its processes load": (api_experiment, "launch_runner_modules"),
     "building the entry": (queue_store, "entry_for_run"),
     "the entry's environment": (queue_store, "write_launch_env"),
     "the libraries reference": (run_facts, "record_libraries"),
@@ -1503,31 +1540,33 @@ def _no_new_distill(experiment) -> None:
     assert not distill_store.run_dir(experiment.dir, "distill_001").exists()
 
 
+def _said(record: dict) -> dict:
+    """A record as its launch or its test wrote it: without the format's number."""
+    return {key: value for key, value in record.items() if key != "schema_version"}
+
+
 def _the_retried_run_is_back(experiment) -> None:
     record = runs_store.read_run(experiment.dir, "run_001")
-    assert (record["status"], record["per_recording"]) == (
-        "failed",
-        {
-            "recording_000": {
-                "run_id": "probe_01",
-                "status": "failed",
-                "error": "it failed",
-            }
-        },
-    )
+    # The record compared whole: the run's own error was dropped by the retry, and lost
+    # by an undo that did not know of it.
+    assert _said(record) == _failed_run_record("launch_probe")
     run_dir = runs_store.run_dir(experiment.dir, "run_001")
     assert not (run_dir / run_facts.LIBRARIES_FILENAME).exists()
 
 
 def _the_resumed_model_is_back(experiment) -> None:
     mdir = models_store.model_dir(experiment.dir, "model_001")
-    assert models_store.read_model_yaml(mdir)["status"] == "failed"
-    assert rundir.read_status(mdir) == JobStatus.FAILED
+    model = models_store.read_model_yaml(mdir)
+    assert (model["status"], model["error"]) == ("failed", "it failed")
+    envelope = rundir.read_envelope(mdir)
+    assert (envelope["status"], envelope["error"]) == ("failed", "it failed")
     assert not (mdir / run_facts.LIBRARIES_FILENAME).exists()
 
 
 def _the_resumed_distill_is_back(experiment) -> None:
-    assert distill_store.read_run(experiment.dir, "distill_001")["status"] == "failed"
+    record = distill_store.read_run(experiment.dir, "distill_001")
+    # Its error and its ``resume`` too, which the resume replaced.
+    assert _said(record) == _failed_distill_record()
     run_dir = distill_store.run_dir(experiment.dir, "distill_001")
     assert not (run_dir / run_facts.LIBRARIES_FILENAME).exists()
 
@@ -1546,27 +1585,28 @@ _UNDONE = {
 }
 
 
+@pytest.mark.parametrize("stop", sorted(_STOPS))
 @pytest.mark.parametrize("fails", sorted(_BEFORE_THE_REQUEST))
 @pytest.mark.parametrize("name", sorted(_UNDONE))
 def test_a_launch_that_fails_before_its_request_is_written_undoes_its_record(
-    experiment, monkeypatch, name, fails
+    experiment, monkeypatch, name, fails, stop
 ):
     """The error is raised as it was, nothing is left in the queue's folder, and the
     record is as a refused ``add`` leaves it: gone for a new run, put back for a run
     queued again."""
     launch, undone = _UNDONE[name]
     owner, function = _BEFORE_THE_REQUEST[fails]
-    monkeypatch.setattr(owner, function, _disk_full)
+    monkeypatch.setattr(owner, function, _raises(stop))
     monkeypatch.setattr(
         queue_store,
         "ensure_scheduler",
         lambda code=None: pytest.fail("no request was written to start one for"),
     )
 
-    with pytest.raises(OSError) as failed:
+    with pytest.raises((OSError, KeyboardInterrupt)) as failed:
         launch(experiment, _Steps(), monkeypatch)
 
-    assert type(failed.value) is OSError and str(failed.value) == _DISK_FULL
+    _raised_as_it_was(stop, failed.value)
     assert queue_store.request_paths() == []
     env_folder = queue_store.queue_dir() / queue_store.ENV_DIRNAME
     assert not env_folder.exists() or _env_files() == []
@@ -1594,17 +1634,18 @@ _WRITES_OF_A_RUN_QUEUED_AGAIN = {
 }
 
 
-def _fails_for_a_pending_record(write):
-    """``write`` with a disk that is full only for a record that says ``pending``: the
-    launch's own write. The test's of the earlier attempt, and the undo's, are made."""
+def _fails_for_a_pending_record(write, fails):
+    """``write`` that ``fails`` only for a record that says ``pending``: the launch's
+    own write. The test's of the earlier attempt, and the undo's, are made."""
 
     def guarded(*args, **kwargs):
         said = args[-1]["status"] if isinstance(args[-1], dict) else args[-1]
-        return (_disk_full if said == "pending" else write)(*args, **kwargs)
+        return (fails if said == "pending" else write)(*args, **kwargs)
 
     return guarded
 
 
+@pytest.mark.parametrize("stop", sorted(_STOPS))
 @pytest.mark.parametrize(
     "name, fails",
     [
@@ -1614,39 +1655,68 @@ def _fails_for_a_pending_record(write):
     ],
 )
 def test_a_run_queued_again_is_put_back_when_a_write_before_its_add_fails(
-    experiment, monkeypatch, name, fails
+    experiment, monkeypatch, name, fails, stop
 ):
     launch, put_back = _UNDONE[name]
     owner, function = _WRITES_OF_A_RUN_QUEUED_AGAIN[name][fails]
-    fake = _disk_full
+    fake = _raises(stop)
     if fails == "its record":
-        fake = _fails_for_a_pending_record(getattr(owner, function))
+        fake = _fails_for_a_pending_record(getattr(owner, function), fake)
     monkeypatch.setattr(owner, function, fake)
 
-    with pytest.raises(OSError) as failed:
+    with pytest.raises((OSError, KeyboardInterrupt)) as failed:
         launch(experiment, _Steps(), monkeypatch)
 
-    assert type(failed.value) is OSError and str(failed.value) == _DISK_FULL
+    _raised_as_it_was(stop, failed.value)
     assert queue_store.request_paths() == []
     put_back(experiment)
 
 
+def _the_wait_is_interrupted(monkeypatch) -> None:
+    """No scheduler starts, and the first look for the answer is interrupted."""
+    monkeypatch.setattr(queue_store, "ensure_scheduler", lambda code=None: None)
+    monkeypatch.setattr(queue_store, "_sleep", _raises("Ctrl-C"))
+
+
+#: What can stop a launch once its ``add`` request is written, with the error it is.
+_AFTER_THE_REQUEST = {
+    "no scheduler can be started": (
+        lambda monkeypatch: monkeypatch.setattr(
+            local, "start_scheduler", _raises("a full disk")
+        ),
+        OSError,
+    ),
+    "Ctrl-C while the scheduler starts": (
+        lambda monkeypatch: monkeypatch.setattr(
+            local, "start_scheduler", _raises("Ctrl-C")
+        ),
+        KeyboardInterrupt,
+    ),
+    "Ctrl-C while it waits for the answer": (
+        _the_wait_is_interrupted,
+        KeyboardInterrupt,
+    ),
+}
+
+
+@pytest.mark.parametrize("stopped", sorted(_AFTER_THE_REQUEST))
 @pytest.mark.parametrize("name", sorted(_UNDONE))
-def test_a_launch_whose_scheduler_cannot_be_started_says_it_was_added_and_keeps_its_record(
-    experiment, monkeypatch, name
+def test_a_launch_stopped_once_its_request_is_written_says_it_was_added_and_keeps_its_record(
+    experiment, monkeypatch, name, stopped
 ):
-    """The request is written, and then no scheduler can be started for it. The run is
-    queued and starts with the next scheduler, so the launch says what an unanswered
-    ``add`` says, with the error as its cause, and undoes nothing."""
+    """The request is written, and then no scheduler can be started for it, or the user
+    presses Ctrl-C. The run is queued and starts with the next scheduler, so the launch
+    says what an unanswered ``add`` says, with the error as its cause, and undoes
+    nothing."""
     launch, _undone = _UNDONE[name]
+    stop, cause = _AFTER_THE_REQUEST[stopped]
+    stop(monkeypatch)
 
-    def cannot_start(folder, *, code):
-        raise OSError("[Errno 11] Resource temporarily unavailable")
-
-    monkeypatch.setattr(local, "start_scheduler", cannot_start)
-
-    with pytest.raises(QueueNotAnsweringError) as not_answered:
+    # A raw Ctrl-C is caught too: let out, it would end the test run, not this test.
+    with pytest.raises((QueueNotAnsweringError, KeyboardInterrupt)) as not_answered:
         launch(experiment, _Steps(), monkeypatch)
+
+    assert type(not_answered.value) is QueueNotAnsweringError
 
     said = str(not_answered.value)
     assert (
@@ -1656,7 +1726,7 @@ def test_a_launch_whose_scheduler_cannot_be_started_says_it_was_added_and_keeps_
         "starts once the queue answers: do not add it again. See "
         f"{queue_store.scheduler_log_path()} for why."
     )
-    assert type(not_answered.value.__cause__) is OSError
+    assert type(not_answered.value.__cause__) is cause
     # Queued: one `add`, with its environment, and the record waits for it.
     [request] = [queue_store.read_request(p) for p in queue_store.request_paths()]
     assert request["kind"] == "add"
@@ -1677,6 +1747,137 @@ def test_a_launch_whose_scheduler_cannot_be_started_says_it_was_added_and_keeps_
         experiment.dir / step["run_dir"] / run_facts.LIBRARIES_FILENAME
     )
     assert reference["entry"] == entry["id"]
+
+
+# --------------------------------------------------------------------------- #
+# one run queued again by two launches at once
+# --------------------------------------------------------------------------- #
+# The class: a check and the write it allows, with room for somebody else between them.
+# A retry reads that the run has ended, checks it, takes its copy of the code (seconds),
+# and then writes the record `pending`. The experiment lock is one for each computer, so
+# the app and a command both have it, and both pass. Both were queued: two coordinators
+# in one run folder. The scheduler, which every add goes through, refuses the second.
+# And the second's undo must not put the record back over the first's.
+def _a_failed_training(experiment, monkeypatch) -> None:
+    mdir = _failed_model(experiment)
+    monkeypatch.setattr(
+        Experiment,
+        "_check_resume_training",
+        lambda self, model_id: (mdir, "failed", _training_job()),
+    )
+
+
+#: Each launch that queues an existing run again: what makes the run, the launch, its
+#: step's kind, the run's folder, and the label its entry carries.
+_QUEUED_AGAIN = {
+    "retry_run": (
+        lambda experiment, monkeypatch: _failed_run(experiment, "launch_probe"),
+        lambda experiment: experiment.retry_run("run_001"),
+        ("processing", "run_001", "runs/run_001"),
+        "launch_probe",
+    ),
+    "resume_training": (
+        _a_failed_training,
+        lambda experiment: experiment.resume_training("model_001"),
+        ("model", "model_001", "models/model_001"),
+        "training",
+    ),
+    "resume_distill": (
+        lambda experiment, monkeypatch: distill_store.write_run(
+            experiment.dir, "distill_001", _failed_distill_record()
+        ),
+        lambda experiment: experiment.resume_distill("distill_001"),
+        ("distill", "distill_001", "distill/distill_001"),
+        "distill",
+    ),
+}
+
+
+def _another_launch_at(monkeypatch, owner, name: str, launch) -> None:
+    """The next call of ``owner.name`` is made, and then ``launch`` is, whole, before
+    the call returns: the other process, at that point of this one's launch."""
+    real = getattr(owner, name)
+
+    def call(*args, **kwargs):
+        monkeypatch.setattr(owner, name, real)
+        result = real(*args, **kwargs)
+        launch()
+        return result
+
+    monkeypatch.setattr(owner, name, call)
+
+
+def _files_of(folder: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("name", sorted(_QUEUED_AGAIN))
+def test_a_run_another_launch_has_just_queued_is_refused_and_stays_that_launchs(
+    experiment, probe_module, monkeypatch, name
+):
+    """The other launch comes at the worst moment: this one has made its last look at
+    the record and is about to write it. This one's ``add`` is refused, and the run
+    stays as the other launch left it: ``pending``, with a libraries reference that
+    names the entry that is listed. Undone, the record would say ``failed`` while the
+    run waits, and the coordinator that starts for it would run nothing."""
+    make_run, launch, (kind, run_id, folder), label = _QUEUED_AGAIN[name]
+    make_run(experiment, monkeypatch)
+    _paused()  # a real scheduler, which gives nothing
+    run_dir = experiment.dir / folder
+    left = {}
+
+    def the_other_launch() -> None:
+        launch(experiment)
+        left.update(_files_of(run_dir))
+
+    _another_launch_at(
+        monkeypatch, api_experiment, "_refuse_if_queued_meanwhile", the_other_launch
+    )
+
+    with pytest.raises(QueueRefusedError) as refused:
+        launch(experiment)
+
+    assert str(refused.value) == f"{label} is already in the queue."
+    (entry,) = queue_store.read_queue()["entries"]
+    assert queue_store.find_entry(experiment.dir, kind, run_id)["id"] == entry["id"]
+    assert _env_files() == [f"{entry['id']}.json"]
+    assert _files_of(run_dir) == left
+    reference = run_facts.read_libraries(run_dir / run_facts.LIBRARIES_FILENAME)
+    assert reference["entry"] == entry["id"]
+
+
+@pytest.mark.parametrize("name", sorted(_QUEUED_AGAIN))
+def test_a_run_another_launch_queued_while_this_one_checked_it_is_not_written_at_all(
+    experiment, probe_module, monkeypatch, name
+):
+    """The checks and the copy take seconds, in which the other launch's run may be at
+    work already. Written then, the record of a run that runs would say ``pending``,
+    with what its coordinator had recorded wiped and its pid file gone."""
+    make_run, launch, (_kind, _run_id, folder), label = _QUEUED_AGAIN[name]
+    make_run(experiment, monkeypatch)
+    _paused()
+    run_dir = experiment.dir / folder
+    left = {}
+
+    def the_other_launch() -> None:
+        launch(experiment)
+        (run_dir / "coordinator.pid").write_text("999999", encoding="utf-8")
+        left.update(_files_of(run_dir))
+
+    _another_launch_at(
+        monkeypatch, experiment_store, "require_features", the_other_launch
+    )
+
+    with pytest.raises(QueueRefusedError) as refused:
+        launch(experiment)
+
+    assert str(refused.value) == f"{label} is already in the queue."
+    assert len(queue_store.read_queue()["entries"]) == 1
+    assert _files_of(run_dir) == left
 
 
 # --------------------------------------------------------------------------- #

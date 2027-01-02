@@ -24,6 +24,7 @@ import math
 import multiprocessing as mp
 import threading
 import time
+from collections.abc import Mapping
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -1272,18 +1273,23 @@ def _shared_inputs(
     config: dict,
     want_canvas: bool,
     want_mean: bool,
+    upstream_runs: Mapping[str, str],
 ) -> tuple[int | None, tuple[int, int, int] | None]:
     """One recording's contribution to the parameters resolved across the selection: its
     largest mask (when the canvas is ``shared``) and its mean masked color (when a
     max-contrast background is being pooled).
 
-    Resolves the recording's own tracking run + tracks exactly as ``validate`` does, so
-    a batch launched by ``--tracking-ref`` (a different run id per recording) and
-    ``all_tracks`` both resolve to the same tracks the run will embed.
+    Reads the tracks the run will embed: those of the runs the launch chose for this
+    recording (``upstream_runs``, a different run id per recording for a batch launched
+    by ``--tracking-ref``), with ``all_tracks`` resolved exactly as ``validate`` does.
     """
+    from detail.api import run_spec
+
     recording_dir = experiment.recording_path(experiment_dir, recording_id)
     data = recording_store.read_recording(recording_dir)
-    resolved = module.resolve_upstream_spec(recording_dir, data, dict(config))
+    resolved = run_spec.with_upstream_runs(
+        module, recording_id, dict(config), upstream_runs
+    )
     tracking_run_id = resolved["tracking_run_id"]
     if resolved.get("all_tracks"):
         tracks_path = Path(recording_dir) / "tracking" / tracking_run_id / "tracks.zarr"
@@ -1504,6 +1510,8 @@ class EmbeddingModule(ProcessingModule):
         recording_ids: list[str],
         config: dict,
         on_recording=None,
+        *,
+        upstream_runs=None,
     ) -> dict:
         """Resolve the parameters that must agree across the selection, once.
 
@@ -1530,7 +1538,13 @@ class EmbeddingModule(ProcessingModule):
                 on_recording(sid)
             per_recording.append(
                 _shared_inputs(
-                    experiment_dir, sid, self, dict(config), wants_canvas, wants_bg
+                    experiment_dir,
+                    sid,
+                    self,
+                    dict(config),
+                    wants_canvas,
+                    wants_bg,
+                    {} if upstream_runs is None else upstream_runs(sid),
                 )
             )
         if wants_canvas:

@@ -58,7 +58,13 @@ class _Checked(ProcessingModule):
 
 class _SharedChecked(_Checked):
     def resolve_shared_config(
-        self, experiment_dir, recording_ids, config, on_recording=None
+        self,
+        experiment_dir,
+        recording_ids,
+        config,
+        on_recording=None,
+        *,
+        upstream_runs=None,
     ):
         for sid in recording_ids:
             on_recording(sid)

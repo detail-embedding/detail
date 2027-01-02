@@ -265,11 +265,18 @@ def _waking_the_queue() -> Iterator[None]:
     A context manager, not a function that makes the calls: the calls stay written in
     the function that opens an experiment, where
     ``tests/api/test_queue_reconcile.py`` reads that they come before the reconcilers.
+
+    The line is printed once for a command: a ``detail queue`` command that also opens
+    an experiment wakes the queue twice.
     """
     try:
         yield
     except _QUEUE_NOT_WOKEN as error:
-        click.echo(COULD_NOT_WAKE_QUEUE.format(reason=error), err=True)
+        context = click.get_current_context(silent=True)
+        said = {} if context is None else context.meta
+        if not said.get(COULD_NOT_WAKE_QUEUE):
+            said[COULD_NOT_WAKE_QUEUE] = True
+            click.echo(COULD_NOT_WAKE_QUEUE.format(reason=error), err=True)
 
 
 def _open_experiment(experiment_dir: Path) -> Experiment:
@@ -5932,7 +5939,7 @@ def model_remove(model_id: str) -> None:
 
     try:
         api_models.remove_imported_model(model_id)
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         raise click.ClickException(str(e))
     click.echo(f"removed imported model: {model_id}")
 

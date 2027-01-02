@@ -58,6 +58,7 @@ import re
 import secrets
 import threading
 import time
+from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -140,6 +141,9 @@ QUEUE_UNREADABLE_PREFIX = "queue.unreadable-"
 #: The name of a request file. Nothing else in ``requests/`` is read, so the record
 #: doorway's temporary file never is.
 REQUEST_NAME = re.compile(r"(?P<sent_ns>\d{20})_(?P<pid>\d+)_[0-9a-f]{6}\.json")
+
+#: The states of a piece that has ended: nothing more is started for it.
+ENDED_STATES = ("done", "cancelled")
 
 #: The requests that never start a scheduler: with none running they wait in the folder
 #: for the next one.
@@ -351,7 +355,10 @@ def read_queue() -> dict | None:
     """``queue.json`` as the scheduler last wrote it, or ``None`` when there is no file.
 
     Read through the record doorway, which rides out the moment another process is
-    replacing the file. Takes no lock and creates nothing.
+    replacing the file. No file is an empty queue to every caller, and a run an empty
+    queue does not list is failed, so on Windows, where the name can be missing for some
+    milliseconds of a replace, a missing file is looked for again first. Takes no lock and
+    creates nothing.
 
     Raises:
         StoredFormatError: the file is damaged, or a newer Detail's scheduler wrote it
@@ -359,8 +366,9 @@ def read_queue() -> dict | None:
         OSError: the system refused the read.
         ComputerIdError: the queue folder cannot be named.
     """
+    path = queue_file_path()
     try:
-        return _read_queue_file(queue_file_path())
+        return atomic.look_again_when_missing(lambda: _read_queue_file(path), path)
     except FileNotFoundError:
         return None
 
@@ -1187,6 +1195,47 @@ def add_is_queued(entry_id: str) -> bool:
     return any(entry.get("id") == entry_id for entry in _unfinished_entries())
 
 
+def already_queued_text(label: object) -> str:
+    """What a launch is told when the queue lists its run already."""
+    return f"{label} is already in the queue."
+
+
+def listed_already(entry: Mapping, entries: Iterable[object]) -> Mapping | None:
+    """The one of ``entries`` that lists a run of ``entry`` already and has not ended:
+    another entry, of the same experiment, with a step of the same kind and run id.
+
+    An entry whose every piece has ended does not count. Its run's record is written
+    before its coordinator says ``step_done``, so the run can be queued again while the
+    entry is still listed. What cannot be read counts as not ended.
+    """
+
+    def runs(of: Mapping) -> set[tuple]:
+        named = [
+            (of.get("experiment_dir"), step.get("kind"), step.get("run_id"))
+            for step in _steps_of(of)
+        ]
+        return {run for run in named if all(isinstance(part, str) for part in run)}
+
+    def ended(other: Mapping) -> bool:
+        for step in _steps_of(other):
+            pieces = step.get("pieces")
+            if not isinstance(pieces, list):
+                return False
+            for piece in pieces:
+                state = piece.get("state") if isinstance(piece, Mapping) else None
+                if state not in ENDED_STATES:
+                    return False
+        return True
+
+    wanted = runs(entry)
+    for other in entries:
+        if not isinstance(other, Mapping) or other.get("id") == entry.get("id"):
+            continue
+        if runs(other) & wanted and not ended(other):
+            return other
+    return None
+
+
 def _steps_of(entry: Mapping) -> list[Mapping]:
     steps = entry.get("steps")
     if not isinstance(steps, list):
@@ -1376,9 +1425,13 @@ def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
     return True
 
 
-#: The ``reason`` of a piece a restart cut off. The piece keeps it while it waits again
-#: after a resume, and loses it when it starts.
+#: The ``reason`` of a piece a restart cut off: what a person is shown. It is written and
+#: never compared; :data:`WAS_CUT_OFF` is what the code goes by.
 CUT_OFF_REASON = "cut off by a restart"
+#: A piece's member, in ``queue.json``, that says a restart cut the piece off. True, or
+#: absent: absent means false. The scheduler sets it with the state ``cut_off``; the
+#: piece keeps it while it waits again after a resume, and loses it when it starts.
+WAS_CUT_OFF = "was_cut_off"
 
 
 def _piece_keys(entry: Mapping | None, wanted) -> frozenset[str]:
@@ -1395,13 +1448,13 @@ def _piece_keys(entry: Mapping | None, wanted) -> frozenset[str]:
 
 def cut_off_pieces(entry: Mapping | None) -> frozenset[str]:
     """The keys of an entry's pieces that a restart cut off: those in the state
-    ``cut_off``, and those that wait again after a resume and still carry the reason.
+    ``cut_off``, and those that wait again after a resume (:data:`WAS_CUT_OFF`).
     Their processes are gone and their records still say ``running``; a cancel that
     reaches them says so. None for no entry."""
     return _piece_keys(
         entry,
         lambda piece: piece.get("state") == "cut_off"
-        or (piece.get("state") == "waiting" and piece.get("reason") == CUT_OFF_REASON),
+        or (piece.get("state") == "waiting" and piece.get(WAS_CUT_OFF) is True),
     )
 
 

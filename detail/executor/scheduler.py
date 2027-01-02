@@ -99,6 +99,9 @@ SCHEDULER_LOG_MAX_BYTES = 5 * 1024 * 1024
 PROGRESS_EVERY_S = 2  # a progress request sets an entry's text at most this often
 QUEUE_READ_TRY_S = 5  # how long a starting scheduler tries a queue.json it is refused
 REQUEST_READ_TRY_S = 30  # how long a request whose read is refused is tried again
+#: An experiment whose hold took longer than a tick to fail is left alone for this many
+#: times as long, so that it takes at most a tenth of the scheduler's time.
+SLOW_HOLD_REST = 10
 
 #: Read at start: replaces :data:`SCHEDULER_IDLE_EXIT_S`. The seam that lets a test's
 #: scheduler exit soon.
@@ -127,10 +130,10 @@ NO_RUN_DIR_TEXT = "the entry names no run directory"
 #: It names no folder: the text is copied into the run's record, which holds no path of
 #: this computer. The log line beside it says where the file should be.
 ENV_MISSING_TEXT = "this run's saved environment is missing. Start the run again."
-#: A piece's ``reason`` once a restart cut it off. It stays on the piece while the piece
+#: A piece's member once a restart cut it off. It stays on the piece while the piece
 #: waits again after a resume, and is how the scheduler knows to start a single job's
 #: worker with ``--restarted``.
-CUT_OFF_REASON = queue_store.CUT_OFF_REASON
+WAS_CUT_OFF = queue_store.WAS_CUT_OFF
 #: A piece's member that carries a cancel of one recording that came while the piece
 #: was ``starting`` (``_apply_cancel``).
 CANCEL_REQUESTED = queue_store.CANCEL_REQUESTED
@@ -163,7 +166,7 @@ _PIECE_STATES = ("waiting", "starting", "running", "done", "cut_off", "cancelled
 _LATER_KINDS = ("reserved", "checked", "replace_step")
 
 _ACTIVE = ("starting", "running")
-_ENDED = ("done", "cancelled")
+_ENDED = queue_store.ENDED_STATES
 #: The states in which a piece is at work on nothing. In any other state, one this
 #: scheduler does not know included, it may be at work on its recording.
 _NOT_AT_WORK = ("waiting", "cut_off", *_ENDED)
@@ -432,6 +435,14 @@ def _reason(code: str, text: str) -> dict:
     return {"code": code, "text": text}
 
 
+def _open_on(computer: str | None) -> dict:
+    """The waiting reason for an experiment that another computer has open."""
+    return _reason(
+        "other_computer",
+        f"paused: this experiment is now open on {computer or 'another computer'}",
+    )
+
+
 # --------------------------------------------------------------------------- #
 # the GPUs, read off the tick
 # --------------------------------------------------------------------------- #
@@ -585,10 +596,12 @@ class Scheduler:
         self._rebuilt = False
         self._watch: _GpuWatch | None = None
         self._reading = gpu_state.READ_TOO_LONG
-        # Experiments: those this scheduler holds, those another computer has (with
-        # that computer's name), and those whose hold the keeper found lost.
+        # Experiments: those this scheduler holds, those it could not take (with the
+        # reason their entries wait for), and those whose hold the keeper found lost.
         self._held: set[str] = set()
-        self._elsewhere: dict[str, str] = {}
+        self._not_taken: dict[str, dict] = {}
+        # An experiment whose hold was slow to fail -> when it is tried again.
+        self._hold_again: dict[str, float] = {}
         self._lost: set[str] = set()
         self._lost_lock = threading.Lock()
         # What one tick decides and the next steps of the same tick read.
@@ -1243,6 +1256,10 @@ class Scheduler:
             return True, None  # added before: an add is applied at most once
         if not knows(entry):
             return False, OLDER_QUEUE_TEXT
+        if queue_store.listed_already(entry, self._entries()) is not None:
+            # Two processes queued one run again at the same moment. Here is the one
+            # place every add passes, in one process: no lock is needed.
+            return False, queue_store.already_queued_text(entry.get("label"))
         entry.setdefault("paused", False)
         entry.setdefault("paused_reason", None)
         entry.setdefault("record_before", None)
@@ -1485,6 +1502,7 @@ class Scheduler:
         piece["run_dir"] = body.get("run_dir")
         piece["started_at"] = utc_timestamp()
         piece["reason"] = None
+        piece.pop(WAS_CUT_OFF, None)
         # Now, and not at the next tick: its ``finished`` may be the next request.
         self._note_gpu_process(entry, step, piece)
         return True, None
@@ -1850,7 +1868,8 @@ class Scheduler:
             self._end_piece(piece, *wrote)
             return
         piece["state"] = "cut_off"
-        piece["reason"] = CUT_OFF_REASON
+        piece["reason"] = queue_store.CUT_OFF_REASON
+        piece[WAS_CUT_OFF] = True
         piece["pid"] = None
         _hold_gpus(piece, ())
 
@@ -2185,31 +2204,49 @@ class Scheduler:
         seconds before it refuses it, and asked at every tick that was five seconds a
         tick for each such experiment, in which no request of anyone was answered. The
         next tick is the second look.
+
+        **An experiment that is slow to refuse is not tried at each tick.** A folder on
+        a network path that is gone answers after 21 s (measured on Windows). After a
+        try that failed and took longer than a tick, it is left alone for
+        ``SLOW_HOLD_REST`` times as long.
         """
         wanted = {str(entry.get("experiment_dir")) for entry in self._acted()}
         with self._lost_lock:
             lost, self._lost = self._lost, set()
         self._held -= lost
         for key in sorted(wanted - self._held):
+            asked_at = time.monotonic()
+            if asked_at < self._hold_again.get(key, 0.0):
+                continue
             try:
                 experiment_lock.hold(key, wait=False)
             except experiment_lock.ExperimentInUseError as refused:
                 holder = refused.holder or self._holder(key)
-                self._elsewhere[key] = (
-                    holder.computer if holder is not None else "another computer"
-                )
-            except (OSError, experiment_lock.ComputerIdError) as failed:
+                self._not_taken[key] = _open_on(holder.computer if holder else None)
+            except experiment_lock.ComputerIdError as failed:
+                self._once(f"could not hold the experiment {key}: {failed}")
+                self._not_taken[key] = _open_on(None)
+            except OSError as failed:
                 self._once(
                     f"could not hold the experiment {key}: {failed}",
-                    f"hold {key} {getattr(failed, 'errno', None)}",
+                    f"hold {key} {failed.errno}",
                 )
-                self._elsewhere[key] = "another computer"
+                self._not_taken[key] = _reason(
+                    "experiment_unreachable",
+                    f"waiting: Detail cannot reach the experiment's folder {key} "
+                    f"({failed.strerror or failed})",
+                )
             else:
                 self._held.add(key)
-                self._elsewhere.pop(key, None)
+                self._not_taken.pop(key, None)
+                continue
+            now = time.monotonic()
+            if now - asked_at > SCHEDULER_TICK_S:
+                self._hold_again[key] = now + SLOW_HOLD_REST * (now - asked_at)
         self._let_go_of_experiments()
-        for key in set(self._elsewhere) - wanted:
-            del self._elsewhere[key]
+        for key in set(self._not_taken) - wanted:
+            del self._not_taken[key]
+            self._hold_again.pop(key, None)
 
     @staticmethod
     def _holder(key: str) -> experiment_lock.LockHolder | None:
@@ -2468,11 +2505,7 @@ class Scheduler:
             experiment = str(entry.get("experiment_dir"))
             reason = None
             if experiment not in self._held and (waiting or cut_off):
-                computer = self._elsewhere.get(experiment, "another computer")
-                reason = _reason(
-                    "other_computer",
-                    f"paused: this experiment is now open on {computer}",
-                )
+                reason = self._not_taken.get(experiment) or _open_on(None)
             elif cut_off:
                 reason = _reason(
                     "cut_off", "cut off by a restart; resume it to run it again"
@@ -2742,7 +2775,7 @@ class Scheduler:
             self._could_not_start(entry, [piece], str(unknown))
             return
         args = [str(run_dir)]
-        if piece.get("reason") == CUT_OFF_REASON:
+        if piece.get(WAS_CUT_OFF) is True:
             args.append(rundir.RESTARTED_FLAG)
         env = {
             queue_store.QUEUE_PIECE_ENV: str(piece.get("key")),
@@ -2758,6 +2791,7 @@ class Scheduler:
         piece["run_dir"] = step.get("run_dir")
         piece["started_at"] = utc_timestamp()
         piece["reason"] = None
+        piece.pop(WAS_CUT_OFF, None)
 
     def _start_coordinator(self, entry: dict, step: dict, starting: list[dict]) -> None:
         if not all(self._given_now(entry, step, piece) for piece in starting):

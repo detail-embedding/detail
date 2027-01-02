@@ -837,7 +837,8 @@ progress. Ctrl-C detaches and the run goes on. `--no-wait` on `process detection
   does not cancel.
 - `process retry <run_NNN> --experiment <dir>`: queue the run's **incomplete** recordings
   again, into the same record. Every recording that isn't complete (failed, canceled, or never
-  launched) runs again under a fresh per-recording id; completed ones are left alone, and
+  launched) runs again under a fresh per-recording id, on the same detection or tracking run it
+  was launched with; completed ones are left alone, and
   the run rolls up to `complete` once all of them are. A bar names each recording as it is
   re-checked; the command refuses if one no longer validates, naming each. A recording is re-run whole (there is no
   resume-from-mid-recording).
@@ -853,7 +854,8 @@ progress. Ctrl-C detaches and the run goes on. `--no-wait` on `process detection
 ### `queue`
 Every run you start joins one queue on this computer and starts when a GPU is free: one run
 on a GPU at a time, in the order the runs were added. Work that needs no GPU runs beside
-it. The queue is yours alone, holds the runs of all your experiments, and keeps going with
+it. A run that waits reads the detection or tracking runs that were there when you started it,
+not newer ones with the same settings. The queue is yours alone, holds the runs of all your experiments, and keeps going with
 Detail closed. A command that starts a run prints why the run waits whenever that changes,
 then its progress. `process retry`, `train resume` and `distill resume` queue their run
 again.
@@ -2398,21 +2400,23 @@ shows it.
 - Outputs live beside the inputs in the experiment tree
   (`detections/det_01/`, `tracking/track_01/`, `embeddings/emb_01/`); they are
   zarr stores read by the GUI and the Python API.
-- **What Ctrl-C does depends on the command.** It **cancels** a run the command started in a
-  worker of its own: `detection run`, `tracking run`, `embedding run`, the `analysis` runs,
-  `dataset create` / `label` / `keypoints`, `train run` and `export run`. The worker is in that
-  command's care, and walking away would leave it going with nothing watching it. It
+- **What Ctrl-C does depends on the command.** It **cancels** the run of a command that
+  starts one thing and waits for it: `detection run`, `tracking run`, `embedding run`, the
+  `analysis` runs, `dataset create` / `label` / `keypoints`, `train run` and `export run`. The
+  run is in the [queue](#queue) like any other and does not need the command: closing the
+  terminal leaves it going. It
   **detaches** from an experiment-level processing run (the `process` commands, and `keypoints
   detect` / `keypoints track`, which are `process` runs) and from a distill (`distill run`,
   `keypoints distill`): those keep going in the background, `process attach` or `distill attach`
   rejoins one, and `process cancel` or `distill cancel` stops it. On an `attach` command it
   **detaches** too: you did not start that worker, and reattaching exists precisely so you can
-  let go of it again.
+  let go of it again. Pressed while a command is still adding its run to the queue, Ctrl-C takes
+  the run back; if the queue already has it, the command says that the run was added.
 - **A run whose command was cut off still gets its real status.** If you close the terminal
   while `detection run` (or another one-recording run) is going, or a script starts one and
-  never waits for it, the recording keeps saying `pending` only until the next `detail`
-  command on that experiment, or until the app opens it. Either one reads how the run really
-  ended and records that.
+  never waits for it, the run goes on without it and records how it ended when it ends. If the
+  computer went down meanwhile, the next `detail` command on that experiment, or the app when
+  it opens it, records what became of the run.
 - **Stopping a run you are not watching:** `detail queue cancel ENTRY` for any run in the
   [queue](#queue), waiting or running; `<thing> cancel <id>` (`process`, `analysis`,
   `distill`, `export`); `train stop <model_NNN>` for a training run (it finishes the epoch in

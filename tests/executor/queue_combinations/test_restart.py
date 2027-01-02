@@ -148,37 +148,14 @@ def play(scene: qc.Scene, steps: tuple[str, ...]) -> dict[tuple[str, str], qc.Ca
     return cases
 
 
-#: The steps in two scenes. Everything in a scene is killed and started again at once, and
-#: with all six steps in one, that took a busy Windows computer the two minutes a test has.
-_SCENES = (qc.STEPS[:3], qc.STEPS[3:])
-
-
 @pytest.fixture(scope="module")
 def played(tmp_path_factory):
-    """``steps -> Scene``: each scene is played once, by the first test that asks for it,
-    so that each has a test's time of its own. One that failed is not played again."""
-    scenes: dict[tuple[str, ...], qc.Scene | Exception] = {}
-
-    def get(steps: tuple[str, ...]) -> qc.Scene:
-        if steps not in scenes:
-            try:
-                with qc.Scene(tmp_path_factory.mktemp("restart")) as made:
-                    made.notes["cases"] = play(made, steps)
-                    made.end_and_sweep()
-                scenes[steps] = made
-            except Exception as failed:
-                scenes[steps] = failed
-        scene = scenes[steps]
-        if isinstance(scene, Exception):
-            raise scene
-        return scene
-
-    return get
+    return qc.played_once(tmp_path_factory, "restart", play)
 
 
 _CASES = [
     pytest.param(steps, step, state, id=f"{step}-{state}")
-    for steps in _SCENES
+    for steps in qc.STEPS_IN_TWO
     for step in steps
     for state in qc.STATES
 ]
@@ -206,7 +183,7 @@ def test_restart(played, steps, step, state):
     qc.assert_nothing_left(case, case.at["end"], lock_let_go=not finished_before)
 
 
-@pytest.mark.parametrize("steps", _SCENES, ids="-".join)
+@pytest.mark.parametrize("steps", qc.STEPS_IN_TWO, ids="-".join)
 def test_the_queue_alone_keeps_the_copy_while_runs_are_cut_off(played, steps):
     scene = played(steps)
     # With every process killed, no live process ran from the copy: the sweep of the

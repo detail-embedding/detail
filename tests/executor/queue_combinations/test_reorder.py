@@ -16,7 +16,7 @@ The row of the design text's table of outcomes:
 |---|---|---|---|
 | the next GPU follows the new order | no effect | no effect on running pieces | none |
 
-**The action** is ``Queue.move(entry_id, to=1)``, for each case in turn: the case that
+**The action**, for three steps at a time, is ``Queue.move(entry_id, to=1)``, for each case in turn: the case that
 was moved last is first.
 
 **How "the next GPU follows the new order" is seen.** Each waiting case has a rival: a
@@ -67,18 +67,18 @@ def _all_started(case: qc.Case, _look: qc.Look) -> bool:
     return all(_has_started(case, key) for key in case.keys)
 
 
-def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
-    """Hold every step in every state, each waiting one behind a rival; move every
+def play(scene: qc.Scene, steps: tuple[str, ...]) -> dict[tuple[str, str], qc.Case]:
+    """Hold each of ``steps`` in every state, each waiting one behind a rival; move every
     case to the front; free what the waiting ones wait for; and keep what each case
     left at each of those moments."""
     rivals = {
         step: _held_once_it_runs(
             scene.case(step, "waiting", name=f"{step}-waiting-rival")
         )
-        for step in qc.STEPS
+        for step in steps
     }
     cases = {}
-    for step in qc.STEPS:
+    for step in steps:
         for state in qc.STATES:
             if state == "waiting":
                 case = scene.case(step, state, gpus_of=rivals[step])
@@ -106,7 +106,7 @@ def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
     scene.notes["order moved"] = [entry["id"] for entry in scene.queue()["entries"]]
     scene.read_all("moved")
 
-    waiting = [cases[step, "waiting"] for step in qc.STEPS]
+    waiting = [cases[step, "waiting"] for step in steps]
     on_a_gpu = [case for case in waiting if case.problem is None and case.uses_a_gpu]
     for_a_slot = [
         case
@@ -157,18 +157,22 @@ def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
 
 
 @pytest.fixture(scope="module")
-def scene(tmp_path_factory):
-    with qc.Scene(tmp_path_factory.mktemp("reorder")) as made:
-        made.notes["cases"] = play(made)
-        made.end_and_sweep()
-        yield made
+def played(tmp_path_factory):
+    return qc.played_once(tmp_path_factory, "reorder", play)
 
 
-_CASES = [(step, state) for step in qc.STEPS for state in qc.STATES]
+_CASES = [
+    pytest.param(steps, step, state, id=f"{step}-{state}")
+    for steps in qc.STEPS_IN_TWO
+    for step in steps
+    for state in qc.STATES
+]
+_each_scene = pytest.mark.parametrize("steps", qc.STEPS_IN_TWO, ids="-".join)
 
 
-@pytest.mark.parametrize("step, state", _CASES, ids=["-".join(c) for c in _CASES])
-def test_reorder(scene, step, state):
+@pytest.mark.parametrize("steps, step, state", _CASES)
+def test_reorder(played, steps, step, state):
+    scene = played(steps)
     case = scene.notes["cases"][step, state]
     case.check()
     assert set(_MOMENTS) <= set(case.at), f"{case.name}: no reading at {_MOMENTS}"
@@ -187,9 +191,11 @@ def test_reorder(scene, step, state):
     qc.assert_nothing_left(case, case.at["end"])
 
 
-def test_every_case_was_moved_to_the_front_in_turn(scene):
+@_each_scene
+def test_every_case_was_moved_to_the_front_in_turn(played, steps):
     """The order the queue lists: the case moved last is first, and what was not
     moved (the blockers and the rivals) keeps its order behind them."""
+    scene = played(steps)
     cases = list(scene.notes["cases"].values())
     for case in cases:
         case.check()
@@ -200,9 +206,11 @@ def test_every_case_was_moved_to_the_front_in_turn(scene):
     assert sorted(after) == sorted(held)
 
 
-def test_each_free_slot_goes_to_the_first_piece_of_the_new_order(scene):
+@_each_scene
+def test_each_free_slot_goes_to_the_first_piece_of_the_new_order(played, steps):
     """The runs that need no GPU, the waiting cases and their rivals: slot by slot,
     the pieces that have started are the first of the queue's order, and no other."""
+    scene = played(steps)
     for case in [*scene.notes["cases"].values(), *scene.notes["rivals"].values()]:
         case.check()
     order, given = scene.notes["slot order"], scene.notes["slots given"]
@@ -216,7 +224,9 @@ def test_each_free_slot_goes_to_the_first_piece_of_the_new_order(scene):
             assert names.index(case.name) < names.index(rival.name), names
 
 
-def test_the_copy_of_the_code_is_kept_until_nothing_names_it(scene):
+@_each_scene
+def test_the_copy_of_the_code_is_kept_until_nothing_names_it(played, steps):
+    scene = played(steps)
     assert scene.notes["swept while held"] == []
     qc.assert_copy_went_last(scene, scene.notes["copies while held"])
 

@@ -143,6 +143,12 @@ class QueueRefusedError(QueueError):
     """The queue's scheduler refused a request. The message is the scheduler's."""
 
 
+class RunAlreadyQueuedError(QueueRefusedError):
+    """A launch queued a run again that another launch had queued a moment before. The
+    run is in the queue, by the other launch, and its record is that launch's: this one
+    undoes nothing."""
+
+
 class QueueNotAnsweringError(QueueError):
     """The queue's scheduler did not answer a request in time. The request stays in the
     queue folder, and the next scheduler applies it."""

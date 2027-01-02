@@ -18,6 +18,8 @@ from pathlib import Path
 
 from detail.api import skeletons as skeletons_api
 from detail.api._runner_modules import PIPELINE_RUNNERS
+from detail.api.queue import readers_of_a_catalog_model
+from detail.api.queue import refuse_if_read
 from detail.core.dataclasses import InstallProgress, ModelReadiness, TextCue
 from detail.core.errors import UserInputError
 from detail.core.protocols import PatchFeatures
@@ -791,12 +793,18 @@ def remove_imported_model(model_id: str) -> None:
     Also deletes a catalog folder an import cut short left behind (no ``model.yaml``,
     :func:`imported.unfinished`): it is no model, but it blocks its name, and nothing else
     could delete it. Only a name in either listing is deleted, so an id is never a path.
+
+    Raises:
+        FileNotFoundError: The catalog has no such model.
+        ValueError: Queued work of an experiment will use the model (``DESIGN_PLAN.md``
+            §6 *What waits is protected from deletion*); nothing is deleted.
     """
     if (
         model_id not in imported_store.discover()
         and model_id not in imported_store.unfinished()
     ):
         raise FileNotFoundError(f"no imported model {model_id!r}")
+    refuse_if_read(f"model {model_id}", readers_of_a_catalog_model(model_id))
     imported_store.remove(model_id)
 
 

@@ -1190,6 +1190,38 @@ def _read(
 # --------------------------------------------------------------------------- #
 # when a case is in its state
 # --------------------------------------------------------------------------- #
+#: The steps in two scenes, for an action that makes every process of a scene busy at once
+#: (everything killed and started again, or many runs given something): with all six steps
+#: in one, that took a busy Windows computer the two minutes a test has.
+STEPS_IN_TWO = (STEPS[:3], STEPS[3:])
+
+
+def played_once(
+    tmp_path_factory, name: str, play: Callable[[Scene, tuple[str, ...]], dict]
+) -> Callable[[tuple[str, ...]], Scene]:
+    """``steps -> Scene`` for a file's module fixture: ``play`` makes the scene of some
+    steps and returns its cases, kept in ``notes["cases"]``. Each scene is played once, by
+    the first test that asks for it, so that each has a test's time of its own. One that
+    failed is not played again."""
+    scenes: dict[tuple[str, ...], Scene | Exception] = {}
+
+    def get(steps: tuple[str, ...]) -> Scene:
+        if steps not in scenes:
+            try:
+                with Scene(tmp_path_factory.mktemp(name)) as made:
+                    made.notes["cases"] = play(made, steps)
+                    made.end_and_sweep()
+                scenes[steps] = made
+            except Exception as failed:
+                scenes[steps] = failed
+        scene = scenes[steps]
+        if isinstance(scene, Exception):
+            raise scene
+        return scene
+
+    return get
+
+
 def case_is_held(case: Case, look: Look) -> bool:
     """Whether a case is in its state: every point it was given has been reached, and
     ``queue.json`` says of each piece what that state means there."""

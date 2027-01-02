@@ -324,6 +324,67 @@ def test_a_waiting_runs_page_says_why_it_waits_and_where(qapp, experiment, kind)
     page.close()
 
 
+def _an_export(experiment, status: str) -> tuple[str, dict]:
+    """An export of two targets, its record saying ``status``, and its entry."""
+    queue_files.job_run(
+        experiment,
+        "export",
+        "export_003",
+        status,
+        subject_kind="run",
+        subject_id="run_004",
+        target_ids=["clips", "instances"],
+        folder="open_field_run_004",
+        created_at="2026-01-01T00:00:00Z",
+    )
+    return "export_003", queue_files.job_entry(experiment, "export", "export_003")
+
+
+def _says(page) -> list[str]:
+    """Every text on the page now."""
+    return [w.text() for w in page.findChildren(QLabel) if w.isVisibleTo(page)]
+
+
+def test_a_waiting_export_says_it_waits_and_writes_nothing_yet(qapp, experiment):
+    """Its first target read "writing" under the queue's own line saying it waits. Once
+    it starts, the page reads its record again; the record says ``running`` a moment
+    after the queue does, so the export's first progress reads it once more."""
+    run_id, entry = _an_export(experiment, "pending")
+    queue_files.write_queue([queue_files.listed(entry)])
+    page, row = _page(qapp, experiment, "export", run_id)
+    assert _line(row) == WAITING_LINE
+    said = _says(page)
+    assert "writing" not in said and "Writing to" not in said
+    assert said.count("queued") == 2
+    assert "Will write to" in said
+    _save(page, "waiting_export_targets")
+
+    # The queue has started its worker, which has not written the record yet.
+    at_work = {"job": {"state": "running"}}
+    queue_files.write_queue(
+        [queue_files.listed(entry, state="running", pieces=at_work)]
+    )
+    _read_again(qapp, row)
+    assert "writing" not in _says(page)
+    queue_files.job_run(
+        experiment,
+        "export",
+        run_id,
+        "running",
+        subject_kind="run",
+        subject_id="run_004",
+        target_ids=["clips", "instances"],
+        folder="open_field_run_004",
+        created_at="2026-01-01T00:00:00Z",
+    )
+    page._on_progress(object())
+    qapp.processEvents()
+    said = _says(page)
+    assert "writing" in said and "Writing to" in said
+    _save(page, "running_export_targets")
+    page.close()
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_row_is_hidden_for_a_run_the_queue_does_not_list(qapp, experiment, kind):
     """The page of a run that is not in the queue is the page it was."""

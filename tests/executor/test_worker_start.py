@@ -315,6 +315,53 @@ def test_a_job_cancelled_while_it_waited_runs_nothing_and_ends_cancelled(
     assert _requests() == [_finished("cancelled", "cancelled before it started")]
 
 
+def test_a_cancel_recorded_between_the_start_check_and_the_start_is_not_written_over(
+    tmp_path, monkeypatch, no_scheduler
+):
+    """The class: **a status written without a look at the one it replaces**. The cancel
+    read the job's pid before the worker had written it, so it had nothing to stop. Its
+    marker could not be written (a full disk) and is passed over, and it recorded
+    ``cancelled``, after the worker had checked for that and before it said
+    ``running``. The worker wrote ``running`` over it and ran the job."""
+    runner = _Runner()
+    run_dir = _job_folder(tmp_path, monkeypatch)
+    _started_by_the_queue(monkeypatch)
+    record_build = run_facts.record_build
+
+    def no_space(_run_dir) -> None:
+        raise OSError(28, "No space left on device")
+
+    def then_a_cancel_lands(folder) -> None:
+        record_build(folder)  # the worker's first step after its check
+        with monkeypatch.context() as cancelling:
+            cancelling.setattr(rundir, "request_cancel", no_space)
+            cancelling.setattr(rundir, "read_pid", lambda _run_dir: None)
+            local.cancel_run_dir(run_dir)
+        assert rundir.read_status(run_dir) == JobStatus.CANCELLED
+
+    monkeypatch.setattr(run_facts, "record_build", then_a_cancel_lands)
+
+    assert worker.main([str(run_dir)]) == 1
+
+    assert runner.calls == []
+    assert not rundir.cancel_requested(run_dir)  # nothing but the status said it
+    envelope = rundir.read_envelope(run_dir)
+    assert (envelope["status"], envelope["error"]) == ("cancelled", "cancelled by user")
+    assert _requests() == [_finished("cancelled", "cancelled by user")]
+
+
+@pytest.mark.parametrize("status", list(JobStatus))
+def test_a_job_is_set_running_only_while_nothing_has_ended_it(tmp_path, status):
+    """From ``pending``; and from ``running``, which a training that a restart cut off
+    still says when its worker carries on in the same folder."""
+    rundir.init_run_dir(tmp_path, _detection_job())
+    rundir.set_status(tmp_path, status)
+    starts = status in (JobStatus.PENDING, JobStatus.RUNNING)
+    assert rundir.set_running(tmp_path) == (None if starts else status)
+    after = rundir.read_status(tmp_path)
+    assert after == (JobStatus.RUNNING if starts else status)
+
+
 # --------------------------------------------------------------------------- #
 # one recording of a run that was cancelled runs nothing
 # --------------------------------------------------------------------------- #

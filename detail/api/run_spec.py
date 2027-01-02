@@ -25,6 +25,7 @@ rounding + dict/list canonicalization, stable across a JSON round-trip). Everyth
 here is Qt-free and imports its backends lazily.
 """
 
+from collections.abc import Mapping
 from pathlib import Path
 
 from detail.storage import recording as recording_store
@@ -479,36 +480,62 @@ def _default_selection(
     )
 
 
-def resolve_into_config(
+def _spec_fields(module) -> list[tuple[str, str, str]]:
+    """``(upstream module, its config field, its spec's config field)`` for every run a
+    processing module builds on: its lineage parent, then its auxiliary inputs (§6.5:
+    embedding's keypoint track run, §14), which a batch run names the same way."""
+    refs = [] if module.lineage_ref is None else [module.lineage_ref]
+    refs.extend(getattr(module, "aux_refs", ()) or ())
+    return [(up_mod, ref_field, f"{up_mod}_spec") for up_mod, ref_field in refs]
+
+
+def choose_upstream_runs(
     module, recording_dir, recording_data: dict, config: dict
-) -> dict:
-    """Resolve a batch ``<upstream>_spec`` in ``config`` to this recording's own upstream
-    run id, in place (§6.5). A no-op when the module has no lineage parent or the config
-    carries an explicit id. Pops the spec key so downstream ``validate`` sees only the
-    resolved ref field.
+) -> dict[str, str]:
+    """``{ref_field: run_id}``: this recording's own run for each ``<upstream>_spec`` in
+    ``config``, the newest on a tie. Empty when the config names its runs by id.
+
+    **Called by a launch, and by nothing after it.** What it returns depends on what the
+    recording holds at that moment, so the launch keeps the answer in the run's record
+    (``upstream_runs``) and the start of each recording reads it from there
+    (:func:`with_upstream_runs`). Guard: ``tests/api/test_launched_upstream.py``.
 
     Raises:
-        ValueError: The recording has no complete upstream run matching the spec.
+        ValueError: The recording has no complete upstream run matching a spec.
     """
-    refs = []
-    if module.lineage_ref is not None:
-        refs.append(module.lineage_ref)
-    # §6.5 auxiliary inputs (embedding's keypoint track run, §14): a batch run passes
-    # ``<aux>_spec`` and each recording resolves its own match, exactly as the upstream.
-    refs.extend(getattr(module, "aux_refs", ()) or ())
-    for up_mod, ref_field in refs:
-        spec_field = f"{up_mod}_spec"
-        if spec_field not in config:
+    chosen = {}
+    for up_mod, ref_field, spec_field in _spec_fields(module):
+        spec = config.get(spec_field)
+        if spec_field not in config or _is_root(spec):
             continue
-        spec = config.pop(spec_field)
-        if _is_root(spec):
-            config[ref_field] = None
-            continue
-        resolved = resolve_spec_in_recording(recording_data, up_mod, spec)
-        if resolved is None:
+        run_id = resolve_spec_in_recording(recording_data, up_mod, spec)
+        if run_id is None:
             raise ValueError(
                 f"no complete {up_mod} run matching the selected spec in recording "
                 f"{Path(recording_dir).name!r}"
             )
-        config[ref_field] = resolved
+        chosen[ref_field] = run_id
+    return chosen
+
+
+def with_upstream_runs(
+    module, recording_id: str, config: dict, upstream_runs: Mapping[str, str]
+) -> dict:
+    """``config``, in place, with each ``<upstream>_spec`` replaced by the run that was
+    chosen for it (:func:`choose_upstream_runs`), so ``validate`` sees run ids only. A
+    run's own id already in the config is left as it is. Looks nothing up.
+
+    Raises:
+        ValueError: No run was chosen for a spec the config holds.
+    """
+    for up_mod, ref_field, spec_field in _spec_fields(module):
+        if spec_field not in config:
+            continue
+        if not _is_root(config[spec_field]) and ref_field not in upstream_runs:
+            raise ValueError(
+                f"this run's record does not say which {up_mod} run of recording "
+                f"{recording_id!r} it was launched with; start a new run"
+            )
+        config.pop(spec_field)
+        config[ref_field] = upstream_runs.get(ref_field)
     return config

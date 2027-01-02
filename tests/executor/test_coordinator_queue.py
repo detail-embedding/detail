@@ -66,10 +66,21 @@ coordinator. A worker the coordinator started in between is in no record the can
 read. So one test holds a real coordinator right after it has started a worker, cancels
 the run, and lets the worker go: it must run nothing. The other has the coordinator
 record the recording between the cancel's read and its kill.
+
+**A coordinator that finds its entry gone and cannot know why** is asked last. The
+class: **a sign taken away before the reason for it is written**. The queue drops the
+entry of a cancelled run at once, and the run's coordinator, which looks at the queue
+all the time, sees that within moments. A cancel that wrote its marker only after the
+queue had answered left the coordinator a moment in which the run had left the queue
+and nobody had cancelled it: it ended the run ``failed: not in the queue``, and the
+cancel then found a run that was not active any more. So the marker is written before
+the queue is told, and the test has the coordinator end between the queue's answer and
+the rest of the cancel.
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import subprocess
@@ -77,6 +88,7 @@ import threading
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 
 from detail.api._runner_modules import EXTRA_RUNNER_MODULES_ENV
@@ -102,6 +114,7 @@ from detail.executor.queue_link import QueueLink
 from detail.storage import distill_runs as distill_store
 from detail.storage import queue_store
 from detail.storage import recording as recording_store
+from detail.storage import run_facts
 from detail.storage import runs as runs_store
 from tests import code_stand_in
 from tests import gpu_readings
@@ -326,11 +339,12 @@ class _Scene:
         )
         return env
 
-    def launch(self, **what) -> str:
-        """Make one launch in a launcher process, and return the run's id."""
+    def launcher(self, **what) -> tuple[subprocess.Popen, Path]:
+        """Start one launch in a launcher process: the process, and the file it writes
+        the run's id to."""
         self._launches += 1
         out = self.tmp_path / f"launch_{self._launches}.json"
-        done = subprocess.run(
+        started = subprocess.Popen(
             [
                 child_python.interpreter(),
                 "-P",
@@ -341,13 +355,21 @@ class _Scene:
                 json.dumps(what),
             ],
             env=self._env(),
-            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             encoding="utf-8",
             errors="replace",
-            timeout=_LAUNCH_TIMEOUT_S,
             **local.new_process_group_kwargs(),
         )
-        assert done.returncode == 0, done.stdout + done.stderr
+        return started, out
+
+    def launch(self, **what) -> str:
+        """Make one launch in a launcher process, and return the run's id."""
+        started, out = self.launcher(**what)
+        with started:
+            said, _ = started.communicate(timeout=_LAUNCH_TIMEOUT_S)
+        assert started.returncode == 0, said
         return code_stand_in.read_json(out)["run_id"]
 
     def run(self, *gpus: int, recordings=_RECORDINGS) -> str:
@@ -555,6 +577,47 @@ def test_a_run_cancelled_before_its_coordinator_starts_runs_nothing(scene, monke
     assert [scene.recorded(recording_id) for recording_id in _RECORDINGS] == [[], []]
 
 
+def test_one_run_retried_by_two_processes_at_once_is_queued_once(scene):
+    """The app and a command retry one failed run at the same moment. Each is held in
+    the check of its launch, which comes after it has read that the run has ended; both
+    are let go, and whichever is second is refused. (The experiment lock does not keep
+    them apart: it is one for each computer.)"""
+    queue_files.processing_run(
+        Experiment.open(scene.dir, read_only=True),
+        "run_001",
+        ("recording_000",),
+        status="failed",
+        module_id=_MODULE_ID,
+        per_recording={"recording_000": {"run_id": "probe_01", "status": "failed"}},
+    )
+    _paused()
+    scene.hold_at("check", "recording_000")
+    launchers = []
+    for _ in range(2):
+        launchers.append(scene.launcher(do="retry", run_id="run_001")[0])
+        scene.reached("check", "recording_000")
+        atomic.unlink(scene.signals / "at-check-recording_000")
+    scene.let_go_at("check", "recording_000")
+    said = []
+    for each in launchers:
+        with each:
+            said.append(each.communicate(timeout=_LAUNCH_TIMEOUT_S)[0])
+
+    assert sorted(each.returncode for each in launchers) == [0, 1], said
+    (refused,) = [text for text, p in zip(said, launchers) if p.returncode]
+    assert f"QueueRefusedError: {_MODULE_ID} is already in the queue." in refused
+    (entry,) = queue_store.read_queue()["entries"]
+    assert scene.record("run_001")["status"] == "pending"
+    reference = run_facts.read_libraries(
+        scene.dir / "runs" / "run_001" / run_facts.LIBRARIES_FILENAME
+    )
+    assert reference["entry"] == entry["id"]
+    # It runs once.
+    _resumed()
+    assert scene.ended("run_001")["status"] == "complete"
+    assert len(scene.told("recording_000")) == 1
+
+
 def test_a_recording_whose_check_fails_at_its_start_fails_and_the_next_runs(
     scene, monkeypatch
 ):
@@ -599,6 +662,17 @@ def _a_whole_tick() -> None:
 
 def _gone(pid: int) -> bool:
     return not local.pid_alive(pid) or processes.process_start(pid) is None
+
+
+def _what_has(pid: int) -> str:
+    """What process ``pid`` is now, for the message of a test that found it alive: the
+    one that was to be gone, or another the system has given its number to since."""
+    try:
+        process = psutil.Process(pid)
+        started = datetime.datetime.fromtimestamp(process.create_time(), datetime.UTC)
+        return f"pid {pid}, started {started:%H:%M:%S.%f}: {process.cmdline()}"
+    except psutil.Error as error:
+        return f"pid {pid}: {error!r}"
 
 
 def test_a_recording_cancelled_while_its_check_runs_starts_no_worker(
@@ -696,7 +770,8 @@ def test_a_recording_cancelled_as_its_worker_is_started_keeps_its_gpu_until_that
     first, second = _pieces_of(entry_id)
     assert (first["state"], first["status"]) == ("done", "cancelled")
     assert first["stage_run_id"] == stage_run_id
-    assert first["pid"] is not None and _gone(first["pid"])
+    assert first["pid"] is not None
+    assert _gone(first["pid"]), f"{_what_has(first['pid'])}; the piece: {first}"
     assert (second["state"], second["gpus"], after["gpus"]) == ("running", [0], "0")
     assert first["ended_at"] <= second["granted_at"]
 
@@ -1904,6 +1979,86 @@ def test_a_distill_whose_entry_left_the_queue_fails_with_the_reason_kept_for_its
     stored = distill_store.read_run(experiment.dir, "distill_001")
     assert stored["status"] == "failed"
     assert stored["error"] == said
+
+
+def _the_queue_drops_the_entry_and(monkeypatch, coordinator_ends) -> list[str]:
+    """Stand in for the scheduler's answer to a ``cancel``: the entry has left the
+    queue, and the run's coordinator sees that and ends before the caller, which waits
+    for that answer, goes on. Returns the ids of the entries it was told of."""
+    told = []
+
+    def tell(entry_id, **_kwargs) -> bool:
+        told.append(entry_id)
+        coordinator_ends()
+        return True
+
+    monkeypatch.setattr(queue_store, "tell_cancel", tell)
+    return told
+
+
+def test_a_run_whose_coordinator_sees_its_entry_gone_during_a_cancel_ends_cancelled(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("detail.api.experiment.SCHEDULER_TICK_S", 0.01)
+    experiment = Experiment.create("study", tmp_path)
+    experiment.create_recording("recording_001")
+    queue_files.processing_run(experiment, "run_001", ("recording_001",))
+    entry = queue_stand_in.run_entry(experiment.dir, run_id="run_001")
+    queue_files.write_queue([queue_files.listed(entry)])
+    coordinator = RunOrchestrator(
+        experiment,
+        "run_001",
+        "tracking",
+        ["recording_001"],
+        {},
+        lambda _p: None,
+        "2026-01-01T00:00:00Z",
+        queue=_GoneFromTheQueue(),
+    )
+    told = _the_queue_drops_the_entry_and(monkeypatch, coordinator.run)
+
+    experiment.cancel_run("run_001")
+
+    assert told == [entry["id"]]
+    stored = runs_store.read_run(experiment.dir, "run_001")
+    assert stored["status"] == "cancelled"
+    assert stored["per_recording"] == {
+        "recording_001": {
+            "run_id": None,
+            "status": "cancelled",
+            "error": "not run: the run was cancelled first",
+        }
+    }
+
+
+def test_a_distill_whose_coordinator_sees_its_entry_gone_during_a_cancel_ends_cancelled(
+    tmp_path, stages, monkeypatch
+):
+    experiment = Experiment.create("study", tmp_path)
+    record = _distill_record()
+    distill_store.write_run(experiment.dir, "distill_001", record)
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        run_id="distill_001",
+        entry_kind="distill",
+        module_id="distill",
+        pieces=(("label", None, 0), ("train", None, 0)),
+    )
+    queue_files.write_queue([queue_files.listed(entry)])
+    coordinator = DistillOrchestrator(
+        experiment,
+        "distill_001",
+        record,
+        lambda _p: None,
+        queue=_GoneFromTheQueue(),
+    )
+    told = _the_queue_drops_the_entry_and(monkeypatch, coordinator.run)
+
+    experiment.cancel_distill("distill_001")
+
+    assert told == [entry["id"]] and stages == []
+    stored = distill_store.read_run(experiment.dir, "distill_001")
+    assert (stored["status"], stored.get("error")) == ("cancelled", None)
 
 
 # --------------------------------------------------------------------------- #

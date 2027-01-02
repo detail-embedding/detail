@@ -73,6 +73,15 @@ detail/storage``; then every retry keyed on the *other* errno, which the first g
 - ``core/utils.py`` ``new_dir``, ``storage/id_allocator.py`` ``allocate`` — deliberately not:
   their ``FileExistsError`` moves on to the next name, which is never one being deleted at
   that moment (the id marks never hand back a deleted id; an export folder is named by time).
+
+**An ordinary Windows disk, rarely.** On NTFS the name can be missing for some milliseconds
+of a replace too. The predicate above says no there, so a wait on a run ended with
+``FileNotFoundError`` from ``job.json``, and ``queue.json`` read as an empty queue, which
+fails a run that waits. ``rundir.read_envelope`` and ``queue_store.read_queue`` now go
+through ``atomic.look_again_when_missing``, a shorter wait than the drvfs one. Every other
+read is deliberately left: an absent file is an ordinary answer there, each would pay the
+wait, and none acts on it against a live run. The backstops that act on ``queue.json`` are
+in ``tests/api/test_queue_reconcile.py``.
 """
 
 import errno
@@ -84,7 +93,10 @@ import pytest
 import zarr.storage._local as zarr_local
 
 from detail.core import atomic
+from detail.core import records
 from detail.core.dataclasses import DetectionProgressEvent, JobStatus
+from detail.executor import handles
+from detail.executor import local
 from detail.executor import rundir
 from detail.storage import analysis_runs
 from detail.storage import datasets
@@ -210,6 +222,72 @@ def test_a_missing_file_off_drvfs_raises_without_waiting(tmp_path, monkeypatch):
     assert (
         sleeps == []
     ), "a missing file off drvfs waited for a window that cannot occur"
+
+
+# -- the same window on an ordinary Windows disk, for the two files whose absence is acted on
+def _gone_for(monkeypatch, name: str, looks: int) -> list[Path]:
+    """The first ``looks`` reads of a file called ``name`` find none, as in the middle of
+    a replace on Windows; the reads that did are returned as they happen."""
+    real, missed = records.read_record, []
+
+    def read_record(path, *args, **kwargs):
+        if Path(path).name == name and len(missed) < looks:
+            missed.append(Path(path))
+            raise FileNotFoundError(errno.ENOENT, "gone for a moment", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(records, "read_record", read_record)
+    return missed
+
+
+def test_a_wait_outlasts_a_job_json_that_is_gone_for_a_moment(tmp_path, monkeypatch):
+    rundir.init_run_dir(tmp_path, _detection_job())
+    rundir.set_status(tmp_path, JobStatus.COMPLETE)
+    executor = local.LocalExecutor(tmp_path)
+    executor._runs["job"] = tmp_path
+    monkeypatch.setattr(atomic, "_NAME_CAN_BLINK", True)
+    missed = _gone_for(monkeypatch, "job.json", 3)
+
+    assert (
+        handles.ExecutorRunHandle(executor, "job").wait().status
+        == JobStatus.COMPLETE.value
+    )
+    assert len(missed) == 3
+
+
+def test_a_file_that_stays_away_on_windows_is_missing_after_a_short_wait(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(atomic, "_NAME_CAN_BLINK", True)
+    sleeps = []
+    patch_module_time(monkeypatch, atomic, sleep=sleeps.append)
+
+    with pytest.raises(FileNotFoundError):
+        rundir.read_envelope(tmp_path)
+    assert 0 < sum(sleeps) <= 0.05
+
+
+def test_a_file_whose_folder_is_missing_is_missing_at_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(atomic, "_NAME_CAN_BLINK", True)
+    sleeps = []
+    patch_module_time(monkeypatch, atomic, sleep=sleeps.append)
+
+    with pytest.raises(FileNotFoundError):
+        rundir.read_envelope(tmp_path / "never_made")
+    assert sleeps == []
+
+
+def test_a_missing_file_off_windows_is_looked_for_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(atomic, "_NAME_CAN_BLINK", False)
+    looks = []
+
+    def read():
+        looks.append(True)
+        raise FileNotFoundError
+
+    with pytest.raises(FileNotFoundError):
+        atomic.look_again_when_missing(read, tmp_path / "job.json")
+    assert len(looks) == 1
 
 
 # Each record a background writer replaces while another process reads it, by the file's

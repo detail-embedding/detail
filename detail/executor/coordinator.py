@@ -138,6 +138,8 @@ def main(argv: list[str] | None = None) -> int:
             # record again) runs only the recordings that aren't complete. Empty on a
             # fresh run, where every recording is pending.
             per_recording=record.get("per_recording") or {},
+            # The run each recording reads, as the launch chose it.
+            upstream_runs=record.get("upstream_runs"),
             queue=queue,
             status=record.get("status"),
         )

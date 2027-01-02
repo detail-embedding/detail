@@ -118,6 +118,7 @@ from __future__ import annotations
 
 import calendar
 import io
+import errno
 import itertools
 import json
 import ntpath
@@ -1296,7 +1297,7 @@ def test_an_entry_it_does_not_know_can_still_be_moved_removed_and_cancelled(make
     waits = newer("waits")
     runs = newer("runs", state="running", pid=_free_pid())
     later_state = newer("later", what="piece state")
-    waits_again = newer("again", reason="cut off by a restart")
+    waits_again = newer("again", reason="cut off by a restart", was_cut_off=True)
     _write_queue([waits, runs, later_state, waits_again])
     sched = make()
     assert _send(sched, "move", {"entry_id": runs["id"], "to": 1})["ok"]
@@ -3058,6 +3059,7 @@ def test_a_resume_request_waiting_in_the_folder_releases_what_a_restart_paused(
             cut,
             state="cut_off",
             reason="cut off by a restart",
+            was_cut_off=True,
             granted_at="2026-12-15T09:43:11Z",
         )
     by_user = queue_stand_in.job_entry(exp, run_id="an_04", gpus_wanted=1)
@@ -3117,7 +3119,9 @@ def test_resume_queue_releases_every_entry_a_restart_paused_in_their_order(make,
     entries = [queue_stand_in.job_entry(exp, run_id=f"an_0{n}") for n in range(4)]
     for cut in (entries[1], entries[3]):
         cut.update(paused=True, paused_reason="restart")
-        _set_piece(cut, state="cut_off", reason="cut off by a restart")
+        _set_piece(
+            cut, state="cut_off", reason="cut off by a restart", was_cut_off=True
+        )
     entries[2].update(paused=True, paused_reason="user")
     _write_queue(entries, settings={"cpu_slots": 1})
     sched = make()
@@ -3142,7 +3146,9 @@ def test_cancel_of_one_cut_off_recording_ends_its_piece_so_no_resume_runs_it(
     )
     run.update(paused=True, paused_reason="restart")
     for key in ("recording_001", "recording_002"):
-        _set_piece(run, key, state="cut_off", reason="cut off by a restart")
+        _set_piece(
+            run, key, state="cut_off", reason="cut off by a restart", was_cut_off=True
+        )
     _write_queue([run])
     sched = make()
     cancel = {"entry_id": run["id"], "recording_id": "recording_001"}
@@ -3168,7 +3174,13 @@ def test_cancel_of_the_last_cut_off_recording_lets_an_ended_entry_leave(make, ex
         exp, ("recording_001", "recording_002"), run_id="run_001"
     )
     run.update(paused=True, paused_reason="restart")
-    _set_piece(run, "recording_001", state="cut_off", reason="cut off by a restart")
+    _set_piece(
+        run,
+        "recording_001",
+        state="cut_off",
+        reason="cut off by a restart",
+        was_cut_off=True,
+    )
     _set_piece(run, "recording_002", state="done", status="complete")
     _write_queue([run])
     sched = make()
@@ -3605,6 +3617,73 @@ def test_an_add_whose_entry_is_already_listed_adds_nothing(make, exp):
     assert (answer["ok"], answer["message"]) == (True, None)
     (listed,) = _read()["entries"]
     assert listed["paused"] is True  # the entry as it was, not the one sent again
+
+
+def _of_a_run(kind: str, exp: Path) -> dict:
+    """A new entry of one and the same run of that kind, each with an id of its own."""
+    if kind == "job":
+        return queue_stand_in.job_entry(exp)
+    pieces = (("label", None, 0), ("train", None, 0)) if kind == "distill" else None
+    return queue_stand_in.run_entry(
+        exp, ("recording_001",), gpus_wanted=0, entry_kind=kind, pieces=pieces
+    )
+
+
+@pytest.mark.parametrize("kind", ["run", "job", "distill"])
+def test_an_add_of_a_run_that_is_listed_already_is_refused(make, exp, kind):
+    """Two processes of one computer (the app and a command) each queue one run again.
+    Both pass the launch's check, since both read the record before either wrote it,
+    and both hold the experiment, which is one computer's and not one process's. Both
+    were added: two coordinators, or two workers, in one run folder."""
+    first, second = _of_a_run(kind, exp), _of_a_run(kind, exp)
+    sched = make()
+    # Two senders, whose requests arrive before the same tick.
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(queue_store, "ensure_scheduler", lambda code=None: None)
+        sent = []
+        for pid, entry in ((101, first), (102, second)):
+            patched.setattr(queue_store.os, "getpid", lambda pid=pid: pid)
+            sent.append(queue_store.send_request("add", entry))
+    assert sched.tick()
+    answers = [_read()["answers"][request_id] for request_id in sent]
+    assert [(a["ok"], a["message"]) for a in answers] == [
+        (True, None),
+        (False, f"{second['label']} is already in the queue."),
+    ]
+    assert [entry["id"] for entry in _read()["entries"]] == [first["id"]]
+    assert len(sched.starts.calls) == 1
+    # And as long as it runs.
+    assert _send(sched, "add", _of_a_run(kind, exp))["ok"] is False
+    assert len(sched.starts.calls) == 1
+
+
+def test_an_add_of_a_run_whose_entry_has_ended_is_taken(make, exp):
+    """A run that is queued again after it ended: its entry has left the queue. Or
+    every piece of it has ended and its coordinator is about to say ``step_done``,
+    which writes the run's record before it does: a retry can come between the two."""
+    sched = make()
+    first = queue_stand_in.run_entry(exp, ("recording_001",), gpus_wanted=0)
+    _add(sched, first)
+    of_first = {"entry_id": first["id"], "step": 1}
+    done = {**of_first, "key": "recording_001", "status": "failed"}
+    assert _send(sched, "finished", done)["ok"]
+    assert _states_of(first) == ["done"]  # listed: its coordinator still lives
+    second = queue_stand_in.run_entry(exp, ("recording_001",), gpus_wanted=0)
+    assert _add(sched, second) is not None
+    assert _send(sched, "step_done", {**of_first, "status": "failed"})["ok"]
+    assert [entry["id"] for entry in _read()["entries"]] == [second["id"]]
+    assert _send(sched, "cancel", {"entry_id": second["id"]})["ok"]
+    assert _add(sched, queue_stand_in.run_entry(exp, ("recording_001",))) is not None
+
+
+def test_an_add_of_another_run_that_shares_only_its_id_is_taken(make, exp, tmp_path):
+    """``run_001`` of another experiment, and a run of another kind."""
+    sched = make()
+    _add(sched, queue_stand_in.job_entry(exp, run_id="x_001"))
+    other = queue_stand_in.experiment(tmp_path / "other")
+    assert _add(sched, queue_stand_in.job_entry(other, run_id="x_001")) is not None
+    dataset = queue_stand_in.job_entry(exp, run_id="x_001", kind="dataset")
+    assert _add(sched, dataset) is not None
 
 
 def test_a_starting_piece_with_no_pid_whose_process_lives_is_taken_not_started_again(
@@ -4796,6 +4875,87 @@ def test_an_experiment_that_cannot_be_taken_at_once_keeps_no_tick_waiting(
     assert sched.tick()
     assert _states_of(theirs[0]) == ["running"] and experiment_lock.held_here(stuck[0])
     assert _states_of(theirs[1]) == ["waiting"] and sum(slept) == 0
+
+
+def test_an_experiment_whose_folder_cannot_be_reached_says_so_with_its_path(
+    make, exp, tmp_path
+):
+    """The class: **every reason a thing failed for, told as the one that was thought
+    of**. A folder that was moved, or is on a drive that is not connected, was shown as
+    open on another computer, which sent its user to look for one."""
+    away = queue_stand_in.experiment(tmp_path / "away")
+    entry = queue_stand_in.job_entry(away)
+    away.rename(tmp_path / "moved")
+    sched = make()
+    _add(sched, entry)
+    # In the system's own words, which are not ``os.strerror``'s on Windows.
+    with pytest.raises(FileNotFoundError) as missing:
+        os.listdir(away)
+    text = (
+        f"waiting: Detail cannot reach the experiment's folder {entry['experiment_dir']}"
+        f" ({missing.value.strerror})"
+    )
+    assert _states_of(entry) == ["waiting"] and sched.starts.calls == []
+    assert _waiting_for(entry) == ("experiment_unreachable", text)
+    assert _entry(entry)["status_text"] == text
+    # The look made no folder where the experiment was, and is made again at each tick.
+    assert not away.exists()
+    (tmp_path / "moved").rename(away)
+    assert sched.tick()
+    assert _states_of(entry) == ["running"] and experiment_lock.held_here(away)
+
+
+def test_an_experiment_that_is_slow_to_refuse_is_not_tried_at_every_tick(
+    make, exp, tmp_path, monkeypatch
+):
+    """A folder on a network path that is gone answers after 21 s (measured on
+    Windows). Tried at every tick, it took the scheduler's whole time, and every
+    request of every other experiment waited behind it. It now takes a tenth at most;
+    a folder that refuses at once is still tried at each tick."""
+    dead = queue_stand_in.experiment(tmp_path / "dead")
+    gone = queue_stand_in.experiment(tmp_path / "gone")
+    now, tried = [1000.0], []
+    hold = experiment_lock.hold
+    takes = {
+        queue_store.experiment_key(dead): 21.0,
+        queue_store.experiment_key(gone): 0.0,
+    }
+
+    def held(key, **kwargs):
+        if key not in takes:
+            return hold(key, **kwargs)
+        tried.append(Path(key).name)
+        now[0] += takes[key]
+        raise OSError(errno.EHOSTDOWN, "Host is down")
+
+    sched = make()
+    # Every wait of the scheduler is by this clock, which only the slow folder moves.
+    patch_module_time(monkeypatch, scheduler, monotonic=lambda: now[0])
+    monkeypatch.setattr(experiment_lock, "hold", held)
+    waits = queue_stand_in.job_entry(dead)
+    _add(sched, waits)
+    _add(sched, queue_stand_in.job_entry(gone))
+    ours = queue_stand_in.job_entry(exp, run_id="an_02")
+    _add(sched, ours)
+    assert tried.count("dead") == 1 and tried.count("gone") == 2
+    assert now[0] == 1021.0 and _states_of(ours) == ["running"]
+    # It goes on saying why it waits, and is tried again later: 210 s after the try.
+    assert _waiting_for(waits)[0] == "experiment_unreachable"
+    now[0] = 1021.0 + 209.0
+    assert sched.tick() and tried.count("dead") == 1
+    now[0] += 2.0
+    assert sched.tick() and tried.count("dead") == 2
+    # An entry that is added again once the last one left is tried at once.
+    for step in ("remove", "removed"):
+        assert _send(sched, step, {"entry_id": waits["id"]})["ok"]
+    waits = queue_stand_in.job_entry(dead)
+    _add(sched, waits)
+    assert tried.count("dead") == 3
+    # Back, it is taken at the next try.
+    del takes[queue_store.experiment_key(dead)]
+    now[0] += 211.0
+    assert sched.tick()
+    assert _states_of(waits) == ["running"]
 
 
 def test_a_hold_that_is_lost_stops_the_giving(make, exp):

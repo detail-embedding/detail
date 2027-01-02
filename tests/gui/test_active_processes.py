@@ -1081,7 +1081,7 @@ def test_a_run_with_a_recording_done_or_cancelled_is_cancelled_not_removed(queue
         {"state": "done"},
         {"state": "cancelled"},
         {"state": "starting"},
-        {"state": "waiting", "reason": "cut off by a restart"},
+        {"state": "waiting", "reason": "cut off by a restart", "was_cut_off": True},
     ):
         listed = queue_rows.entry(
             queue.open_field, "run_022", "tracking", pieces={"recording_001": piece}

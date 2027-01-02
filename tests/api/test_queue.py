@@ -198,7 +198,13 @@ def _two_entries(experiment) -> tuple[dict, dict]:
         use_busy_gpus=True,
         waiting_for=_CUT_OFF,
         status_text=_CUT_OFF["text"],
-        pieces={"job": {"state": "cut_off", "reason": "cut off by a restart"}},
+        pieces={
+            "job": {
+                "state": "cut_off",
+                "reason": "cut off by a restart",
+                "was_cut_off": True,
+            }
+        },
     )
     return run, job
 
@@ -897,6 +903,7 @@ def _cut_off_run(experiment) -> tuple[dict, Path]:
             "recording_001": {
                 "state": "cut_off",
                 "reason": "cut off by a restart",
+                "was_cut_off": True,
                 "stage_run_id": "track_01",
             },
             "recording_003": {"state": "cancelled", "status": "cancelled"},
@@ -1147,7 +1154,13 @@ def test_cancel_ends_a_cut_off_single_job_saying_so(experiment, monkeypatch, kin
         paused=True,
         paused_reason="restart",
         waiting_for=_CUT_OFF,
-        pieces={"job": {"state": "cut_off", "reason": "cut off by a restart"}},
+        pieces={
+            "job": {
+                "state": "cut_off",
+                "reason": "cut off by a restart",
+                "was_cut_off": True,
+            }
+        },
     )
     queue_files.write_queue([entry])
     with queue_files.no_scheduler_answers(monkeypatch):
@@ -1176,7 +1189,8 @@ def test_cancel_run_of_a_run_that_still_waits_tells_the_queue_first(
     real = queue_store.tell_cancel
 
     def tell(entry_id, **kwargs):
-        # The queue is told before the run's record or its cancel marker is written.
+        # The queue is told before the run's record is written, and after its cancel
+        # marker: a coordinator that sees the entry gone must find why.
         seen.append(
             (
                 runs_store.read_run(experiment.dir, "run_001")["status"],
@@ -1189,7 +1203,7 @@ def test_cancel_run_of_a_run_that_still_waits_tells_the_queue_first(
     queue_files.write_queue([queue_files.listed(entry)])
     with queue_files.no_scheduler_answers(monkeypatch):
         experiment.cancel_run("run_001")
-    assert seen == [("pending", False)]
+    assert seen == [("pending", True)]
     assert _cancels_sent() == [{"entry_id": entry["id"]}]
     record = runs_store.read_run(experiment.dir, "run_001")
     assert record["status"] == "cancelled"
@@ -1275,7 +1289,13 @@ def test_cancel_distill_tells_the_queue_first_and_says_what_was_cut_off(
         state="cut_off",
         paused=True,
         paused_reason="restart",
-        pieces={"label": {"state": "cut_off", "reason": "cut off by a restart"}},
+        pieces={
+            "label": {
+                "state": "cut_off",
+                "reason": "cut off by a restart",
+                "was_cut_off": True,
+            }
+        },
     )
     queue_files.write_queue([entry])
     with queue_files.no_scheduler_answers(monkeypatch):

@@ -56,6 +56,7 @@ from detail.api import experiment as api_experiment
 from detail.api import queue as api_queue
 from detail.api.experiment import Experiment
 from detail.api.recording import RecordingRun
+from detail.core import atomic
 from detail.core.dataclasses import JobStatus
 from detail.executor import local
 from detail.executor import rundir
@@ -405,6 +406,31 @@ def test_a_retried_runs_recordings_are_failed_with_the_run(experiment):
         "recording_001": {"run_id": "track_01", "status": "complete"},
         "recording_002": {"run_id": None, "status": "failed", "error": _NOT_LISTED},
     }
+
+
+@_each
+@pytest.mark.parametrize("state", ["waiting", "cut_off"])
+def test_a_queue_file_that_is_gone_for_a_moment_is_not_an_empty_queue(
+    experiment, backstop, state, monkeypatch
+):
+    """On Windows the name can be missing for some milliseconds while the scheduler
+    replaces the file. Read then as no queue, the run was failed while it was listed."""
+    entry, path = backstop.make(experiment, state)
+    queue_files.age(path)
+    queue_files.write_queue([queue_files.listed(entry)])
+    monkeypatch.setattr(atomic, "_NAME_CAN_BLINK", True)
+    real, missed = queue_store._read_queue_file, []
+
+    def read(path):
+        if not missed:
+            missed.append(path)
+            raise FileNotFoundError(path)
+        return real(path)
+
+    monkeypatch.setattr(queue_store, "_read_queue_file", read)
+    backstop.reconcile(experiment)
+    assert missed, "the queue's file was never read"
+    assert backstop.status(experiment) == _ACTIVE[state]
 
 
 @_each

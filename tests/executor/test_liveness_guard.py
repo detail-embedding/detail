@@ -146,6 +146,15 @@ def worker(tmp_path, monkeypatch):
     proc.wait(timeout=10)
 
 
+def _has_ended(proc: subprocess.Popen) -> None:
+    """Fail unless a process that was recorded as stopped has ended. Given a moment: on
+    Windows a killed process stops being listed just before its ``Popen`` can say so."""
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pytest.fail("recorded as cancelled, and still running")
+
+
 # --- whose process is it -------------------------------------------------------------- #
 def test_the_runs_own_process_lives_and_may_be_stopped(answers):
     answers(WORKER)
@@ -393,7 +402,7 @@ def test_a_job_run_again_after_a_restart_can_be_cancelled(run_again):
     passed for another program's: a cancel wrote ``cancelled`` and stopped nothing."""
     _cut_off, new, proc = run_again
     local.cancel_run_dir(new, grace_s=0.0)
-    assert proc.poll() is not None, "recorded as cancelled, and still running"
+    _has_ended(proc)
     assert rundir.read_status(new) is JobStatus.CANCELLED
 
 
@@ -457,7 +466,7 @@ def test_a_job_run_again_is_known_where_a_folder_of_the_experiment_is_a_link(
         assert local._runs_in(proc.pid, new) is True
         shutil.rmtree(cut_off)
         local.cancel_run_dir(new, grace_s=0.0)
-        assert proc.poll() is not None, "recorded as cancelled, and still running"
+        _has_ended(proc)
         assert rundir.read_status(new) is JobStatus.CANCELLED
 
 
@@ -566,7 +575,7 @@ def test_a_run_again_whose_cut_off_folder_is_gone_can_still_be_cancelled(run_aga
     assert local.worker_alive(new)
     assert local.live_process_pid(new) == proc.pid
     local.cancel_run_dir(new, grace_s=0.0)
-    assert proc.poll() is not None, "recorded as cancelled, and still running"
+    _has_ended(proc)
     assert rundir.read_status(new) is JobStatus.CANCELLED
 
 
@@ -576,6 +585,61 @@ def test_one_recording_that_the_queue_was_not_told_of_is_an_error(monkeypatch):
     assert queue_store.tell_cancel("q1") is False
     with pytest.raises(OSError):
         queue_store.tell_cancel("q1", recording_id="recording_001")
+
+
+# --- a process that cannot be asked to end is not waited for ----------------------------- #
+@pytest.fixture
+def forced(monkeypatch):
+    """A system on which a process cannot be asked to end (Windows), on any system: the
+    stops that were made, by whether each was forced. Each is really made."""
+    made = []
+
+    def kill_tree(pid, *, force):
+        made.append(force)
+        _KILL_TREE(pid, force=force)
+
+    monkeypatch.setattr(local, "_CAN_ASK_TO_END", False)
+    monkeypatch.setattr(local, "_kill_tree", kill_tree)
+    return made
+
+
+def test_a_running_job_that_cannot_be_asked_to_end_is_forced_at_once(
+    worker, forced, monkeypatch
+):
+    """On Windows each cancel ran a ``taskkill`` that Windows always refuses, and then
+    waited two seconds for it to work."""
+    run_dir, proc = worker
+    waited = _what_is_waited_for(monkeypatch)
+    local.cancel_run_dir(run_dir, grace_s=0.0)
+    assert (forced, waited) == ([True], [True])
+    _has_ended(proc)
+    assert rundir.read_status(run_dir) is JobStatus.CANCELLED
+
+
+def test_a_job_that_wrote_its_outcome_may_still_end_by_itself(
+    worker, forced, monkeypatch
+):
+    """It has its activity log and its report to the queue still to write. It is given
+    the same moment as before, and nothing is sent to it meanwhile."""
+    run_dir, proc = worker
+    rundir.set_status(run_dir, JobStatus.COMPLETE)
+    waited = _what_is_waited_for(monkeypatch)
+    local.cancel_run_dir(run_dir, grace_s=0.0)
+    assert (forced, waited) == ([True], [False, True])
+    assert rundir.read_status(run_dir) is JobStatus.COMPLETE
+
+
+def _what_is_waited_for(monkeypatch) -> list[bool]:
+    """Records each wait for a process to go: ``False`` for the one before the force."""
+    waited = []
+
+    class Waits(dict):
+        def __getitem__(self, force):
+            waited.append(force)
+            return super().__getitem__(force)
+
+    monkeypatch.setattr(local, "_STOP_WAIT_S", Waits({False: 0.1, True: 10.0}))
+    return waited
 
 
 # --- and no other way to stop a process is written ------------------------------------- #
@@ -592,7 +656,7 @@ _MAY_STOP = {
     ("executor/local.py", "_kill_tree"): "the one way a process is stopped",
     ("executor/local.py", "_stop_and_wait"): "asks whose it is right before",
     ("executor/local.py", "_alive"): "signal 0: a question, not a stop",
-    ("executor/local.py", "start_detached"): "a process it started this moment",
+    ("executor/local.py", "_stop_launched"): "asks whose it is right before",
     ("executor/local.py", "_stop_unreturned"): "a process it started this moment",
     ("executor/local.py", "_reap"): "its own child, by its Popen",
 }
