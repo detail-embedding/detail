@@ -44,6 +44,7 @@ from tests import lock_stand_in  # noqa: E402
 from tests import queue_files  # noqa: E402
 from tests import queue_stand_in  # noqa: E402
 from tests import waits  # noqa: E402
+from tests.gui import queue_reads  # noqa: E402
 from tests.gui.conftest import drain_busy_calls  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
 
@@ -90,7 +91,7 @@ def _page(qapp, experiment, run_id: str, left: list):
     qapp.processEvents()
     row = page.findChild(QueueRunRow)
     drain_until(qapp, lambda: row._read_once)
-    row._timer.stop()  # each step below starts its own read
+    queue_reads.stop_timer(row)  # each step below starts its own read
     return page, row
 
 
@@ -105,7 +106,7 @@ def _click(qapp, row, text: str) -> None:
     button.click()
     drain_until(qapp, lambda: not row._asking, timeout_ms=60_000)
     drain_busy_calls(qapp)
-    drain_until(qapp, lambda: not row._awaited)
+    queue_reads.wait(qapp, row)
 
 
 def _answer_yes(monkeypatch) -> list[str]:

@@ -28,11 +28,10 @@ greyed, only asked which. Only the app does this: the API and the command line s
 a run that has not started.
 
 **Nothing here is read or asked on the UI thread.** The row reads no file when it is
-built. While the page that holds it is shown, a timer every :data:`QUEUE_POLL_S`
-seconds starts one ``Queue.find`` in a ``BackgroundCall``, unless the last is still
-running. Each button's request may wait for the scheduler, so each runs through
-``busy.run_busy`` with both buttons greyed until the answer; a refusal is shown in a
-box titled ``Queue``, with the refusal's own words.
+built. While the page that holds it is shown, it listens to the app's one reader of the
+queue (``gui/queue_reader.py``) for its run's entry. Each button's request may wait for
+the scheduler, so each runs through ``busy.run_busy`` with both buttons greyed until the
+answer; a refusal is shown in a box titled ``Queue``, with the refusal's own words.
 
 **A run whose add no scheduler has answered yet** has no place in the queue and no
 waiting text (``QueueEntry.position`` is 0). What its page should say is not settled,
@@ -41,14 +40,12 @@ so the row stays hidden for it until the scheduler has listed the run.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
 from pathlib import Path
 
 from PyQt6.QtCore import QEvent
 from PyQt6.QtCore import QObject
 from PyQt6.QtCore import Qt
-from PyQt6.QtCore import QTimer
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QResizeEvent
 from PyQt6.QtWidgets import QHBoxLayout
@@ -64,14 +61,10 @@ from detail.api.queue import QueueEntry
 from detail.gui import sizing
 from detail.gui.busy import run_busy
 from detail.gui.lifetime import alive
+from detail.gui.queue_reader import QueueReader
+from detail.gui.queue_reader import queue_reader
 from detail.gui.refusals import show_refusal
-from detail.gui.workers import BackgroundCall
 from detail.storage import queue_store
-
-_log = logging.getLogger(__name__)
-
-#: How often a shown page reads the queue for its run, in seconds.
-QUEUE_POLL_S = 2
 
 #: The title of the box a refusal of the queue is shown in.
 REFUSAL_TITLE = "Queue"
@@ -215,16 +208,12 @@ class QueueRunRow(QWidget):
         self._entry: QueueEntry | None = None
         #: Whether a read has landed: the first one tells the page nothing new.
         self._read_once = False
-        self._call: BackgroundCall | None = None
-        #: Whether ``_call``'s answer is still to land.
-        self._awaited = False
+        #: The window's reader of the queue, while the page is shown.
+        self._reader: QueueReader | None = None
         #: A request is with the queue: both buttons are greyed until its answer.
         self._asking = False
-        #: A read that started before the last answer is out of date when it lands.
-        self._stale = False
         #: Remove from queue deleted the record: nothing more is read.
         self._gone = False
-        self._read_error: str | None = None
         #: The last read of the queue failed: ``_entry`` is the last good reading's.
         self._unread = False
         self._watched: QWidget | None = None
@@ -242,10 +231,6 @@ class QueueRunRow(QWidget):
         self._pause = QPushButton("Pause")
         self._pause.clicked.connect(self._pause_or_resume)
         row.addWidget(self._pause)
-
-        self._timer = QTimer(self)
-        self._timer.setInterval(QUEUE_POLL_S * 1000)
-        self._timer.timeout.connect(self._read)
         self._show_entry()
 
     # -- the page that holds the row: read while it is shown ----------------- #
@@ -260,7 +245,7 @@ class QueueRunRow(QWidget):
         if self._watched is not None and alive(self._watched):
             self._watched.removeEventFilter(self)
         self._watched = holder
-        self._timer.stop()
+        self._stop_reading()
         if holder is None:
             return
         holder.installEventFilter(self)
@@ -272,52 +257,31 @@ class QueueRunRow(QWidget):
             if event.type() == QEvent.Type.Show:
                 self._start_reading()
             elif event.type() == QEvent.Type.Hide:
-                self._timer.stop()
+                self._stop_reading()
         return super().eventFilter(watched, event)
 
     def _start_reading(self) -> None:
         if self._gone:
             return
-        self._read()
-        self._timer.start()
+        self._reader = queue_reader(self)
+        self._reader.listen(self, self._find, found=self._found, failed=self._not_read)
 
-    def _reading(self) -> bool:
-        """Whether a read is running whose answer has not landed yet."""
-        call = self._call
-        return self._awaited and call is not None and alive(call) and call.isRunning()
+    def _stop_reading(self) -> None:
+        if alive(self._reader):
+            self._reader.leave(self)
+        self._reader = None
 
-    def _read(self) -> None:
-        """Start one read of the queue for this run, unless the last is still running."""
-        if self._gone or self._reading():
-            return
-        experiment_dir, kind, run_id = self._experiment_dir, self._kind, self._run_id
-        call = BackgroundCall(
-            lambda: Queue.local().find(experiment_dir, kind, run_id), receiver=self
+    def _find(self) -> QueueEntry | None:
+        """The run's entry, as its page shows it. Runs off the UI thread."""
+        entry = Queue.local().find(  # off-thread
+            self._experiment_dir, self._kind, self._run_id
         )
-        call.done.connect(self._found)
-        call.failed.connect(self._not_read)
-        self._call = call
-        self._awaited = True
-        self._stale = False
-        call.start()
-
-    def _landed_out_of_date(self) -> bool:
-        """Note that the awaited read has landed. ``True`` when it started before the
-        queue's last answer: it is dropped, and the read that says what holds now is
-        started in its place."""
-        self._awaited = False
-        if not self._stale:
-            return False
-        self._read()
-        return True
+        if entry is not None and entry.position == 0:
+            return None  # no scheduler has listed it yet (the module docstring)
+        return entry
 
     def _found(self, entry: QueueEntry | None) -> None:
-        if self._gone or self._landed_out_of_date():
-            return
-        self._read_error = None
         self._unread = False
-        if entry is not None and entry.position == 0:
-            entry = None  # no scheduler has listed it yet (the module docstring)
         before, first = self._entry, not self._read_once
         self._read_once = True
         self._entry = entry
@@ -325,27 +289,15 @@ class QueueRunRow(QWidget):
         if not first and _facts(before) != _facts(entry):
             self.changed.emit()
 
-    def _not_read(self, error: BaseException) -> None:
-        """The queue could not be read for this run: the row stays as it was. Logged
-        once for each reason, not once for each read.
+    def _not_read(self, _error: Exception) -> None:
+        """The queue could not be read for this run: the row stays as it was.
 
         The page's own buttons are shown all the same. That nothing had started was what
         the last good reading said, and the run may have started since; the page's cancel
         does not go through the queue, so it must not wait for it.
         """
-        if self._gone or self._landed_out_of_date():
-            return
         self._unread = True
         self._sync_once_started()
-        text = f"{type(error).__name__}: {error}"
-        if text != self._read_error:
-            self._read_error = text
-            _log.warning(
-                "could not read the job queue for %s %s: %s",
-                self._kind,
-                self._run_id,
-                text,
-            )
 
     # -- what the row shows --------------------------------------------------- #
     def _show_entry(self) -> None:
@@ -408,10 +360,8 @@ class QueueRunRow(QWidget):
         if not alive(self):
             return
         self._set_asking(False)
-        if self._reading():
-            self._stale = True
-        else:
-            self._read()
+        if self._reader is not None:
+            self._reader.read_again()
 
     def _refused(self, error: BaseException) -> None:
         if not alive(self):
@@ -473,7 +423,7 @@ class QueueRunRow(QWidget):
             self._answered()
             return
         self._gone = True
-        self._timer.stop()
+        self._stop_reading()
         self._asking = False
         self._entry = None
         self._show_entry()

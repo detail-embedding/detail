@@ -40,6 +40,7 @@ from tests import gpu_readings  # noqa: E402
 from tests import lock_stand_in  # noqa: E402
 from tests import queue_files  # noqa: E402
 from tests import queue_stand_in  # noqa: E402
+from tests.gui import queue_reads  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
 
 
@@ -110,12 +111,8 @@ def _rows(page) -> list[tuple[str, str, str]]:
 
 def _read_again(qapp, page) -> None:
     """The page's next read, as its timer asks for it, landed with any scan it started."""
-    page._tick()
-    drain_until(
-        qapp,
-        lambda: not (page._reading_queue or page._scanning)
-        and page._scanned == page._signature,
-    )
+    queue_reads.read_again(qapp, page)
+    drain_until(qapp, lambda: not page._scanning and page._scanned == page._signature)
 
 
 def test_pause_queue_then_move_down_change_the_queue_and_the_page_shows_it(
@@ -134,7 +131,7 @@ def test_pause_queue_then_move_down_change_the_queue_and_the_page_shows_it(
     page.resize(1400, 760)
     page.show()
     drain_until(qapp, lambda: page._state is not None and not page._reading)
-    page._timer.stop()
+    queue_reads.stop_timer(page)
     _read_again(qapp, page)
     assert page._bar.headline() == "Queue running"
     assert [(place, run) for place, run, _status in _rows(page)] == [

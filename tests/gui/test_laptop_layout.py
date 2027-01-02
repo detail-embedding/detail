@@ -496,6 +496,7 @@ def test_a_waiting_runs_page_fits_a_laptop_window(qapp, tmp_path, monkeypatch):
     from tests import lock_stand_in
     from tests import queue_files
     from tests import queue_stand_in
+    from tests.gui import queue_reads
     from tests.gui.conftest import drain_busy_calls, drain_until
 
     # The queue file is written by hand: the app may start no scheduler on it.
@@ -528,7 +529,7 @@ def test_a_waiting_runs_page_fits_a_laptop_window(qapp, tmp_path, monkeypatch):
         page = window._content.currentWidget()
         row = page.findChild(QueueRunRow)
         drain_until(qapp, lambda: row._read_once)
-        row._timer.stop()
+        queue_reads.stop_timer(row)
         _pump(qapp, 50)
 
         assert row.isVisible()

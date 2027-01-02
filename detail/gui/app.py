@@ -95,6 +95,7 @@ from detail.gui.grip_splitter import GripSplitter
 from detail.gui.help_ui import HelpPopover
 from detail.gui.import_queue import ImportQueue
 from detail.gui.lifetime import alive
+from detail.gui.queue_reader import queue_reader
 from detail.gui.scroll import PageScroll
 from detail.gui.status_color import ERROR, MUTED, set_label_color
 from detail.gui.status_notice import StatusNotice
@@ -309,12 +310,6 @@ class StatusFacts:
     #: Whether Detail's code differs from what this app started with (§15); ``None``: it
     #: could not be read. A fact about the app: it holds with no experiment open too.
     code_changed: bool | None
-    #: What the job queue of this computer has to say (§15, *In the app*): the sentence
-    #: about runs a restart cut off, then the one about a queue file that was put back,
-    #: whichever of them holds. ``""``: the queue was read and has nothing to say;
-    #: ``None``: it could not be read. Like the code fact it is about the computer, and
-    #: holds with no experiment open too.
-    queue_notice: str | None = None
 
 
 def _queue_not_woken(error: BaseException) -> None:
@@ -339,12 +334,7 @@ def _status_facts(experiment_dir: Path | None) -> StatusFacts:
         code_changed = codefiles.code_changed()
     except Exception:  # noqa: BLE001 — one unreadable fact must not hide the others
         _log.exception("could not check Detail's code for a change")
-    queue_notice = None
-    try:
-        queue_notice = _queue_notice()
-    except Exception:  # noqa: BLE001 — one unreadable fact must not hide the others
-        _log.exception("could not read the job queue for its notice")
-    return StatusFacts(held=held, code_changed=code_changed, queue_notice=queue_notice)
+    return StatusFacts(held=held, code_changed=code_changed)
 
 
 def _queue_notice() -> str:
@@ -354,7 +344,7 @@ def _queue_notice() -> str:
     Both sentences are the API's (``Queue.restart_notice``, ``Queue.rebuilt_notice``),
     and each answers ``None`` for a queue file that cannot be read, as it does for one
     with nothing to say. So the file is read once here first: a file that cannot be
-    read raises, the caller logs it, and the notice on show stays as it was.
+    read raises, and the notice on show stays as it was.
 
     A computer whose id cannot be read has no queue folder, and nothing is queued on
     it (every launch needs that id): the queue has nothing to say there. That is not
@@ -602,7 +592,7 @@ class MainWindow(QMainWindow):
         self._queue_notice = StatusNotice("Show Active processes →")
         self._queue_notice.routed.connect(lambda: self._switch_mode("runs"))
         right_layout.addWidget(self._queue_notice)
-        #: What the last check read for it, on show or not (:meth:`_sync_queue_notice`).
+        #: What the last read found for it, on show or not (:meth:`_sync_queue_notice`).
         self._queue_said: str | None = None
         right_layout.addWidget(self._export_notice)
         # The context bar stays put; only the page below it scrolls. A header that scrolled
@@ -672,14 +662,16 @@ class MainWindow(QMainWindow):
 
         self._refresh_readiness()
         self._restore_layout()  # after the splitter exists, and before anything is shown
-        # One timer for every fact the app has to go and look at: whether another computer
+        # One timer for the facts the app has to go and look at: whether another computer
         # took the open experiment over, and whether Detail's code changed under the app.
+        # What the job queue has to say is its reader's (`_listen_to_the_queue`).
         self._status_call: BackgroundCall | None = None
         self._status_timer = QTimer(self)
         self._status_timer.setInterval(STATUS_CHECK_S * 1000)
         self._status_timer.timeout.connect(self._check_status)
         self._status_timer.start()
         QTimer.singleShot(0, self._check_status)
+        self._listen_to_the_queue()
         self._switch_mode("home")  # builds the rail + shows the experiments list
 
     # -- banner mode → full-width page (rail: project + Quick tools) --------- #
@@ -1716,16 +1708,26 @@ class MainWindow(QMainWindow):
             self._code_notice.set_text(
                 codefiles.UPDATED_TEXT if facts.code_changed else None
             )
-        # The queue fact is about the computer too. A read that failed leaves the
-        # notice as it was.
-        if facts.queue_notice is not None:
-            self._queue_said = facts.queue_notice or None
-            self._sync_queue_notice()
         # An answer about an experiment the user has since left is ignored.
         if self._experiment is None or self._experiment.dir != experiment_dir:
             return
         if facts.held is False:
             self._on_lock_lost()
+
+    def _listen_to_the_queue(self) -> None:
+        """Have the queue read for its notice for as long as this window is open. A read
+        that fails leaves the notice as it was."""
+        queue_reader(self).listen(
+            self,
+            _queue_notice,
+            found=self._on_queue_notice,
+            failed=lambda _error: None,
+            every_s=STATUS_CHECK_S,
+        )
+
+    def _on_queue_notice(self, said: str) -> None:
+        self._queue_said = said or None
+        self._sync_queue_notice()
 
     def _on_lock_lost(self) -> None:
         """Another computer took the open experiment over: say so, stop writing to it, and
@@ -2439,6 +2441,7 @@ class MainWindow(QMainWindow):
         (its coordinator and workers each hold it), so this never frees an experiment that
         is still being written."""
         self._status_timer.stop()
+        queue_reader(self).leave(self)
         if self._experiment is not None:
             self._experiment.close()
 

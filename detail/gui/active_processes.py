@@ -38,9 +38,9 @@ GPU it is on; the buttons under the table move, pause, start, cancel or remove t
 run. Cancel run and Remove from queue are one button, which reads what applies: a run that has
 not started is taken out, and any other is cancelled.
 
-**Two reads, both off the UI thread.** While the page is shown it reads the queue's state
-every :data:`QUEUE_POLL_S` seconds (one small file) and writes what changed into the rows
-it has, where they are, so the selection, the scroll and the column widths stay. The scan
+**Two reads, both off the UI thread.** While the page is shown it listens to the app's one
+reader of the queue (``gui/queue_reader.py``) and writes what changed into the rows it
+has, where they are, so the selection, the scroll and the column widths stay. The scan
 of every experiment's records runs again only when the queue's entries, their order or
 their states differ from what the last scan saw: that is when a run has left the list or a
 failed one has joined it. A row's identity is its queue entry, or its kind, experiment and
@@ -58,7 +58,6 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PyQt6.QtCore import QTimer
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QHideEvent
 from PyQt6.QtGui import QShowEvent
@@ -87,12 +86,15 @@ from detail.gui._pydantic_form import field_meta
 from detail.gui._pydantic_form import field_widget
 from detail.gui.busy import run_busy
 from detail.gui.dialog import Dialog
+from detail.gui.lifetime import alive
 from detail.gui.pages import CANCEL_QUESTIONS
 from detail.gui.pages import IndexTable
 from detail.gui.pages import _confirm_and_cancel
 from detail.gui.pages import _heading
 from detail.gui.pages import _instructions
 from detail.gui.pages import cancel_question
+from detail.gui.queue_reader import QueueReader
+from detail.gui.queue_reader import queue_reader
 from detail.gui.refusals import LAUNCH_REFUSALS
 from detail.gui.refusals import show_refusal
 from detail.gui.sizing import set_available
@@ -107,11 +109,6 @@ from detail.gui.workers import BackgroundCall
 from detail.storage import dirscan
 from detail.storage import experiment_lock
 from detail.storage import queue_store
-
-#: How often the page reads the queue's state while it is shown, in seconds
-#: (``DESIGN_PLAN.md`` §6 *The listing*): the one number, also a waiting run's page's
-#: (``gui/run_queue.py``, which this module imports and which cannot import this one).
-QUEUE_POLL_S = run_queue.QUEUE_POLL_S
 
 #: How long a failed run stays in the Runs table, in days (:func:`_belongs_here`). It stays
 #: on its experiment's own page until it is deleted.
@@ -738,8 +735,8 @@ class ActiveProcessesPage(QWidget):
         self._scanned: object = _UNREAD
         self._scanning = False
         self._scan_again = False
-        self._reading_queue = False
-        self._read_again = False
+        #: The window's reader of the queue, while the page is shown.
+        self._reader: QueueReader | None = None
         #: A request waits for the queue's answer: every button of the queue is greyed.
         self._busy = False
         #: Parked here by `pages._confirm_and_cancel` once its question is answered Yes.
@@ -796,9 +793,6 @@ class ActiveProcessesPage(QWidget):
         )
         layout.addWidget(self._imports)
         layout.addStretch()
-        self._timer = QTimer(self)
-        self._timer.setInterval(QUEUE_POLL_S * 1000)
-        self._timer.timeout.connect(self._tick)
         self._sync_buttons()
         self.refresh()
 
@@ -833,36 +827,25 @@ class ActiveProcessesPage(QWidget):
 
     # -- reading ----------------------------------------------------------------------- #
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 — Qt's name
-        """Read the queue now and every :data:`QUEUE_POLL_S` seconds while shown."""
+        """Read the queue now, and go on reading it while shown."""
         super().showEvent(event)
-        self._timer.start()
-        self._tick()
+        self._reader = queue_reader(self)
+        self._reader.listen(
+            self, _read_the_queue, found=self._queue_read, failed=self._queue_unreadable
+        )
 
     def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802 — Qt's name
         """Hidden: nothing is read for a screen nobody sees."""
         super().hideEvent(event)
-        self._timer.stop()
+        if alive(self._reader):
+            self._reader.leave(self)
+        self._reader = None
 
-    def _tick(self) -> None:
-        self._read_queue(after_this_one=False)
-        self._sync_previews()
-
-    def _read_queue(self, *, after_this_one: bool = True) -> None:
-        """Read the queue's state, off the UI thread, unless the last read still runs.
-
-        ``after_this_one`` is what happens then: a read asked for because something was
-        just changed runs once the one in flight lands, since that one may have read the
-        queue before the change; the timer's read is skipped, and the next tick reads.
-        """
-        if self._reading_queue:
-            self._read_again = self._read_again or after_this_one
-            return
-        self._reading_queue = True
-        self._read_again = False
-        call = BackgroundCall(_read_the_queue, receiver=self)
-        call.done.connect(self._queue_read)
-        call.failed.connect(self._queue_unreadable)
-        call.start()
+    def _read_queue(self) -> None:
+        """Something in the queue was just changed: read it again. A page that is not
+        shown reads it when it is."""
+        if self._reader is not None:
+            self._reader.read_again()
 
     def _queue_read(self, read: tuple[QueueState, str | None]) -> None:
         """A reading landed: the line, the queue's cells of the rows it lists, the
@@ -876,7 +859,7 @@ class ActiveProcessesPage(QWidget):
         self._sync_buttons()
         self._after_a_read()
 
-    def _queue_unreadable(self, exc: BaseException) -> None:
+    def _queue_unreadable(self, exc: Exception) -> None:
         """The queue file could not be read: the line says so and its buttons are
         greyed. The rows stay, without the queue's say on them."""
         self._state = None
@@ -887,11 +870,9 @@ class ActiveProcessesPage(QWidget):
         self._after_a_read()
 
     def _after_a_read(self) -> None:
-        self._reading_queue = False
+        self._sync_previews()
         if not self._scanning and self._scanned not in (_UNREAD, self._signature):
             self.refresh()
-        if self._read_again:
-            self._read_queue()
 
     def _changed_by_the_queue(self, runs) -> list[active.ActiveRun]:
         """Those of ``runs`` whose entry, in the last reading, says something else of

@@ -57,6 +57,8 @@ from detail.gui import requirements  # noqa: E402
 from detail.gui import run_queue  # noqa: E402
 from detail.gui import workers  # noqa: E402
 from detail.gui.app import MainWindow  # noqa: E402
+from detail.gui.queue_reader import QUEUE_POLL_S  # noqa: E402
+from detail.gui.queue_reader import queue_reader  # noqa: E402
 from detail.gui.run_queue import QueueRunRow  # noqa: E402
 from detail.storage import experiment_lock  # noqa: E402
 from detail.storage import locations  # noqa: E402
@@ -66,6 +68,7 @@ from tests import lock_stand_in  # noqa: E402
 from tests import queue_files  # noqa: E402
 from tests import queue_stand_in  # noqa: E402
 from tests import waits  # noqa: E402
+from tests.gui import queue_reads  # noqa: E402
 from tests.gui.conftest import drain_busy_calls  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
 
@@ -223,7 +226,7 @@ def _show(qapp, page, size=(1100, 700)):
     row = page.findChild(QueueRunRow)
     assert row is not None, f"{type(page).__name__} has no line of the job queue"
     drain_until(qapp, lambda: row._read_once)
-    row._timer.stop()  # each test starts its own reads (`_read_again`)
+    queue_reads.stop_timer(row)  # each test starts its own reads (`_read_again`)
     return row
 
 
@@ -235,10 +238,8 @@ def _page(qapp, experiment, kind: str, run_id: str, *, size=(1100, 700), **more)
 
 
 def _read_again(qapp, row) -> None:
-    """One more read of the queue, as the row's timer starts it, landed."""
-    drain_until(qapp, lambda: not row._awaited)
-    row._read()
-    drain_until(qapp, lambda: not row._awaited)
+    """One more read of the queue, as the reader's timer starts it, landed."""
+    queue_reads.read_again(qapp, row)
     # What a rebuild of the page added is shown at the event loop's next turn.
     qapp.processEvents()
 
@@ -641,20 +642,20 @@ def test_the_read_stops_while_the_page_is_hidden(qapp, experiment, monkeypatch):
     qapp.processEvents()
     row = page.findChild(QueueRunRow)
     drain_until(qapp, lambda: row._read_once)
-    assert row._timer.isActive()
-    assert row._timer.interval() == run_queue.QUEUE_POLL_S * 1000 == 2000
+    timer = queue_reader(page)._timer
+    assert timer.isActive() and timer.interval() == QUEUE_POLL_S * 1000 == 2000
 
     page.hide()
     qapp.processEvents()
-    assert not row._timer.isActive()
-    drain_until(qapp, lambda: not row._awaited)
+    assert not timer.isActive()
+    queue_reads.wait(qapp, row)
     finds = _count_finds(monkeypatch)
 
     page.show()
     qapp.processEvents()
-    assert row._timer.isActive(), "the read did not start again with the page"
+    assert timer.isActive(), "the read did not start again with the page"
     drain_until(qapp, lambda: len(finds) == 1)
-    drain_until(qapp, lambda: not row._awaited)
+    queue_reads.wait(qapp, row)
     page.close()
 
 
@@ -670,10 +671,10 @@ def test_the_analysis_pages_row_follows_its_landing_page(qapp, experiment):
     row = page.findChild(QueueRunRow)
     assert row.parentWidget() is page._landing
     drain_until(qapp, lambda: row._read_once)
-    assert row._timer.isActive() and row.isVisibleTo(page)
+    assert queue_reader(page)._timer.isActive() and row.isVisibleTo(page)
     page.close()
     qapp.processEvents()
-    assert not row._timer.isActive()
+    assert not queue_reader(page)._timer.isActive()
 
 
 def test_a_queue_file_that_cannot_be_read_leaves_the_row_as_it_was(
@@ -685,7 +686,7 @@ def test_a_queue_file_that_cannot_be_read_leaves_the_row_as_it_was(
     assert _line(row) == WAITING_LINE
 
     queue_files.spoil_queue()
-    with caplog.at_level(logging.WARNING, logger=run_queue.__name__):
+    with caplog.at_level(logging.WARNING, logger=queue_reader.__module__):
         _read_again(qapp, row)
         _read_again(qapp, row)
 
@@ -696,7 +697,6 @@ def test_a_queue_file_that_cannot_be_read_leaves_the_row_as_it_was(
     assert _button(page, "Cancel run").isVisibleTo(page)
     said = [r for r in caplog.records if "could not read the job queue" in r.message]
     assert len(said) == 1, "one reason, logged once and not at every read"
-    assert "run run_014" in said[0].getMessage()
 
     # A reading that lands again and still says nothing has started hides it again.
     queue_files.write_queue([queue_files.listed(entry)])
@@ -834,7 +834,7 @@ def test_pause_and_resume_send_one_request_off_the_ui_thread(
     assert not row._pause.isEnabled() and not row._remove.isEnabled()
     assert row._pause.toolTip() == row._remove.toolTip() == run_queue.WAITING_FOR_QUEUE
     drain_busy_calls(qapp)
-    drain_until(qapp, lambda: not row._awaited)
+    queue_reads.wait(qapp, row)
     _read_again(qapp, row)
 
     assert [entry_id for _thread, entry_id in sent] == [listed["id"]]
@@ -880,7 +880,7 @@ def test_a_refusal_is_shown_in_a_box_titled_queue_with_its_message_alone(
     _spy(monkeypatch, "pause_entry", does=refuse)
     _button(row, "Pause").click()
     drain_busy_calls(qapp)
-    drain_until(qapp, lambda: not row._awaited)
+    queue_reads.wait(qapp, row)
 
     assert shown["critical"] == [("Queue", text)]
     # Refused, the row is as it was, with its buttons back.
@@ -951,9 +951,10 @@ def test_remove_of_a_new_run_asks_removes_and_leaves_the_page(
     assert shown["critical"] == []
     # The page is left: it is not told to read a record that is gone, and reads no more.
     assert changes == []
-    assert row.isHidden() and not row._timer.isActive()
-    row._read()
-    assert not row._awaited, "the row read again for a run that was removed"
+    assert row.isHidden() and not queue_reader(page)._timer.isActive()
+    page.hide()
+    page.show()
+    assert not queue_reads.reading(row), "the row read again for a run that was removed"
     page.close()
 
 
@@ -1018,7 +1019,7 @@ def test_declining_the_question_removes_nothing(qapp, experiment, monkeypatch):
     _button(row, "Remove from queue").click()
     drain_until(qapp, lambda: len(shown["question"]) == 1)
     drain_busy_calls(qapp)
-    drain_until(qapp, lambda: not row._awaited)
+    queue_reads.wait(qapp, row)
 
     assert sent == []
     assert _button(row, "Remove from queue").isEnabled()
@@ -1048,7 +1049,7 @@ def test_a_remove_that_is_refused_says_so_and_removes_nothing(
     _button(row, "Remove from queue").click()
     drain_until(qapp, lambda: len(shown["critical"]) == 1)
     drain_busy_calls(qapp)
-    drain_until(qapp, lambda: not row._awaited)
+    queue_reads.wait(qapp, row)
     _read_again(qapp, row)
 
     assert shown["critical"] == [("Queue", HAS_STARTED)]
@@ -1234,6 +1235,7 @@ def window(qapp, tmp_path, monkeypatch):
     made._status_timer.stop()
     yield made
     made._status_timer.stop()
+    queue_reads.stop_timer(made)
 
 
 @pytest.mark.parametrize("kind", KINDS)

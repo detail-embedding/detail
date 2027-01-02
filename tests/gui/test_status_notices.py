@@ -74,6 +74,8 @@ from detail.gui import requirements  # noqa: E402
 from detail.gui.app import MainWindow  # noqa: E402
 from detail.gui.status_color import warn_ink  # noqa: E402
 from detail.gui.status_notice import StatusNotice  # noqa: E402
+from detail.core.errors import StoredFormatError  # noqa: E402
+from detail.gui.queue_reader import queue_reader  # noqa: E402
 from detail.storage import experiment_lock  # noqa: E402
 from detail.storage import locations  # noqa: E402
 from tests import code_package  # noqa: E402
@@ -81,6 +83,7 @@ from tests import lock_stand_in as other  # noqa: E402
 from tests import queue_files  # noqa: E402
 from tests import queue_stand_in  # noqa: E402
 from tests import waits  # noqa: E402
+from tests.gui import queue_reads  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
 
 #: The sentence, typed here so a change of wording fails a test.
@@ -112,7 +115,8 @@ def package(tmp_path, monkeypatch):
 @pytest.fixture
 def window(qapp, tmp_path, monkeypatch, package):
     """The main window, after the status check it makes at its start has been answered.
-    Its timer is stopped: each test starts its own checks (:func:`_one_check`)."""
+    Its timers are stopped: each test starts its own checks (:func:`_one_check`) and its
+    own reads of the job queue (``queue_reads.read_again``)."""
     root = tmp_path / "experiments"
     root.mkdir()
     monkeypatch.setattr(locations, "experiments_root", lambda: root)
@@ -128,8 +132,11 @@ def window(qapp, tmp_path, monkeypatch, package):
     made._on_status_facts = counted
     made._answered = answered
     drain_until(qapp, lambda: len(answered) == 1)  # the check at the app's start
+    queue_reads.stop_timer(made)
+    queue_reads.wait(qapp, made)
     yield made
     made._status_timer.stop()
+    queue_reads.stop_timer(made)
 
 
 def _one_check(qapp, window) -> gui_app.StatusFacts:
@@ -332,7 +339,7 @@ def test_a_code_check_that_fails_is_logged_and_hides_no_other_fact(
     monkeypatch.setattr(codefiles, "code_changed", boom)
     with caplog.at_level(logging.ERROR):
         facts = gui_app._status_facts(experiment.dir)
-    assert facts == gui_app.StatusFacts(held=True, code_changed=None, queue_notice="")
+    assert facts == gui_app.StatusFacts(held=True, code_changed=None)
     assert "could not check Detail's code for a change" in caplog.text
 
 
@@ -707,9 +714,8 @@ def test_the_queues_notice_shows_within_one_check_of_a_restart(
 
     cut_off = [_cut_off(tmp_path, f"an_{n:02d}") for n in range(1, runs + 1)]
     queue_files.write_queue([*cut_off, _waiting(tmp_path, "an_09")])
-    facts = _one_check(qapp, window)
+    queue_reads.read_again(qapp, window)
 
-    assert facts.queue_notice == sentence
     assert window._queue_notice.text() == sentence
     assert window._code_notice.isHidden(), "the other notice is not this one's"
     # It reports; it closes nothing and opens nothing.
@@ -718,21 +724,19 @@ def test_the_queues_notice_shows_within_one_check_of_a_restart(
 
 def test_the_queues_notice_goes_when_no_run_is_cut_off(qapp, no_wake, window, tmp_path):
     queue_files.write_queue([_cut_off(tmp_path, "an_01")])
-    _one_check(qapp, window)
+    queue_reads.read_again(qapp, window)
     assert window._queue_notice.text() == ONE_CUT_OFF
 
     queue_files.write_queue([_waiting(tmp_path, "an_01")])  # it was resumed
-    facts = _one_check(qapp, window)
+    queue_reads.read_again(qapp, window)
 
-    assert facts.queue_notice == ""
     assert window._queue_notice.isHidden() and window._queue_notice.text() is None
 
 
 def test_a_users_own_pause_is_not_announced(qapp, no_wake, window, tmp_path):
     paused = _waiting(tmp_path, "an_01", paused=True, paused_reason="user")
     queue_files.write_queue([paused], paused=True, paused_reason="user")
-    facts = _one_check(qapp, window)
-    assert facts.queue_notice == ""
+    queue_reads.read_again(qapp, window)
     assert window._queue_notice.isHidden()
 
 
@@ -742,7 +746,7 @@ def test_the_queues_notice_says_that_the_queue_was_put_back(
     queue_files.write_queue(
         [_waiting(tmp_path, "an_01")], rebuilt_at="2026-12-30T10:00:00Z"
     )
-    _one_check(qapp, window)
+    queue_reads.read_again(qapp, window)
 
     text = window._queue_notice.text()
     assert text == api_queue.Queue.local().rebuilt_notice()
@@ -755,7 +759,7 @@ def test_both_at_once_the_restart_is_said_first_then_the_put_back(
     queue_files.write_queue(
         [_cut_off(tmp_path, "an_01")], rebuilt_at="2026-12-30T10:00:00Z"
     )
-    _one_check(qapp, window)
+    queue_reads.read_again(qapp, window)
 
     text = window._queue_notice.text()
     assert text.startswith(f"{ONE_CUT_OFF} {PUT_BACK_START}")
@@ -771,7 +775,7 @@ def test_the_queues_notice_leads_to_active_processes(
     if experiment_open:
         _open_experiment(window, tmp_path)
     queue_files.write_queue([_cut_off(tmp_path, "an_01")])
-    _one_check(qapp, window)
+    queue_reads.read_again(qapp, window)
     window.show()
     assert window._mode != "runs"
 
@@ -786,16 +790,28 @@ def test_the_queues_notice_leads_to_active_processes(
     # The page says it itself, in its table. Still true, so still said anywhere else, and
     # a check made on this page does not bring it back here.
     assert window._queue_notice.isHidden()
-    _one_check(qapp, window)
+    queue_reads.read_again(qapp, window)
     assert window._queue_notice.isHidden()
     window._switch_mode("config")
     assert window._queue_notice.text() == ONE_CUT_OFF
 
 
-def test_status_facts_reads_the_queue_fact(package, tmp_path):
-    assert gui_app._status_facts(None).queue_notice == ""  # no queue file yet
+def test_the_queues_notice_is_read_from_its_file(package, tmp_path):
+    assert gui_app._queue_notice() == ""  # no queue file yet
     queue_files.write_queue([_cut_off(tmp_path, "an_01"), _cut_off(tmp_path, "an_02")])
-    assert gui_app._status_facts(None).queue_notice == TWO_CUT_OFF
+    assert gui_app._queue_notice() == TWO_CUT_OFF
+
+
+def test_the_strip_is_read_for_every_ten_seconds_and_no_longer_once_the_window_closes(
+    qapp, window
+):
+    timer = queue_reader(window)._timer
+    queue_reader(window).leave(window)
+    assert not timer.isActive(), "something else of the window listens"
+    window._listen_to_the_queue()
+    assert timer.isActive() and timer.interval() == gui_app.STATUS_CHECK_S * 1000
+    assert window.close()
+    assert not timer.isActive()
 
 
 def _raises(error):
@@ -805,29 +821,13 @@ def _raises(error):
     return call
 
 
-@pytest.mark.parametrize(
-    "how", ["a read that raises", "a queue file that cannot be read"]
-)
-def test_a_queue_read_that_fails_is_logged_and_hides_no_other_fact(
-    package, tmp_path, monkeypatch, caplog, how
-):
-    experiment = Experiment.create("study", tmp_path)
-    if how == "a read that raises":
-        queue_files.write_queue([_cut_off(tmp_path, "an_01")])
-        monkeypatch.setattr(
-            gui_app.Queue, "restart_notice", _raises(OSError("the drive went away"))
-        )
-    else:
-        # Each sentence of the API answers None for such a file, as for a queue with
-        # nothing to say. The fact must still say that nothing could be read.
-        queue_files.spoil_queue()
-        assert api_queue.Queue.local().restart_notice() is None
-    with caplog.at_level(logging.ERROR):
-        facts = gui_app._status_facts(experiment.dir)
-    assert facts == gui_app.StatusFacts(
-        held=True, code_changed=False, queue_notice=None
-    )
-    assert "could not read the job queue for its notice" in caplog.text
+def test_a_queue_file_that_cannot_be_read_is_a_failed_read_not_an_empty_notice():
+    """Each sentence of the API answers None for such a file, as for a queue with
+    nothing to say. The read must still say that nothing could be read."""
+    queue_files.spoil_queue()
+    assert api_queue.Queue.local().restart_notice() is None
+    with pytest.raises(StoredFormatError):
+        gui_app._queue_notice()
 
 
 def test_a_computer_with_no_id_has_no_queue_and_nothing_to_say(
@@ -842,29 +842,26 @@ def test_a_computer_with_no_id_has_no_queue_and_nothing_to_say(
         _raises(experiment_lock.ComputerIdError("this computer has no id")),
     )
     with caplog.at_level(logging.WARNING):
-        facts = gui_app._status_facts(None)
-    assert facts.queue_notice == ""
+        assert gui_app._queue_notice() == ""
     assert "job queue" not in caplog.text
 
 
 @pytest.mark.parametrize("showing", [False, True], ids=["hidden", "showing"])
-def test_a_check_that_could_not_read_the_queue_leaves_its_notice_as_it_is(
-    qapp, no_wake, window, tmp_path, showing
+def test_a_read_that_fails_leaves_the_queues_notice_as_it_is(
+    qapp, no_wake, window, tmp_path, showing, caplog
 ):
     if showing:
         queue_files.write_queue([_cut_off(tmp_path, "an_01")])
-        _one_check(qapp, window)
+        queue_reads.read_again(qapp, window)
     said = ONE_CUT_OFF if showing else None
     assert window._queue_notice.text() == said
 
     queue_files.spoil_queue()
-    facts = _one_check(qapp, window)
+    with caplog.at_level(logging.WARNING):
+        queue_reads.read_again(qapp, window)
 
-    assert facts.queue_notice is None
     assert window._queue_notice.text() == said
-    # The same answer by hand, with no experiment open: nothing read, nothing changed.
-    window._on_status_facts(None, gui_app.StatusFacts(held=None, code_changed=None))
-    assert window._queue_notice.text() == said
+    assert "could not read the job queue" in caplog.text
 
 
 def test_both_notices_and_the_import_bar_fit_at_1440_by_810(
@@ -882,6 +879,7 @@ def test_both_notices_and_the_import_bar_fit_at_1440_by_810(
         rebuilt_at="2026-12-30T10:00:00Z",
     )
     _one_check(qapp, window)
+    queue_reads.read_again(qapp, window)
     window._import_bar.setValue(400)
     window._import_bar.show()
     window.statusBar().showMessage("Importing cam_a (1/2) — Copying")

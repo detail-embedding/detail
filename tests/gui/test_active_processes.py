@@ -85,11 +85,13 @@ from detail.gui.active_processes import (  # noqa: E402
     QueueSettingsDialog,
 )
 from detail.gui.app import _quit_message  # noqa: E402
+from detail.gui.queue_reader import queue_reader  # noqa: E402
 from detail.storage import experiment_lock  # noqa: E402
 from detail.storage import queue_store  # noqa: E402
 from detail.storage import recording as recording_store  # noqa: E402
 from detail.storage import runs as runs_store  # noqa: E402
 from tests import queue_files  # noqa: E402
+from tests.gui import queue_reads  # noqa: E402
 from tests.gui import queue_rows  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
 
@@ -809,7 +811,7 @@ def _settled(page) -> bool:
     it was last read."""
     unread = active_processes._UNREAD
     return (
-        not (page._scanning or page._reading_queue or page._busy)
+        not (page._scanning or queue_reads.reading(page) or page._busy)
         and page._signature is not unread
         and page._scanned is not unread
         and page._scanned == page._signature
@@ -820,14 +822,20 @@ def _settle(qapp, page) -> None:
     drain_until(qapp, lambda: _settled(page))
 
 
+def _read_again(qapp, page) -> None:
+    """One more read of the queue, with the scan it may start."""
+    queue_reads.read_again(qapp, page)
+    _settle(qapp, page)
+
+
 def _shown(qapp, **kwargs) -> ActiveProcessesPage:
     """The page as the shell shows it, read once, with its timer stopped: a test asks
-    for the next reading itself (`page._tick()`), so none lands in the middle of one."""
+    for the next reading itself (`_read_again`), so none lands in the middle of one."""
     page = ActiveProcessesPage(on_open=lambda _run: None, **kwargs)
     page.resize(1400, 760)
     page.show()
     _settle(qapp, page)
-    page._timer.stop()
+    queue_reads.stop_timer(page)
     return page
 
 
@@ -1459,8 +1467,7 @@ def test_pause_queue_and_resume_queue_are_one_button_by_the_users_pause(
     _click(qapp, page, page._bar.pause)
 
     queue.write(paused=True, paused_reason="user")
-    page._tick()
-    _settle(qapp, page)
+    _read_again(qapp, page)
     assert page._bar.pause.text() == "Resume queue"
     assert page._bar.headline() == "Queue paused"
     _click(qapp, page, page._bar.pause)
@@ -1474,8 +1481,7 @@ def test_resume_cut_off_runs_is_shown_only_while_a_run_is_cut_off(qapp, queue):
     assert page._bar.resume_cut_off.isVisibleTo(page)
 
     queue.write(queue.entries[:4])
-    page._tick()
-    _settle(qapp, page)
+    _read_again(qapp, page)
     assert not page._bar.resume_cut_off.isVisibleTo(page)
     assert page._bar.headline() == "Queue running"
 
@@ -1513,8 +1519,7 @@ def test_the_queue_put_back_text_is_shown_under_the_line_while_it_applies(qapp, 
 
     scheduler = {"pid": 1, "create_time": 1.0, "started_at": "2026-12-15T09:40:00Z"}
     queue.write(scheduler=scheduler, rebuilt_at="2026-12-15T09:39:10Z")
-    page._tick()
-    _settle(qapp, page)
+    _read_again(qapp, page)
 
     said = Queue.local().rebuilt_notice()
     assert said.startswith(
@@ -1543,8 +1548,7 @@ def test_a_queue_file_that_cannot_be_read_says_so_and_greys_the_lines_buttons(
 
     # Readable again: the line is the headline, in its own colour, and the buttons work.
     queue.write()
-    page._tick()
-    _settle(qapp, page)
+    _read_again(qapp, page)
     assert page._bar.headline() == "Queue running"
     assert page._bar.pause.isEnabled() and page._bar.pause.toolTip() == ""
     assert page._bar._headline.palette() == page._bar._plain
@@ -1560,26 +1564,29 @@ def test_the_queue_is_read_every_two_seconds_only_while_the_page_is_shown(
         active_processes, "_read_the_queue", lambda: reads.append(1) or read()
     )
     page = ActiveProcessesPage(on_open=None)
-    assert not page._timer.isActive(), "a page nobody has shown reads no queue"
+    timer = queue_reader(page)._timer
+    assert not timer.isActive(), "a page nobody has shown reads no queue"
     assert reads == []
-    assert active_processes.QUEUE_POLL_S == 2
-    assert page._timer.interval() == 2000
 
     page.show()
-    assert page._timer.isActive()
+    assert timer.isActive() and timer.interval() == 2000
     _settle(qapp, page)
     assert reads, "shown: read at once, not two seconds later"
 
-    page.hide()
-    assert not page._timer.isActive()
-    _settle(qapp, page)
-    before = len(reads)
     # The timer's own tick is what reads, each time it fires.
-    page._timer.timeout.emit()
+    before = len(reads)
+    timer.timeout.emit()
     _settle(qapp, page)
     assert len(reads) == before + 1
+
+    page.hide()
+    assert not timer.isActive()
+    timer.timeout.emit()
+    _settle(qapp, page)
+    assert len(reads) == before + 1, "a hidden page reads no queue"
     page.show()
-    assert page._timer.isActive()
+    assert timer.isActive()
+    _settle(qapp, page)
 
 
 def test_a_tick_starts_no_read_while_the_last_one_still_runs(qapp, queue, monkeypatch):
@@ -1592,13 +1599,17 @@ def test_a_tick_starts_no_read_while_the_last_one_still_runs(qapp, queue, monkey
         assert gate.wait(30)
         return read()
 
-    page = _shown(qapp)
     monkeypatch.setattr(active_processes, "_read_the_queue", slow)
+    gate.set()
+    page = _shown(qapp)
+    gate.clear()
+    entered.clear()
+    reads.clear()
     try:
-        page._tick()
+        queue_reader(page)._tick()
         drain_until(qapp, entered.is_set)
-        page._tick()
-        page._tick()
+        queue_reader(page)._tick()
+        queue_reader(page)._tick()
     finally:
         gate.set()
     _settle(qapp, page)
@@ -1619,8 +1630,7 @@ def test_a_refill_keeps_the_selected_row_selected(qapp, queue):
     queue.write(
         [queue.busy_gpu, queue.running, queue.waiting, queue.paused, queue.cut_off]
     )
-    page._tick()
-    _settle(qapp, page)
+    _read_again(qapp, page)
     assert _run_ids(page)[:2] == ["run_004", "run_021"]
     assert page._runs.selected().run_id == "run_004"
     assert not page._move_up.isEnabled()
@@ -1634,8 +1644,7 @@ def test_a_selected_run_stays_selected_when_it_leaves_the_queue(qapp, queue):
 
     queue_rows.write_run(queue.open_field, "run_021", "failed")
     queue.write(queue.entries[1:])
-    page._tick()
-    _settle(qapp, page)
+    _read_again(qapp, page)
 
     assert page._runs.selected().run_id == "run_021"
     assert _cells(page)[-2][:5] == ["", "open_field", "detection", "run_021", "failed"]
@@ -1663,8 +1672,7 @@ def test_a_reading_writes_the_queues_cells_into_the_rows_where_they_are(
     )
     running["id"] = queue.running["id"]
     queue.write([running, *queue.entries[1:]])
-    page._tick()
-    _settle(qapp, page)
+    _read_again(qapp, page)
 
     assert _cells(page)[0][4:6] == ["detection · 15 of 50", "0, 1"]
     assert scans == [] and removed == []
@@ -1682,8 +1690,7 @@ def test_a_change_in_the_entries_runs_the_record_scan_again(qapp, queue, monkeyp
         active, "list_active", lambda **kw: scans.append(1) or listing(**kw)
     )
 
-    page._tick()
-    _settle(qapp, page)
+    _read_again(qapp, page)
     assert scans == [], "nothing changed: the records were scanned again anyway"
 
     # The running run finished, and the first waiting one started.
@@ -1698,8 +1705,7 @@ def test_a_change_in_the_entries_runs_the_record_scan_again(qapp, queue, monkeyp
         pieces={"recording_001": {"state": "running", "gpus": [0]}},
     )
     queue.write([started, *queue.entries[2:]])
-    page._tick()
-    _settle(qapp, page)
+    _read_again(qapp, page)
 
     assert scans == [1]
     assert _run_ids(page) == ["run_022", "run_004", "run_005", "run_019", "run_017"]
@@ -1834,13 +1840,28 @@ def test_the_preview_builds_are_one_row_of_imports_that_opens_nothing(qapp):
     page._imports.view.doubleClicked.emit(model.index(1, 0))
     assert opened == []
 
-    # The count moves with the builds, at the page's own tick; the row goes when they end.
+    # The count moves with the builds, at each read of the queue; the row goes when they
+    # end.
     counts["now"] = ("open_field", 3, 5)
-    page._tick()
+    page._sync_previews()
     assert _cells(page, page._imports)[1][3] == "building previews · 3 of 5"
     counts["now"] = None
-    page._tick()
+    page._sync_previews()
     assert len(_cells(page, page._imports)) == 1
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["read", "unreadable"])
+def test_the_preview_builds_row_follows_each_read_of_the_queue(qapp, queue, readable):
+    """Also while the queue's file cannot be read: the builds are not the queue's."""
+    counts = {"now": ("open_field", 2, 5)}
+    page = _shown(qapp, preview_counts=lambda: counts["now"])
+    assert _cells(page, page._imports)[-1][3] == "building previews · 2 of 5"
+    if not readable:
+        queue_files.spoil_queue()
+        _read_again(qapp, page)
+    counts["now"] = ("open_field", 3, 5)
+    _read_again(qapp, page)
+    assert _cells(page, page._imports)[-1][3] == "building previews · 3 of 5"
 
 
 def test_the_preview_row_alone_invites_no_double_click(qapp):
@@ -1997,7 +2018,7 @@ def test_the_queues_screen_fits_a_laptop_window_with_a_full_queue(
     window._switch_mode("runs")
     page = window.findChild(ActiveProcessesPage)
     _settle(qapp, page)
-    page._timer.stop()
+    queue_reads.stop_timer(page)
     _select(qapp, page, "run_004")
     qapp.processEvents()
 
@@ -2017,8 +2038,8 @@ def test_the_queues_screen_fits_a_laptop_window_with_a_full_queue(
     if _RENDER_DIR:
         window.grab().save(str(pathlib.Path(_RENDER_DIR) / "active_processes_full.png"))
         queue_files.spoil_queue()
-        page._tick()
-        drain_until(qapp, lambda: page._state is None and not page._reading_queue)
+        queue_reads.read_again(qapp, page)
+        drain_until(qapp, lambda: page._state is None)
         qapp.processEvents()
         window.grab().save(
             str(pathlib.Path(_RENDER_DIR) / "active_processes_unreadable.png")

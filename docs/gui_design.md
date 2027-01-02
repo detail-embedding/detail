@@ -1286,25 +1286,36 @@ are `_EXPERIMENT_NODE_KINDS` and `_EXPERIMENT_ITEM_KINDS`.
 
 **The status check.** One `QTimer` every `STATUS_CHECK_S` (10 s), and once at start. Each tick
 runs `_status_facts` in a `BackgroundCall`, unless the last is still running. `StatusFacts` is
-Qt-free and holds three facts, each read through its own API in its own `try`, so one that
+Qt-free and holds two facts, each read through its own API in its own `try`, so one that
 cannot be read stays `None`, is logged, and hides no other: `held` (the active experiment's
-hold), `code_changed` (Detail's code differs from what this app started with) and
-`queue_notice` (below). Later facts join that class and that timer, never a second timer.
+hold) and `code_changed` (Detail's code differs from what this app started with). Later facts
+join that class and that timer, never a second timer.
 
-**The queue's notice.** `queue_notice` is what the job queue of this computer has to say:
+**The one reader of the job queue** (`gui/queue_reader.py`). Three places show the queue:
+the queue's notice (below), Active processes (4.18) and a run's page (4.19). Each calls
+`queue_reader(widget).listen(...)` with what it reads and what to do with the answer or the
+failure, and `leave` when it is hidden. The window's `QueueReader` is a child of the window and
+does the rest: one read at a time in a `BackgroundCall`, each place's part in turn; one timer,
+every `QUEUE_POLL_S` (2 s) while a page that shows the queue is on screen, every
+`STATUS_CHECK_S` (10 s) for the notice alone, and stopped with no listener. `read_again`, asked
+after a change, drops the read that was running when it lands and starts another, so no place is
+told what held before the change. A failed read is told once to the place it was for, and logged
+once for each reason. No other file under `detail/gui/` may read the queue on a timer
+(`tests/gui/test_one_queue_reader.py`).
+
+**The queue's notice** is what the job queue of this computer has to say:
 `Queue.restart_notice()` while a restart has paused entries, then `Queue.rebuilt_notice()`
 while the queue's file was put back, joined by a space when both hold (`app._queue_notice`);
-`""` when the queue was read and has nothing to say; `None` when it could not be read. It is
-shown by a second `StatusNotice` (`gui/status_notice.py`), built with the route text
-`Show Active processes →`, in the strip under the top buttons (not on Active processes, which
-says the same itself), after the code notice
-(*Detail was updated*) and before the export notice. Its `routed` signal switches to Active
-processes (`_switch_mode("runs")`). A strip of the window, not the status bar: at the bottom
-right corner nobody saw such a line (the module's docstring). Like the code fact it is about
-the computer, not about an experiment, so `_on_status_facts` acts on it before its return
-for "no experiment open". With `""` the notice hides; with `None` (a read that failed) it
-stays as it was. A user's own pause is not announced. A computer whose id cannot be read has
-no queue folder and nothing queued: that reads as `""`, and is not logged at every check.
+`""` when the queue was read and has nothing to say. It is shown by a second `StatusNotice`
+(`gui/status_notice.py`), built with the route text `Show Active processes →`, in the strip
+under the top buttons (not on Active processes, which says the same itself), after the code
+notice (*Detail was updated*) and before the export notice. Its `routed` signal switches to
+Active processes (`_switch_mode("runs")`). A strip of the window, not the status bar: at the
+bottom right corner nobody saw such a line (the module's docstring). Like the code fact it is
+about the computer, not about an experiment, and it is read with none open too. With `""` the
+notice hides; after a read that failed it stays as it was. A user's own pause is not announced.
+A computer whose id cannot be read has no queue folder and nothing queued: that reads as `""`,
+and is not logged at every check.
 
 `held is False` for the experiment still active calls `_on_lock_lost`, which
 checks with `Experiment.lock_holder` that another computer really has it (no lock, this
@@ -1653,19 +1664,19 @@ Imports …        (and one row for the open experiment's preview builds)
   `configs/queue.py::QueueSettings.cpu_slots` with `_pydantic_form.field_widget`, so its
   label, bounds and help are the model's. It opens on `QueueState.cpu_slots`; OK sends
   `Queue.set_cpu_slots(n)` through `run_busy`, and the window is held open until the answer.
-- **Two reads, both off the UI thread.** While the page is shown (`showEvent` /
-  `hideEvent`) a `QTimer` every `QUEUE_POLL_S` (2 s) starts a
-  `BackgroundCall(_read_the_queue, receiver=self)`, unless the last still runs. Its answer
-  updates the line, the order, status and GPU cells of the rows in the queue, where they
-  are, and the buttons. The record scan (`api.active.list_active`) runs again only when the
-  entries, their order or their states differ from what the last scan saw (`_signature`).
+- **Two reads, both off the UI thread.** While the page is shown (`showEvent` / `hideEvent`) it
+  listens to the one reader of the queue (4.1a) with `_read_the_queue`. Its answer updates the
+  line, the order, status and GPU cells of the rows in the queue, where they are, and the
+  buttons. The record scan (`api.active.list_active`) runs again only when the entries, their
+  order or their states differ from what the last scan saw (`_signature`).
 - **A row's identity is its queue entry**, or `(kind, experiment_dir, run_id)` when the
   queue does not list it (`_row_key`), never its place in the list: the selection and the
   scroll survive a refill.
 - **Preview builds are listed.** While the open experiment's preview queue builds, the
   Imports section has one more row that opens nothing: the experiment in its experiment
   cell and `building previews · {k} of {n}` in its status cell. The page takes the counts
-  as a callable from the shell (`PreviewQueue.counts`), so it reads no file for the row.
+  as a callable from the shell (`PreviewQueue.counts`), so it reads no file for the row, and
+  asks for them at each answer of the queue's reader.
 
 ### 4.19 A run's page while the run waits *(`gui/run_queue.py::QueueRunRow`)*
 - **Purpose:** say why a run waits and where it is in the queue, on the run's own page, and
@@ -1700,11 +1711,11 @@ Imports …        (and one row for the open experiment's preview builds)
   Remove from queue is the same wish, and it is on the line above. Only the app does this:
   the API and the command line still cancel a run that has not started. For an entry a
   restart cut off they show.
-- **Reading:** the row reads no file when it is built. While the page that holds it is
-  shown, a `QTimer` every `QUEUE_POLL_S` starts one `Queue.find` in a `BackgroundCall`,
-  unless the last still runs. When the entry starts, changes or leaves, `changed` makes the
-  page read its record again and attach its live progress (`run_queue.ATTACH_ACTIVE`). A read
-  that fails leaves the row as it was and is logged once for each reason.
+- **Reading:** the row reads no file when it is built. While the page that holds it is shown,
+  it listens to the one reader of the queue (4.1a) with `Queue.find`. When the entry starts,
+  changes or leaves, `changed` makes the page read its record again and attach its live
+  progress (`run_queue.ATTACH_ACTIVE`). A read that fails leaves the row as it was, and shows
+  the page's own cancel again.
 
 ### 4.20 Out of GPU memory in an interactive tool *(modal; `gui/gpu_memory.py::GpuMemoryDialog`)*
 - **Purpose:** an interactive tool is not queued, so its model can fail to fit on a GPU a
@@ -1828,6 +1839,7 @@ detail/gui/
 ├── result_views.py      # ResultView / MultiViewWorkspace — an analysis run's cards and views
 ├── active_processes.py  # the Active processes banner mode: the job queue's screen (4.18)
 ├── run_queue.py         # QueueRunRow: a run's page while the run waits (4.19)
+├── queue_reader.py      # QueueReader: the one reader of the job queue, for the three places that show it
 ├── gpu_memory.py        # GpuMemoryDialog: an interactive tool ran out of GPU memory (4.20)
 ├── status_notice.py     # one line of news under the top buttons: Detail updated, the queue
 ├── import_queue.py      # the non-blocking recording-import queue (§1.3)

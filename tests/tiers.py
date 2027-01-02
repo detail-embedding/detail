@@ -195,6 +195,7 @@ FILE_TIER = {
     "tests/test_docs_access.py": "slow",
     # --- lives under tests/gui but never builds a widget ---------------------------- #
     "tests/gui/test_ui_thread_blocking.py": "unit",
+    "tests/gui/test_one_queue_reader.py": "unit",
     "tests/gui/test_launch_refusals.py": "unit",
     "tests/gui/test_advanced_rebuild.py": "unit",
     "tests/gui/test_cuda_doctor.py": "unit",
@@ -371,6 +372,8 @@ GUARD_FILES = frozenset(
         # catches `LAUNCH_REFUSALS` and shows them through `show_refusal` (#192).
         "tests/gui/test_launch_refusals.py",
         "tests/gui/test_ui_thread_blocking.py",
+        # The app reads the job queue on one timer, its reader's.
+        "tests/gui/test_one_queue_reader.py",
         "tests/gui/test_advanced_rebuild.py",
         "tests/gui/test_frame_panes.py",
         "tests/gui/test_nav_dispatch.py",

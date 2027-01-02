@@ -73,6 +73,10 @@ DROPS_ITS_FAILURE = {
         "leaves it None, no part of the screen waits on the answer, and it is asked again "
         "ten seconds later"
     ),
+    "queue_reader.py::QueueReader._read_now": (
+        "the read of the job queue: `_read_each` catches each place's own failure and hands "
+        "it over with the answers, and the reader tells that place"
+    ),
     "arena.py::SceneGeometryDialog.__init__": (
         "the time beside the frame number; the row shows no time rather than a guessed one, "
         "and nothing in the dialog waits on it"
