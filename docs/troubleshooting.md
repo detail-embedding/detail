@@ -179,7 +179,7 @@ The line goes away by itself once the queue has finished its work.
 
 Starting a run says `The queue on this computer is run by an older Detail that is still finishing its work, and it cannot do this. Try again when that work is done.` You updated Detail while runs were going, and the queue's background process is still the one the older Detail started. When the runs that were going before the update are done, that process stops. Start the run again then.
 
-If you went back to an older Detail after the newer one had put runs in the queue, the older one starts no run until those are done. Update Detail again, and let them finish or cancel them.
+If you went back to an older Detail after a newer one had put runs in the queue that the older one does not know, the older one starts no run until those are done. (A Detail older than v1.4.0 has no queue: it starts its runs at once, beside the queue's.) Update Detail again, and let them finish or cancel them.
 
 ## A tool ran out of GPU memory {#tool-out-of-gpu-memory}
 

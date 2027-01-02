@@ -4238,7 +4238,10 @@ def process_status(run_id: str, experiment_dir: Path) -> None:
     click.echo(f"  module: {record.get('module_id')}")
     click.echo(f"  status: {record.get('status')}{_waiting_note(proj, record)}")
     for sid, info in (record.get("per_recording") or {}).items():
-        click.echo(f"  {sid}: run={info.get('run_id')} status={info.get('status')}")
+        why = f" ({info['error']})" if info.get("error") else ""
+        click.echo(
+            f"  {sid}: run={info.get('run_id')} status={info.get('status')}{why}"
+        )
     from detail.storage import unreadable_items
 
     for entry in unreadable_items.run_file_entries(proj.dir, "run", run_id, record):
@@ -4346,10 +4349,17 @@ def _queue_entry(entry: str, experiment_dir: Path | None) -> api_queue.QueueEntr
 
     Raises:
         QueueError: the queue lists no such run or entry: ``{entry} is not in the
-            queue.``
+            queue.`` Or ``entry`` is a run id and no experiment was given.
     """
     queue = api_queue.Queue.local()
     if experiment_dir is None:
+        named = [each.id for each in queue.state().entries if each.run_id == entry]
+        if named:
+            # Not "is not in the queue": it is, and would run.
+            raise QueueError(
+                f"{entry} is a run's id, and each experiment has its own. Add "
+                f"--experiment <folder>, or use the queue's id: {' or '.join(named)}."
+            )
         return queue.entry(entry)
     for kind in api_queue.STEP_KINDS:
         found = queue.find(experiment_dir, kind, entry)

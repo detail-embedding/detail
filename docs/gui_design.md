@@ -1332,8 +1332,8 @@ export window read through a bare `Experiment(dir)` and take nothing.
 and module-level. `waiting` is `api.active.waiting_ids(experiment)`: those of the open
 experiment's active runs that wait in the job queue, imports left out. Nothing of them runs,
 so they are counted in a line of their own (`_waiting_line`: `1 run is waiting in the queue.
-It starts when a GPU is free, with Detail closed.`, or `{n} runs are waiting in the queue.
-They start when a GPU is free, with Detail closed.`) and in no other sentence. **Leave
+It starts by itself with Detail closed, unless it or the queue is paused.`, or `{n} runs are waiting in the queue.
+They start by themselves with Detail closed, unless they or the queue are paused.`) and in no other sentence. **Leave
 running & quit** leaves them in the queue; **Cancel runs & quit** cancels them with the rest,
 through each kind's cancel, which tells the queue first.
 

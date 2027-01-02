@@ -1017,8 +1017,8 @@ def write_launch_env(entry_id: str) -> Path:
     this process but those no process inherits (``local.inheritable_env``: the run's own
     variables, and a ``CUDA_VISIBLE_DEVICES`` that was this process's grant of GPUs, never
     one the user set), less those whose names say they hold a secret
-    (``local.without_secrets``), so a token is never written to disk. What is left is
-    still the user's own (private paths and names), so the file is written with mode
+    (``local.without_secrets``). A secret under a name that does not say so is kept: what
+    is left is the user's own (private paths and names), so the file is written with mode
     ``0o600``.
 
     Returns:

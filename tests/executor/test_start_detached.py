@@ -410,6 +410,7 @@ def test_what_a_process_may_inherit_of_an_environment(held, passed_on):
 
 _SECRET_NAMES = [
     "DETAIL_HF_TOKEN",
+    "GITHUB_PAT",
     "HF_TOKEN",
     "GITHUB_TOKEN",
     "AWS_SECRET_ACCESS_KEY",

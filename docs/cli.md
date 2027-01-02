@@ -2529,7 +2529,9 @@ file holds an absolute path (a home folder such as `/home/…` or `/Users/…`, 
 drive such as `D:\`), since that path would not exist on the other machine; if one
 does, it stops and names the file, the line and the path. Text you wrote is not
 checked: your metadata table, a description, a note, or a recorded error message can
-mention any folder. The archive does not hold the name of the account that made it. It is
+mention any folder. The archive's list of files does not name the account
+that made it. A file inside still can: a model you trained (`best.pt`, `last.pt`) and a
+run's log hold the paths of the computer they were made on. The archive is
 written as `<out>.partial` and
 renamed when it is complete, so a stopped export never leaves a file that looks
 finished. A video-excluded import is

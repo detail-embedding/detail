@@ -468,7 +468,7 @@ SECRET_NAME_SUBSTRINGS = (
 #: What says so only as a whole part of the upper-cased name, split on ``_``:
 #: ``HF_TOKEN``, ``SSH_PRIVATE_KEY`` and ``MYSQL_PWD``, and neither
 #: ``TOKENIZERS_PARALLELISM`` nor ``MONKEY_PATH`` nor ``KEYBOARD_LAYOUT``.
-SECRET_NAME_PARTS = frozenset({"TOKEN", "KEY", "PWD"})
+SECRET_NAME_PARTS = frozenset({"TOKEN", "KEY", "PWD", "PAT"})
 #: The names that hold no secret though the rule above would say so: the shell's
 #: working folder, and the one before it.
 SHELL_FOLDER_NAMES = frozenset({"PWD", "OLDPWD"})

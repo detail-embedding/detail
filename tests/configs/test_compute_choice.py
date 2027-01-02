@@ -114,7 +114,7 @@ def test_the_help_texts_are_the_ones_the_surfaces_will_show():
     )
     assert fields["gpus"].description == (
         "Which GPUs this run may use: any free GPU, or the GPU numbers listed, as "
-        "`nvidia-smi` and `detail doctor` show them. The run waits until one is free. "
+        "`nvidia-smi` and `detail doctor` show them. A queued run waits until one is free. "
         "Only for cuda."
     )
     assert set(fields) == {"backend", "gpus"}

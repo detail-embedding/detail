@@ -31,6 +31,7 @@ from detail.core.dataclasses import ProcessingProgress
 from detail.core.dataclasses import TrainingProgressEvent
 from detail.executor.runners import import_runner_modules
 from detail.storage import queue_store
+from detail.storage import runs as runs_store
 from tests import queue_files
 from tests import queue_stand_in
 
@@ -539,6 +540,18 @@ def test_process_status_shows_a_pending_run_with_the_queues_waiting_text(
     assert "  status: pending (waiting for a GPU)\n" in waiting
     finished = _process("status", "run_001", "--experiment", experiment_dir)
     assert "  status: complete\n" in finished
+
+
+def test_process_status_says_why_a_recording_failed(a_waiting_and_a_finished_run):
+    """After ``--no-wait`` no command that is still there says it."""
+    experiment_dir = a_waiting_and_a_finished_run
+    record = runs_store.read_run(experiment_dir, "run_001")
+    record["per_recording"] = {
+        "recording_001": {"run_id": "det_01", "status": "failed", "error": "no video"}
+    }
+    runs_store.write_run(experiment_dir, "run_001", record)
+    shown = _process("status", "run_001", "--experiment", experiment_dir)
+    assert "  recording_001: run=det_01 status=failed (no video)\n" in shown
 
 
 def test_a_pending_run_the_queue_does_not_list_is_shown_as_it_was(

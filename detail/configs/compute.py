@@ -28,7 +28,7 @@ class ComputeChoice(BaseModel):
     gpus: Literal["any"] | list[Annotated[int, Field(ge=0)]] = Field(
         "any",
         description="Which GPUs this run may use: any free GPU, or the GPU numbers listed, "
-        "as `nvidia-smi` and `detail doctor` show them. The run waits until one is free. "
+        "as `nvidia-smi` and `detail doctor` show them. A queued run waits until one is free. "
         "Only for cuda.",
         json_schema_extra={"label": "GPUs", "advanced": True},
     )

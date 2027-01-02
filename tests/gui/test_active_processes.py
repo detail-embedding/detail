@@ -223,10 +223,8 @@ def test_the_quit_dialog_offers_to_leave_running_only_what_survives(qapp, monkey
 # "keep running in the background", it is a sentence about an outcome the code does not produce.
 # So the waiting runs have a line of their own, and are counted in no other sentence.
 
-ONE_WAITING = (
-    "1 run is waiting in the queue. It starts when a GPU is free, with Detail closed."
-)
-THREE_WAITING = "3 runs are waiting in the queue. They start when a GPU is free, with Detail closed."
+ONE_WAITING = "1 run is waiting in the queue. It starts by itself with Detail closed, unless it or the queue is paused."
+THREE_WAITING = "3 runs are waiting in the queue. They start by themselves with Detail closed, unless they or the queue are paused."
 TWO_RUNNING = (
     "2 run(s) are still in progress. They keep running in the background if you quit "
     "without cancelling them."

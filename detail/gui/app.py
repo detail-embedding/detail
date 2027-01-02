@@ -234,12 +234,12 @@ def _waiting_line(count: int) -> str:
     (``DESIGN_PLAN.md`` §6 *Restarts, the scheduler stopping, the app closing*)."""
     if count == 1:
         return (
-            "1 run is waiting in the queue. It starts when a GPU is free, with Detail "
-            "closed."
+            "1 run is waiting in the queue. It starts by itself with Detail closed, "
+            "unless it or the queue is paused."
         )
     return (
-        f"{count} runs are waiting in the queue. They start when a GPU is free, with "
-        "Detail closed."
+        f"{count} runs are waiting in the queue. They start by themselves with Detail "
+        "closed, unless they or the queue are paused."
     )
 
 

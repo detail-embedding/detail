@@ -426,8 +426,16 @@ def test_an_entry_or_a_run_the_queue_does_not_list_is_one_error_line(
     )
     assert missing.exit_code == 1
     assert missing.output == "Error: run_099 is not in the queue.\n"
-    # An entry's id is not a run id: with --experiment, ENTRY is read as a run's.
+    # A run's id without its experiment: the run is in the queue, and would run.
     running, _waiting = a_queue_of_two
+    run_id = running["steps"][0]["run_id"]
+    alone = _detail("queue", command, run_id, *more)
+    assert alone.exit_code == 1
+    assert alone.output == (
+        f"Error: {run_id} is a run's id, and each experiment has its own. Add "
+        f"--experiment <folder>, or use the queue's id: {running['id']}.\n"
+    )
+    # An entry's id is not a run id: with --experiment, ENTRY is read as a run's.
     as_run = _detail(
         "queue", command, running["id"], "--experiment", experiment.dir, *more
     )
