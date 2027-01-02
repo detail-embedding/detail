@@ -27,6 +27,7 @@ from detail.core.dataclasses import (
     PromptTestJob,
     PromptTestResult,
     TextCue,
+    TrackCleanJob,
     TrackingJob,
     TrackingProgressEvent,
     TrainingJob,
@@ -116,6 +117,27 @@ def _tracking_job():
     )
 
 
+def _track_clean_job():
+    return TrackCleanJob(
+        job_id="track_04",
+        recording_id="recording_001",
+        track_id="track_04",
+        detection_run_id="det_01",
+        source_run_id="track_01",
+        frames=[
+            {
+                "recording_id": "recording_001",
+                "class_name": None,
+                "first_frame": 4,
+                "last_frame": 9,
+                "reason": "hand",
+            }
+        ],
+        created_at="2026-05-22T10:00:00Z",
+        every_n_frames=2,
+    )
+
+
 def _embedding_job():
     return EmbeddingJob(
         job_id="emb_01",
@@ -154,6 +176,7 @@ JOB_BUILDERS = [
     (TrainingJob, _training_job),
     (DatasetExportJob, _dataset_export_job),
     (TrackingJob, _tracking_job),
+    (TrackCleanJob, _track_clean_job),
     (EmbeddingJob, _embedding_job),
 ]
 
@@ -300,6 +323,7 @@ def test_job_union_members():
         LabelingJob,
         TrainingJob,
         DatasetExportJob,
+        TrackCleanJob,
         TrackingJob,
         EmbeddingJob,
     }

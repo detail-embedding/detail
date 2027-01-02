@@ -108,9 +108,9 @@ SAMPLE_PLAN: tuple[Step, ...] = (
         "tracking",
         {
             "TRACKERS": ("anchor_tracker", "iou_single_tracker"),
-            "PROCESSING_MODULES": ("tracking",),
+            "PROCESSING_MODULES": ("tracking", "track_clean"),
         },
-        "every tracker; one inside an arena",
+        "every tracker; one inside an arena; a copy of a track with frames left out",
     ),
     Step(
         "archives",
@@ -611,6 +611,22 @@ def build_tracking(build: Build) -> None:
         "tracking inside an arena",
     )
     build.made["track_arena"] = arena.id
+    cleaned = finished(
+        box_a.run_track_clean(
+            build.made["track_a"],
+            [
+                {
+                    "recording_id": box_a.id,
+                    "class_name": None,
+                    "first_frame": 2,
+                    "last_frame": 5,
+                    "reason": "a sample reason",
+                }
+            ],
+        ),
+        "leaving frames out of a track",
+    )
+    build.made["track_cleaned"] = cleaned.id
 
 
 def mark_along_box(frame, skeleton) -> list[dict]:

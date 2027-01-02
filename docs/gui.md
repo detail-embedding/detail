@@ -714,11 +714,18 @@ it on another machine.
 
 ### Choosing the inputs
 
-**Next stage in one click.** A completed detection run's page has **Run tracking →** (a tracking run has **Run keypoint_detect →** and **Run embedding →**, a keypoint detect run **Run keypoint_track →**); each opens the launch dialog on the next stage with this run's recordings checked. It carries no settings: the run you came from belongs to a *different* stage, so its parameters would mean nothing in the form you land on. Use **Start from** there if you want a previous tracking run's.
+**Next stage in one click.** A completed detection run's page has **Run tracking →** (a tracking run has **Run keypoint_detect →**, **Run embedding →** and **Run track_clean →**, a keypoint detect run **Run keypoint_track →**); each opens the launch dialog on the next stage with this run's recordings checked. It carries no settings: the run you came from belongs to a *different* stage, so its parameters would mean nothing in the form you land on. Use **Start from** there if you want a previous tracking run's.
 
 **Upstream picker.** A stage picks its input by [kind, not run id](concepts.md#detection-run): tracking's **Detection run** lists the detection kinds found across the selected recordings, each labeled with coverage (`N/M recordings`). Each recording uses its own matching run; any selected recording without it is dropped after you confirm. Recordings need not share a run id.
 
 **Field-of-view picker.** Tracking's **Field of view** works the same way, and for the same reason: it lists the field-of-view **names** found across the selected recordings with their coverage, and each recording resolves the name to its own polygon. It used to list arena *ids*, which are minted per recording, so one entry meant a different region on each of them and every run finished looking fine. A recording that has no field of view by that name is dropped after you confirm, alongside any dropped for the detection run. Leave it on **(whole frame)** to track the full picture.
+
+**Leave frames out of a track** makes a copy of a tracking run without the frames you list. Pick
+the run in **Track to clean** (**Run track_clean →** on a run's page picks that run), click
+**Choose file…**, and pick a CSV file ([its columns](cli.md#leave-frames-out-of-a-track)). The
+form then shows how many frames the file lists for each recording and class, or the line it can't
+use. Tick every recording you will analyze together: one the file doesn't name gets an unchanged
+copy. The original run is kept.
 
 **Use every.** Each stage's form has one (the number of frames to step by) and beside
 it, always, the rate that lands at:

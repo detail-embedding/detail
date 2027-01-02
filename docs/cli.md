@@ -515,6 +515,10 @@ setting's range (a confidence of `5`, a negative count) is refused before the ru
 Each tracker's settings and their ranges are on its page:
 [anchor tracker](modules/anchor_tracker.md), [IoU single tracker](modules/iou_single_tracker.md).
 
+### `track-clean run`
+`--source track_NN --frames <csv>`: a copy of a tracking run without the frames the file lists.
+See [Leave frames out of a track](#leave-frames-out-of-a-track). Writes `track_NN`.
+
 ### `embedding run`
 `--tracking track_NN`, then either `--tracks 0` (comma-separated track ids, e.g.
 `0,1`) or `--all-tracks` (embed every track in the run; mutually exclusive),
@@ -784,6 +788,11 @@ for its background color), then the run's own progress follows.
     recording whose detection differs in any of those won't match (and the run fails; name
     a run every selected recording shares).
   Writes `run_NNN`.
+- `process track-clean --experiment <dir> --recording <id> [--recording <id> …]
+  --source-ref <RECORDING:track_NN> --frames <csv>`: a copy of each recording's track without the
+  frames the file lists. `--source-ref` names one recording's run, and every other recording takes
+  its own run with the same settings. See
+  [Leave frames out of a track](#leave-frames-out-of-a-track). Writes `run_NNN`.
 - `process embedding --experiment <dir> --recording <id> [--recording <id> …]` plus the same
   embedding options as `embedding run` (`--model`, `--variant`, `--constructor`,
   `--resize`, `--batch-size`, `--tracks` / `--all-tracks`, and the alignment options
@@ -2165,6 +2174,52 @@ detail tracking run --experiment $PROJ --recording recording_001 \
     --detection det_01 --tracker iou_single_tracker \
     --conf-threshold 0.05 --hyperparam max_missed=45 --hyperparam iou_weight=1.5
 ```
+
+## Leave frames out of a track
+
+Makes a copy of a tracking run without the frames you list, for example the frames where a hand
+is in the animal's outline. The original run is kept, and nothing is tracked again.
+
+List the frames in a CSV file:
+
+```
+recording,class_name,first_frame,last_frame,reason
+mouse_1_day_1,black mouse,4954,4961,hand in the outline
+mouse_1_day_1,white mouse,0,310,not in the box yet
+mouse_2_day_1,black mouse,120,120,hand in the outline
+```
+
+- `recording`: the recording's name or id.
+- `first_frame` and `last_frame`, both included, or one `frame_idx` column with a frame per row.
+  Frames count from 0 at the start of the recording, as in an exported `tracks.csv`.
+- `class_name` (optional): the row applies to this class only. Leave it empty for every class.
+- `reason` (optional): kept with the run.
+
+A `t_ns` column is ignored. Any other column, a recording the experiment does not have, a class
+the detection run did not look for, and a frame past the end of the video are refused.
+
+```bash
+detail track-clean run --experiment $PROJ --recording mouse_1_day_1 \
+    --source track_01 --frames leave_out.csv
+# mouse_1_day_1: track_03 leaves out 8 frames
+```
+
+`process track-clean` does several recordings from one list, and makes one processing run:
+
+```bash
+detail process track-clean --experiment $PROJ \
+    --recording mouse_1_day_1 --recording mouse_2_day_1 \
+    --source-ref mouse_1_day_1:track_01 --frames leave_out.csv
+```
+
+Put every recording you will analyze together in one launch. A recording the list doesn't name
+gets an unchanged copy, so later stages can take them all from one run. Two launches with
+different lists count as different settings.
+
+The copy is an ordinary tracking run: previews, exports, embedding and keypoints read it, and
+treat a left-out frame as one where the animal was not found. Each recording then has two tracking
+runs, so name the one you want (`--tracking track_03`) where a command would otherwise use a
+recording's only one.
 
 ## Compute & multi-GPU
 

@@ -723,6 +723,49 @@ class TrackingJob:
 
 
 @dataclass
+class TrackCleanJob:
+    """Copy one tracking run with listed frames left out of its tracks (§13). The source run
+    is not changed."""
+
+    job_id: str
+    recording_id: str
+    track_id: str
+    detection_run_id: str
+    source_run_id: str
+    # This recording's own frames: ``configs.track_clean.FrameSpan`` dicts, recording-global.
+    # Empty when the list named other recordings only: the copy then equals its source, and
+    # the batch still has one cleaned run per recording.
+    frames: list[dict]
+    created_at: str
+    every_n_frames: int = 1
+
+    def to_dict(self) -> dict:
+        return {
+            "job_id": self.job_id,
+            "recording_id": self.recording_id,
+            "track_id": self.track_id,
+            "detection_run_id": self.detection_run_id,
+            "source_run_id": self.source_run_id,
+            "frames": [dict(span) for span in self.frames],
+            "created_at": self.created_at,
+            "every_n_frames": self.every_n_frames,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "TrackCleanJob":
+        return cls(
+            job_id=d["job_id"],
+            recording_id=d["recording_id"],
+            track_id=d["track_id"],
+            detection_run_id=d["detection_run_id"],
+            source_run_id=d["source_run_id"],
+            frames=[dict(span) for span in d["frames"]],
+            created_at=d["created_at"],
+            every_n_frames=int(d.get("every_n_frames") or 1),
+        )
+
+
+@dataclass
 class EmbeddingJob:
     job_id: str
     recording_id: str
@@ -832,6 +875,7 @@ Job = (
     | TrainingJob
     | DatasetExportJob
     | TrackingJob
+    | TrackCleanJob
     | EmbeddingJob
 )
 

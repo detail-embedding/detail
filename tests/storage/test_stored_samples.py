@@ -354,15 +354,15 @@ def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
 def test_a_shape_change_with_no_saved_shape_is_reported():
     row = formats.get("track_record")
     added = formats.ShapeChange(
-        1, 2, "a planted change", raises=False, sample_set="v9.9.9"
+        1, 3, "a planted change", raises=False, sample_set="v9.9.9"
     )
     planted = {
         **formats.FORMATS,
         row.name: dataclasses.replace(row, shapes=(*row.shapes, added)),
     }
     assert saved_shape_gaps(planted) == [
-        "track_record 1.2: no saved shape",
-        "track_record 1.2: its sample set 'v9.9.9' is not a committed set",
+        "track_record 1.3: no saved shape",
+        "track_record 1.3: its sample set 'v9.9.9' is not a committed set",
     ]
     without = {
         name: row for name, row in formats.FORMATS.items() if name != "comparison"

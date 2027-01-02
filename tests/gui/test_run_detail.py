@@ -92,6 +92,7 @@ def test_run_detail_shows_next_stage_button(qapp, completed_runs_experiment):
     # The offered stages are the registry's (upstream == this module, or a second input it
     # reads, per-recording, surfaced) in pipeline order — not a hand map, which named one next
     # stage per module and would have hidden the second stage that reads a run.
+    from detail.configs.tracking import TRACKING_MODULES
     from detail.gui.pages import _next_stages
 
     # One straight line, whatever the data reads (§26, revised 2026-10-21): keypoint detect
@@ -99,7 +100,10 @@ def test_run_detail_shows_next_stage_button(qapp, completed_runs_experiment):
     # track — which reads tracking as a second input — is offered only from a keypoint detect
     # run, never from tracking, where it would be a button with nothing to run.
     assert _next_stages("detection") == ["tracking"]
-    assert _next_stages("tracking") == ["keypoint_detect", "embedding"]
+    # A cleaned run is a tracking run, so it offers the same.
+    for module_id in sorted(TRACKING_MODULES):
+        offered = ["keypoint_detect", "embedding", "track_clean"]
+        assert _next_stages(module_id) == offered
     assert _next_stages("keypoint_detect") == ["keypoint_track"]
     assert (
         _next_stages("embedding") == []

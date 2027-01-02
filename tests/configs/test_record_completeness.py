@@ -244,6 +244,11 @@ _NOT_RECIPE_IDENTITY: dict[str, dict[str, str]] = {
     "keypoint_detect": {
         "batch_size": "throughput only — does not change a placed point",
     },
+    "track_clean": {
+        "source_spec": "resolved into the recorded source_run_id",
+        "frames": "recorded as hyperparams.frame_list, a fingerprint of the whole list; the "
+        "frames themselves are in the run's job.json",
+    },
     "keypoint_track": {
         "match_min_inside": "recorded inside match (min_inside)",
         "match_mask_grow": "recorded inside match (mask_grow)",
@@ -258,6 +263,9 @@ def _synthetic_config(model, module_id: str) -> dict:
     config.update({"track_ids": [0], "every_n_frames": 1})
     for name in ("tracking_run_id", "detection_run_id", "model_id"):
         config.setdefault(name, "x")
+    # track_clean's: the source it resolved, and a list (a required field has no default)
+    if module_id == "track_clean":
+        config.update(source_run_id="x", source_record={}, frames=[], own_frames=[])
     return config
 
 

@@ -37,6 +37,9 @@ _PKG = pathlib.Path(__file__).resolve().parents[2] / "detail"
 iter_config_models()  # imports every runner module, which registers its job type
 
 JOB_TAGS = sorted(core._JOB_TYPES)
+
+#: The first sample set that holds a job type added after the first set was built.
+FIRST_SET = {"track_clean": "v1.4.0"}
 EVENT_TAGS = sorted(core._PROGRESS_EVENT_TYPES)
 
 
@@ -61,7 +64,11 @@ def stored_jobs(placed) -> dict[str, dict]:
 # jobs
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("tag", JOB_TAGS)
-def test_a_job_reads_past_a_setting_it_does_not_know(stored_jobs, tag):
+def test_a_job_reads_past_a_setting_it_does_not_know(placed, stored_jobs, tag):
+    sets = place.set_names()
+    if tag in FIRST_SET and sets.index(placed.name) < sets.index(FIRST_SET[tag]):
+        assert tag not in stored_jobs, f"{placed.name} holds a {tag!r} job"
+        return
     assert tag in stored_jobs, f"no stored sample holds a {tag!r} job"
     stored = stored_jobs[tag]
     cls = core._JOB_TYPES[tag]

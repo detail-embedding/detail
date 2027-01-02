@@ -33,6 +33,7 @@ from detail.configs.distill import DistillConfig
 from detail.configs.labeling import LabelingConfig
 from detail.configs.labeling import check_classes
 from detail.configs.labeling import with_negative_prompt
+from detail.configs.tracking import TRACKING_MODULES
 from detail.core import codefiles
 from detail.core import progress as progress_mod
 from detail.core.dataclasses import (
@@ -2271,6 +2272,22 @@ class Experiment:
             for recording_id in export_store.referenced_video_recordings(self._dir)
             if not self.get_recording(recording_id).video_available
         ]
+
+    def read_frame_list(self, path: Path | str) -> list[dict]:
+        """The frames a CSV lists, as the ``frames`` of a ``track_clean`` run (§13).
+
+        A recording is matched by name or id, as :meth:`resolve_recording` does.
+        ``storage.frame_list`` has the columns.
+
+        Raises:
+            UserInputError: The file cannot be used; the message names the line.
+            FileNotFoundError: There is no such file.
+        """
+        from detail.storage import frame_list
+
+        return frame_list.read_frame_list(
+            path, lambda ref: self.resolve_recording(ref).id
+        )
 
     def resolve_recording(self, ref: str) -> Recording:
         """A recording by id **or** name — what a user types is the name (§11).
@@ -4696,10 +4713,11 @@ class Experiment:
 
         A *completed* analysis run copied its derived values into its own CSVs, so it
         never blocks (it dangles, like a dataset's source) — only an **active** run,
-        mid-read of the source, does. Location export consumes tracking runs; future
+        mid-read of the source, does. Location export consumes tracking runs (every
+        ``TRACKING_MODULES`` stage's: one list holds them all); future
         analysis modules consuming other stages would extend the field check here.
         """
-        if module_id != "tracking":
+        if module_id not in TRACKING_MODULES:
             return []
         stage_ids = {info.get("run_id") for info in per_recording.values()}
         recordings = set(per_recording)

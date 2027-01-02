@@ -25,6 +25,7 @@ EXTRA_RUNNER_MODULES_ENV = "DETAIL_EXTRA_RUNNER_MODULES"
 
 _BASE_RUNNERS: tuple[str, ...] = (
     "detail.pipeline.tracking",
+    "detail.pipeline.track_clean",
     "detail.pipeline.detection",
     "detail.pipeline.embedding",
     "detail.pipeline.keypoint_detect",

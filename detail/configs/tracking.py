@@ -12,6 +12,12 @@ from pydantic import BaseModel, Field
 #: ``iou_tracker`` while the GUI opened on whichever id sorted first.
 DEFAULT_TRACKER = "anchor_tracker"
 
+#: The stages whose runs are tracking runs: each appends to ``tracking_runs`` and writes the
+#: §13 output, so whatever reads a tracking run reads one of theirs. Ask this, not
+#: ``module_id == "tracking"``. Static because callers ask before the registry is filled;
+#: ``tests/pipeline/test_track_clean.py`` holds it to the registry.
+TRACKING_MODULES = frozenset({"tracking", "track_clean"})
+
 
 class TrackingConfig(BaseModel):
     detection_run_id: str = Field(

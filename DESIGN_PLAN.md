@@ -5526,6 +5526,56 @@ tracking_runs:
     processing_run_id: "run_003"       # the experiment run that launched it, when one did (§15)
 ```
 
+### Leaving frames out of a track (`track_clean`)
+
+A person checking a track finds frames whose outline is wrong: a hand in it, or an animal found
+while it was not there. `track_clean` copies one tracking run with those frames' detections
+unassigned. It is a `ProcessingModule` of its own (§6.5), `upstream = "tracking"`, and its output
+**is** a tracking run: it appends to `tracking_runs`, takes the next `track_NN`, and writes the
+three artifacts above, so its assignment rows stay parallel to the same detection rows. The source
+run is never modified. `configs/tracking.py::TRACKING_MODULES` names every stage whose runs are
+tracking runs.
+
+**The list** is a CSV read once at launch (`storage/frame_list.py`, `Experiment.read_frame_list`):
+
+| Column | Required | Meaning |
+|---|---|---|
+| `recording` | yes | recording name or id |
+| `frame_idx` | this, or the next two | one frame, recording-global |
+| `first_frame`, `last_frame` | | a span, both ends included |
+| `class_name` | no | the row applies to this detection class only; empty applies to every class |
+| `reason` | no | kept with the frames |
+| `t_ns` | no | ignored |
+
+Any other column is refused: a class column under another name would otherwise leave every animal's
+frames out of every animal's track. A recording the experiment does not have is refused by line. The
+config carries the frames (`source_spec`, `frames`: spans of `recording_id`, `class_name`,
+`first_frame`, `last_frame`, `reason`) and not the file's path; each job carries its own
+recording's. A listed frame counts over the recording as it plays, so each part's store is numbered
+from its place in the play order, never from the order of the files.
+
+**Output.** A detection row whose frame is listed for its class gets `object_id = -1`; every other
+row is copied. A single-subject tracker may follow a different class from frame to frame, so the
+class is read from each detection row. `tracks.zarr` is recounted over the frames kept:
+`n_detections` is frames, `n_gaps` counts the frames left out, and `mean_conf` averages each frame's
+most confident row. A track with no frame left has no row. `track.yaml` has `tracker_id:
+track_clean`, `source_run_id`, `n_frames_listed` and `n_frames_left_out` (fewer than listed when the
+track was not there).
+
+**Identity.** The record's `hyperparams` are `frame_list` (a fingerprint of the whole list's frames,
+not of this recording's part, and not of order or reasons), `source_tracker_id` and
+`source_hyperparams`. So the recordings of one launch share one spec and a later stage takes them as
+one batch; a recording the list does not name gets an equal copy for the same reason.
+
+In `recording.yaml` the run carries the source's `detection_run_id`, `arena_ids`, `arena_name` and
+`every_n_frames`, and `source_run_id`.
+
+| Check | Action on failure |
+|-------|-------------------|
+| Every class the list names is one the detection run looked for (where it records them) | Error |
+| Every listed frame of this recording exists in its video | Error |
+| At least one frame of the track is left | Error |
+
 ### Arena restriction
 
 Before matching, the tracker checks each detection's bounding box center against the active arena polygon at that frame (Section 10 interpolation). Detections outside the arena get `object_id = -1` and are never used to extend or start a track. If `arena_ids` is empty no spatial check is performed. Both registered trackers (`anchor_tracker`, `iou_single_tracker`) apply it, through the `arena_polygons` the `Tracker` protocol carries.
@@ -13606,7 +13656,7 @@ to the script's list):
 | `streams` | every stream importer once; an alignment offset |
 | `spatial` | an arena, an ROI, a moving point, a two-point and a scalar calibration |
 | `detection` | sam3 with one class and with two, every 2nd frame, a saved prompt test |
-| `tracking` | every tracker; one inside an arena |
+| `tracking` | every tracker; one inside an arena; a copy of a track with frames left out |
 | `archives` | the experiment bundle and the recordings table exported; an experiment archive with and without video |
 | `saved_setups` | a stream preset, a heading definition, an example set, an audit set, a library skeleton, and one exported file of each |
 | `keypoints` | dinov3_match with both decodes; every keypoint track method |
