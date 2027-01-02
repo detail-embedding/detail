@@ -40,6 +40,7 @@ from detail.importers import import_stream_importers
 from detail.storage import metadata as metadata_store
 from detail.storage import recording as recording_store
 from detail.storage import records
+from detail.storage import streams as streams_store
 from detail.storage import video as video_store
 from detail.storage import video_integrity
 from detail.storage.user_yaml import read_user_yaml
@@ -137,11 +138,13 @@ class RecordingSpec(BaseModel):
 
     @model_validator(mode="after")
     def _unique_stream_names(self) -> "RecordingSpec":
-        seen: set[str] = set()
+        seen: list[str] = []
         for stream in self.streams:
             if stream.name in seen:
                 raise ValueError(f"duplicate stream name {stream.name!r}")
-            seen.add(stream.name)
+            if refusal := streams_store.name_refusal(seen, stream.name):
+                raise ValueError(refusal)
+            seen.append(stream.name)
         return self
 
 

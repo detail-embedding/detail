@@ -12,6 +12,7 @@ is a one-number edit that never rewrites data. All paths are recording-relative.
 import csv
 import re
 import shutil
+from collections.abc import Iterable
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -194,18 +195,37 @@ def streams_by_role(recording_dir: Path | str, role: str) -> list[dict]:
     return [s for s in list_streams(recording_dir) if s.get("role") == role]
 
 
+def name_refusal(taken: Iterable[object], name: str) -> str | None:
+    """Why a recording whose streams are named ``taken`` can have no stream ``name``, or
+    ``None`` when it can.
+
+    The one rule for adding a stream, for the save, and for a bundle's check. A stream is a
+    folder, and macOS and Windows keep one folder for two names that differ only by case, so
+    the second import would write its files into the first stream's (#29).
+    """
+    for other in map(str, taken):
+        if other == name:
+            return f"stream name {name!r} already exists in recording"
+        if other.casefold() == name.casefold():
+            return (
+                f"stream name {name!r} differs from the existing stream {other!r} only by "
+                "case, which is one folder on macOS and Windows; choose another name"
+            )
+    return None
+
+
 def append_stream_to_recording_yaml(recording_dir: Path | str, manifest: dict) -> None:
     """Append a stream manifest to top-level ``streams:`` in recording.yaml.
 
     Raises:
-        ValueError: If a stream with the same ``name`` already exists.
+        ValueError: If a stream with the same ``name``, ignoring case, already exists.
     """
     name = manifest["name"]
 
     def change(data: dict) -> None:
         taken = recording_store.every_entry(data, recording_store.STREAMS_LIST)
-        if any(entry.get("name") == name for entry in taken):
-            raise ValueError(f"stream name {name!r} already exists in recording")
+        if refusal := name_refusal((entry.get("name", "") for entry in taken), name):
+            raise UserInputError(refusal)
         data["streams"] = [*data.get("streams", []), manifest]
 
     recording_store.update_recording(recording_dir, change)

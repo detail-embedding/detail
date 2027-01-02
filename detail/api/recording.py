@@ -1640,20 +1640,10 @@ class Recording:
         # Every stream, the ones this Detail cannot read included: a name one of them holds
         # is taken, and so is its folder, which the import below would clear.
         taken = recording_store.every_entry(data, recording_store.STREAMS_LIST)
-        if any(s.get("name") == name for s in taken):
-            raise ValueError(f"stream name {name!r} already exists in recording")
-        # A name that differs only by case is the same folder on macOS and Windows, so the
-        # second import would write its files into the first stream's (#29).
-        same = [
-            s.get("name")
-            for s in taken
-            if str(s.get("name", "")).casefold() == name.casefold()
-        ]
-        if same:
-            raise UserInputError(
-                f"stream name {name!r} differs from the existing stream {same[0]!r} only by "
-                "case, which is one folder on macOS and Windows; choose another name"
-            )
+        if refusal := streams_store.name_refusal(
+            (s.get("name", "") for s in taken), name
+        ):
+            raise UserInputError(refusal)
         if covered_behaviors is not None and instance.role != "behavior":
             # By the importer's role, before anything is copied: an events CSV has a `label`
             # column too, and the vocabulary was stored on it where nothing reads it.
@@ -2130,10 +2120,9 @@ class Recording:
         # be circular at the top.
         from detail.api.experiment import Experiment
 
-        names = Experiment.open(self._experiment_dir).recording_names(strict=True)
-        refusal = recording_store.name_refusal(names, name, exclude=self.id)
-        if refusal is not None:
-            raise ValueError(refusal)
+        # Takes the experiment for this computer: the lock the save checks the name under
+        # holds off this computer's other programs, not another computer's.
+        Experiment.open(self._experiment_dir)
         recording_store.set_name(self.dir, name)
         self.name = name
 

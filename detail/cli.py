@@ -80,7 +80,7 @@ from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
 from detail.core.ids import sorted_by_id
 from detail.core.protocols import ModelNotReadyError
-from detail.core.utils import resolve_compute, seconds_to_t_ns
+from detail.core.utils import match_ref, resolve_compute, seconds_to_t_ns
 from detail.storage import experiment_lock
 from detail.storage import metadata as metadata_store
 from detail.storage import snapshots as snapshots_store
@@ -1529,8 +1529,6 @@ def recording() -> None:
 )
 def recording_create(experiment_dir: Path, name: str) -> None:
     """Create a new, empty recording named NAME; the tool assigns its id."""
-    from detail.storage import recording as recording_store
-
     proj = _open_experiment(experiment_dir)
     name = name.strip()
     if not name:
@@ -1538,12 +1536,9 @@ def recording_create(experiment_dir: Path, name: str) -> None:
     # A name a user typed is refused when taken, never suffixed the way the importer's
     # filenames are (Recording.set_name, CLAUDE.md "A recording's id is the tool's").
     try:
-        refusal = recording_store.name_refusal(proj.recording_names(strict=True), name)
-    except ValueError as e:  # a recording whose name cannot be read
+        recording = proj.add_recording(name, refuse_taken=True)
+    except ValueError as e:
         raise click.ClickException(str(e))
-    if refusal is not None:
-        raise click.ClickException(refusal)
-    recording = proj.add_recording(name)
     click.echo(f"created recording: {recording.name}  (id {recording.id})")
 
 
@@ -6651,7 +6646,10 @@ def _echo_query_review(
     """
     from detail.storage import audit_figures
 
-    behaviors = [b for b in run.behaviors() if label is None or label in (b.id, b.name)]
+    behaviors = run.behaviors()
+    if label is not None:
+        found = match_ref({b.id: b.name for b in behaviors}, label)
+        behaviors = [b for b in behaviors if b.id in found]
     lines = []
     for b in behaviors:
         at = b.cutoff if cutoff is None else cutoff

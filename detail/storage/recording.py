@@ -78,32 +78,70 @@ RECORDING_SUBDIRS = (
 
 def create_recording(
     experiment_dir: Path | str,
-    recording_id: str,
+    recording_id: str | None,
     name: str | None = None,
     created_at: str | None = None,
+    *,
+    suffix_taken: bool = False,
 ) -> Path:
     """Create a recording directory under the experiment and return its path.
 
     Writes a minimal recording.yaml (identity only); the ``video`` section is added
-    when video is imported.
+    when video is imported. The name is checked against every other recording's and saved
+    under one lock (``experiment.recording_names_lock``), so no caller has to check first.
+
+    Args:
+        recording_id: The id, or ``None`` to mint the next one.
+        name: The name; the id when not given.
+        suffix_taken: Save a taken name as ``name_2``, ``name_3``, … instead of refusing it.
 
     Raises:
-        ValueError: If ``recording_id`` is empty.
+        ValueError: If ``recording_id`` is empty, there is neither an id nor a name,
+            another recording has the name, or another recording's name cannot be read.
         FileExistsError: If a recording already exists at the target path.
     """
-    if not recording_id:
+    if recording_id is None and not name:
+        raise ValueError("a recording needs an id or a name")
+    if recording_id is not None and not recording_id:
         raise ValueError("recording_id must be non-empty")
-    sdir = experiment.recording_path(experiment_dir, recording_id)
-    if (sdir / RECORDING_FILENAME).exists():
-        raise FileExistsError(f"a recording already exists at {sdir}")
-    for sub in RECORDING_SUBDIRS:
-        (sdir / sub).mkdir(parents=True, exist_ok=True)
-    if name is None:
-        name = recording_id
-    if created_at is None:
-        created_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    write_recording(sdir, {"id": recording_id, "name": name, "created_at": created_at})
+    with experiment.recording_names_lock(experiment_dir):
+        if recording_id is not None:
+            sdir = experiment.recording_path(experiment_dir, recording_id)
+            if (sdir / RECORDING_FILENAME).exists():
+                raise FileExistsError(f"a recording already exists at {sdir}")
+        if name is None:
+            name = recording_id
+        names = recording_names(experiment_dir)
+        if suffix_taken:
+            name = _free_name(names, name)
+        elif refusal := name_refusal(names, name):
+            raise ValueError(refusal)
+        if recording_id is None:  # after the check, so a refused name uses up no id
+            recording_id = experiment.next_recording_id(experiment_dir)
+            sdir = experiment.recording_path(experiment_dir, recording_id)
+        for sub in RECORDING_SUBDIRS:
+            (sdir / sub).mkdir(parents=True, exist_ok=True)
+        if created_at is None:
+            created_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        write_recording(
+            sdir, {"id": recording_id, "name": name, "created_at": created_at}
+        )
     return sdir
+
+
+def recording_names(experiment_dir: Path | str) -> dict[str, str]:
+    """``{recording_id: name}`` of every recording, for a check that must not miss one.
+
+    Raises:
+        ValueError: If a ``recording.yaml`` cannot be read, naming it: its name is in that
+            file, so no name can be shown to be free.
+    """
+    return {
+        recording_id: read_recording(
+            experiment.recording_path(experiment_dir, recording_id)
+        )["name"]
+        for recording_id in experiment.discover_recordings(experiment_dir)
+    }
 
 
 def read_recording(recording_dir: Path | str) -> dict:
@@ -299,12 +337,11 @@ def name_refusal(
 ) -> str | None:
     """Why no recording may be given ``name``, or ``None`` when it is free.
 
-    The one check behind every door that gives a recording a name someone chose: a rename,
-    the command line's ``--name``, and an explicit id, which starts as the name (#220).
+    The one rule: :func:`create_recording` and :func:`set_name` apply it as they save, and a
+    bundle's check asks it first, to report every taken id before importing anything (#220).
 
     Args:
-        names: ``{recording_id: name}``, read strictly: an unreadable recording's name is
-            not known, so nothing can be shown to be free beside it.
+        names: :func:`recording_names`.
         name: The name wanted.
         exclude: The recording being named, whose own name is not a collision.
     """
@@ -317,15 +354,34 @@ def name_refusal(
     return None
 
 
+def _free_name(names: Mapping[str, str], name: str) -> str:
+    """``name``, or the first ``name_2`` / ``name_3`` … no recording has."""
+    taken = set(names.values())
+    free, suffix = name, 2
+    while free in taken:
+        free, suffix = f"{name}_{suffix}", suffix + 1
+    return free
+
+
 def set_name(recording_dir: Path | str, name: str) -> None:
-    """Edit a recording's display name in recording.yaml (id/dir unchanged).
+    """Edit a recording's display name in recording.yaml (id/dir unchanged), checked against
+    every other recording's under the lock that covers the save.
 
     Raises:
-        ValueError: If ``name`` is empty.
+        ValueError: If ``name`` is empty, another recording has it, or another recording's
+            name cannot be read.
+        FileNotFoundError: If there is no such recording.
     """
     if not name:
         raise ValueError("recording name must be non-empty")
-    update_recording(recording_dir, lambda recording: recording.update(name=name))
+    recording_dir = Path(recording_dir)
+    read_recording(recording_dir)  # a missing one is refused before a lock file is made
+    experiment_dir = recording_dir.parent.parent
+    with experiment.recording_names_lock(experiment_dir):
+        names = recording_names(experiment_dir)
+        if refusal := name_refusal(names, name, exclude=recording_dir.name):
+            raise ValueError(refusal)
+        update_recording(recording_dir, lambda recording: recording.update(name=name))
 
 
 def import_owner_path(recording_dir: Path | str) -> Path:

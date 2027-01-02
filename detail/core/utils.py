@@ -5,7 +5,7 @@ Device resolution (Section 12), track-id resolution (Section 13), and canonical
 reference (Tenet 8).
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 import math
 import os
@@ -57,6 +57,18 @@ def safe_stem(name: str) -> str:
         return safe
     digest = hashlib.sha256(str(name).encode("utf-8")).hexdigest()[:6]
     return f"{safe}-{digest}"
+
+
+def match_ref(names: Mapping[str, str], ref: str) -> list[str]:
+    """The ids of ``names`` (``{id: name}``) that ``ref``, typed as an id or a name, means.
+
+    An exact id is that one thing, whatever anything else is *named*; otherwise every thing
+    of that name. The caller refuses none and several: taking the first hit of
+    ``ref in (id, name)`` let a thing named after another's id answer for it.
+    """
+    if ref in names:
+        return [ref]
+    return [item_id for item_id, name in names.items() if name == ref]
 
 
 def unique_stems(

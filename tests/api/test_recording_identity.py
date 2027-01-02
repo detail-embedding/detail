@@ -17,8 +17,10 @@ listed below with its reason (``test_only_a_restore_chooses_a_recordings_id``).
 An explicit id is also the recording's first name, so it has to be free as both. The bundle
 check compared ids with ids, and ``create_recording`` compared nothing, so a bundle's ``boxA``
 landed beside a recording named boxA; a metadata table keyed by name then kept the last of the
-two and wrote to it without a word (#220). Every door asks
-``storage.recording.name_refusal``, over names read strictly. Deliberately not: a *name* may
+two and wrote to it without a word (#220). Each door had to remember the check, and the one that
+forgot was the bug, so the check moved into the save: ``storage.recording``'s
+``create_recording`` and ``set_name`` refuse a taken name themselves, over names read strictly
+and under one lock (``tests/storage/test_recording_write_lock.py``). Deliberately not: a *name* may
 still equal another recording's id, because an exact id always wins a lookup
 (``test_an_id_beats_a_name_that_impersonates_it``).
 """
@@ -101,6 +103,17 @@ def test_renaming_a_recording_to_its_own_name_is_not_a_collision(tmp_path):
     experiment = Experiment.create("p", tmp_path)
     recording = experiment.add_recording("m27_day3")
     recording.set_name("m27_day3")  # no-op, must not raise
+
+
+def test_a_refused_name_makes_nothing_and_uses_up_no_id(tmp_path):
+    experiment = Experiment.create("p", tmp_path)
+    experiment.add_recording("m27")
+
+    with pytest.raises(ValueError, match="already named 'm27'"):
+        experiment.add_recording("m27", refuse_taken=True)
+
+    assert experiment.recording_ids == ["recording_000"]
+    assert experiment.add_recording("m28").id == "recording_001"
 
 
 # --------------------------------------------------------------------------- #
@@ -275,7 +288,9 @@ def test_metadata_by_a_name_two_recordings_share_is_refused(tmp_path):
     for name in ("boxA", "other"):
         experiment.add_recording(name)
     # The state the old bundle import left; no door makes it now.
-    recording_store.set_name(experiment.get_recording("recording_001").dir, "boxA")
+    recording_store.update_recording(
+        experiment.get_recording("recording_001").dir, lambda d: d.update(name="boxA")
+    )
     sheet = tmp_path / "meta.csv"
     sheet.write_text("name,dose\nboxA,5\n", encoding="utf-8")
 

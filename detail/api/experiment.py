@@ -65,7 +65,7 @@ from detail.core.ids import sorted_by_id
 from detail.core.progress import remaining_seconds
 from detail.core.registries import TRAINERS
 from detail.models import distilled as distilled_store
-from detail.core.utils import resolve_compute, utc_timestamp
+from detail.core.utils import match_ref, resolve_compute, utc_timestamp
 from detail.core.visualize import rgb_to_bgr
 from detail.executor import rundir
 from detail.executor.base import RunHandle
@@ -2158,11 +2158,6 @@ class Experiment:
                 this one's starting name, and names are unique (#220).
             FileExistsError: If a recording already has this id.
         """
-        refusal = recording_store.name_refusal(
-            self.recording_names(strict=True), recording_id, exclude=recording_id
-        )
-        if refusal is not None:
-            raise ValueError(refusal)
         recording_store.create_recording(
             self._dir, recording_id=recording_id, name=recording_id
         )
@@ -2170,7 +2165,11 @@ class Experiment:
         return Recording(self._dir, recording_id)
 
     def add_recording(
-        self, name: str, metadata: dict[str, str] | None = None
+        self,
+        name: str,
+        metadata: dict[str, str] | None = None,
+        *,
+        refuse_taken: bool = False,
     ) -> Recording:
         """Add a recording the user has *named*: the tool mints the id, the name is theirs.
 
@@ -2182,12 +2181,16 @@ class Experiment:
         A name already taken is **suffixed** (``m27_day3`` → ``m27_day3_2``) rather than
         refused: the caller here is the tool, importing a folder where two files can
         legitimately share a name, and failing the import over a label would be absurd.
-        A name a *user* types goes through :meth:`Recording.set_name`, which refuses.
+        For a name a *user* typed pass ``refuse_taken=True``: a taken one is refused, as
+        :meth:`Recording.set_name` refuses it, and nothing is made.
+
+        Raises:
+            ValueError: If ``name`` is empty, or is taken and ``refuse_taken`` is set, or a
+                recording's name cannot be read.
         """
-        recording_id = experiment_store.next_recording_id(self._dir)
-        recording_store.create_recording(
-            self._dir, recording_id=recording_id, name=self.unique_name(name)
-        )
+        recording_id = recording_store.create_recording(
+            self._dir, None, name, suffix_taken=not refuse_taken
+        ).name
         metadata_store.upsert_row(self._dir, recording_id, metadata)
         return Recording(self._dir, recording_id)
 
@@ -2234,28 +2237,12 @@ class Experiment:
         for those checks, and raises naming the file instead.
         """
         if strict:
-            return {r.id: r.name for r in self.recordings}
+            return recording_store.recording_names(self._dir)
         listing = self.recording_listing()
         names = {r.id: r.name for r in listing.items}
         # The name lives in the file that cannot be read, so the id is all there is to show.
         names.update({entry.id: entry.id for entry in listing.unreadable})
         return {rid: names[rid] for rid in sorted_by_id(names)}
-
-    def unique_name(self, name: str, *, exclude: str | None = None) -> str:
-        """``name``, or the first free ``name_2`` / ``name_3`` … variant.
-
-        ``exclude`` skips one recording's own name, so renaming a recording to what it is
-        already called is not a collision with itself.
-        """
-        taken = {
-            n for rid, n in self.recording_names(strict=True).items() if rid != exclude
-        }
-        if name not in taken:
-            return name
-        suffix = 2
-        while f"{name}_{suffix}" in taken:
-            suffix += 1
-        return f"{name}_{suffix}"
 
     def get_recording(self, recording_id: str) -> Recording:
         return Recording(self._dir, recording_id)
@@ -2298,7 +2285,7 @@ class Experiment:
         if ref in self.recording_ids:
             return Recording(self._dir, ref)
         names = self.recording_names(strict=True)
-        matches = [rid for rid, name in names.items() if name == ref]
+        matches = match_ref(names, ref)
         if len(matches) == 1:
             return Recording(self._dir, matches[0])
         if not matches:

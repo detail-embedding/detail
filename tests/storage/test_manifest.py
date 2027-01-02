@@ -143,6 +143,20 @@ def test_ids_that_differ_only_in_capitals_are_one_folder(tmp_path, ids, existing
     assert "'boxA'" in errors[0] and "'BOXa'" in errors[0]
 
 
+def test_streams_that_differ_only_in_capitals_are_refused_up_front(tmp_path):
+    """Adding the second one is refused, so the dry run has to say so too: it passed, and
+    the import left the recording failed with its first stream on it."""
+    stream = {"importer": "timeseries_csv", "raw": "t.csv"}
+    streams = [{"name": "lick", **stream}, {"name": "Lick", **stream}]
+    (tmp_path / "bundle").mkdir()
+    (tmp_path / "bundle" / "t.csv").write_text("seconds,x\n0,1\n", encoding="utf-8")
+    _, (errors, _) = _validate(
+        tmp_path, {"recordings": [{"id": "s1", "streams": streams}]}
+    )
+    assert len(errors) == 1 and "only by case" in errors[0]
+    assert errors[0].startswith("recording 's1': ")
+
+
 def test_bad_id_charset(tmp_path):
     _, (errors, _) = _validate(tmp_path, {"recordings": [{"id": "bad id/x"}]})
     assert any("must match" in e for e in errors)

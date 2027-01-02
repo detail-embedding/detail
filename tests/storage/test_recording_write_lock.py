@@ -22,6 +22,8 @@ and an authored run's state under the run's ``edit.lock``
 (``tests/api/test_authored_run_concurrency.py``).
 What an edit decides from the record (a free id, a name not taken) it decides inside. A step
 made of several edits holds ``recording_lock`` around them; it is re-entrant within a thread.
+What is unique **across** records no record's lock covers: a recording's name is checked and
+saved under ``experiment.recording_names_lock``, inside the two functions that save one (#220).
 
 **The guard.** :func:`unlocked_rewrites` finds every function that writes a whole record it also
 reads, or calls ``update_record``, outside a ``with <lock>``. Each hit is in :data:`NOT_LOCKED`
@@ -84,7 +86,10 @@ _COORDINATOR = "written by the coordinator while it lives, by others once it is 
 #: ``(file, function): why it needs no lock``. An entry that matches nothing fails.
 NOT_LOCKED = {
     # --- recording.yaml ---------------------------------------------------------------- #
-    ("detail/storage/recording.py", "create_recording"): "a new record",
+    (
+        "detail/storage/recording.py",
+        "create_recording",
+    ): "a new record, its name checked and saved under `recording_names_lock`",
     ("detail/storage/recording.py", "write_recording"): "the writer of a new record",
     (
         "detail/storage/export.py",
@@ -493,6 +498,48 @@ def test_an_edit_and_a_run_recorded_during_it_both_survive(
     ids = [entry["id"] for entry in data["detection_runs"]]
     assert reserved[0] in ids, f"the run recorded during the {name} edit was lost"
     assert len(ids) == len(set(ids)), f"one run id was given twice: {ids}"
+
+
+#: Every door that gives a recording a name, each asking for ``boxA``.
+NAMING_DOORS = {
+    "import": lambda e, rid: e.add_recording("boxA"),
+    "typed": lambda e, rid: e.add_recording("boxA", refuse_taken=True),
+    "chosen id": lambda e, rid: e.create_recording("boxA"),
+    "rename": lambda e, rid: e.get_recording(rid).set_name("boxA"),
+}
+
+
+@pytest.mark.parametrize("second", ["import", "typed", "rename"])
+@pytest.mark.parametrize("first", NAMING_DOORS)
+def test_two_recordings_named_at_once_do_not_share_the_name(
+    tmp_path, monkeypatch, first, second
+):
+    """A name is unique across recordings, and each recording is a file of its own, so no
+    record's lock covers it. Checked before the save, two programs naming a recording at
+    once both found the name free (#220)."""
+    experiment = Experiment.create("p", tmp_path)
+    for name in ("one", "two"):
+        experiment.add_recording(name)
+    refused = []
+
+    def other():
+        try:
+            NAMING_DOORS[second](experiment, "recording_001")
+        except ValueError as exc:
+            refused.append(str(exc))
+
+    _with_a_writer_in_between(
+        monkeypatch,
+        "recording.yaml",
+        lambda: NAMING_DOORS[first](experiment, "recording_000"),
+        other,
+    )
+    names = sorted(experiment.recording_names().values())
+    assert names.count("boxA") == 1, names
+    if second == "import":
+        assert "boxA_2" in names and not refused
+    else:
+        assert len(refused) == 1 and "already named 'boxA'" in refused[0]
 
 
 TRIANGLE = [(0, [(0.2, 0.2), (0.4, 0.2), (0.4, 0.4)])]
