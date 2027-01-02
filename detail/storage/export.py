@@ -765,6 +765,10 @@ def export_experiment(
                     _refuse_if_changed(rel, hashed[rel], _signature(handle))
                     # From the open handle, so the header's size is the one just compared.
                     member = tar.gettarinfo(arcname=f"{_ROOT}/{rel}", fileobj=handle)
+                    # Whose files they are is not part of the experiment, and an archive
+                    # is made to be sent: it held the name of the account that made it.
+                    member.uid = member.gid = 0
+                    member.uname = member.gname = ""
                     tar.addfile(member, _MeteredReader(handle, packing.read))
                     _refuse_if_changed(rel, hashed[rel], _signature(handle))
                 packing.done()

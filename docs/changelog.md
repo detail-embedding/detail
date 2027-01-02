@@ -14,6 +14,7 @@ What changed in each labelled release of Detail, newest first. To get a newer re
 - **A tool that runs out of GPU memory says which run is using that GPU.** Test prompts, the keypoint test and Quick segment are not queued: they run at once, beside your runs. They now offer to pause the queue or to use another GPU.
 - **The launch windows grey Run and say why** while something is missing, and processing and analysis runs start from the same window.
 - **A keypoint distill can start without a cut-off when the patch method is the teacher.** It teaches at 0.6; before, it refused to run until you chose one. When the runs you teach from come from methods with different defaults, Detail asks you for one.
+- **An exported experiment no longer holds your account name.** Every file in an archive made by **Export experiment** named the account that made it, so whoever you sent it to could read it. Archives you made before still hold it.
 - **A folder of videos gets one alias.** Importing several videos from one folder at the same moment could register that folder two or three times under different aliases.
 
 **Install Detail again after you update.** This release needs Ultralytics 8.4.87 or newer. With an older one, a detection or a training could run on another GPU than the one it was given, so Detail now refuses to use it and says which command updates it. The commands are in [Launch and update](user-guides/launch-and-update.md).

@@ -2529,7 +2529,8 @@ file holds an absolute path (a home folder such as `/home/…` or `/Users/…`, 
 drive such as `D:\`), since that path would not exist on the other machine; if one
 does, it stops and names the file, the line and the path. Text you wrote is not
 checked: your metadata table, a description, a note, or a recorded error message can
-mention any folder. The archive is written as `<out>.partial` and
+mention any folder. The archive does not hold the name of the account that made it. It is
+written as `<out>.partial` and
 renamed when it is complete, so a stopped export never leaves a file that looks
 finished. A video-excluded import is
 fully analysis-ready (embeddings, tracking re-tuning, metadata); the
