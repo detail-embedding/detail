@@ -61,6 +61,7 @@ from detail.models.hf_access import HFHubModel
 from detail.storage import experiment as experiment_store
 from detail.storage import recording as recording_store
 from detail.storage.zarr_io import DetectionPartWriter
+from detail.storage.zarr_io import PartZarrReader
 
 H, W = 24, 32
 
@@ -3659,6 +3660,117 @@ def test_dataset_label_rejects_unknown_sampling(tmp_path):
     )
     assert res.exit_code != 0
     assert "sampling" in res.output.lower()
+
+
+def _clean_cli_setup(tmp_path, frames_csv):
+    """Two recordings tracked through the CLI with the same settings, and a frame list."""
+    from tests import experiments
+
+    r = CliRunner()
+    r.invoke(main, ["experiment", "create", "p1", "--dir", str(tmp_path)])
+    pdir = str(tmp_path / "p1")
+    for name in ("recording_001", "recording_002"):
+        recording_store.create_recording(pdir, name)
+        recording_dir = Path(pdir) / "recordings" / name
+        experiments.add_video_parts(recording_dir, [3])
+        experiments.add_tracking_parts(recording_dir, tracking_run_id=None)
+        data = recording_store.read_recording(recording_dir)
+        data["detection_runs"] = [
+            experiments.run_entry("detection", "det_01", model_id="sam3")
+        ]
+        recording_store.write_recording(recording_dir, data)
+        result = r.invoke(
+            main,
+            [
+                "tracking", "run", "--experiment", pdir, "--recording", name,
+                "--detection", "det_01",
+            ],
+        )  # fmt: skip
+        assert result.exit_code == 0, result.output
+    listed = tmp_path / "frames.csv"
+    listed.write_text(frames_csv, encoding="utf-8")
+    return r, pdir, str(listed)
+
+
+def _object_ids(pdir, recording_id, track_id):
+    part = (
+        Path(pdir) / "recordings" / recording_id / "tracking" / track_id
+        / "assignments" / "part_001.zarr"
+    )  # fmt: skip
+    return PartZarrReader(part, "track_assignment").read()["object_id"].tolist()
+
+
+def test_track_clean_run_leaves_the_listed_frames_out_of_a_copy(tmp_path):
+    r, pdir, listed = _clean_cli_setup(
+        tmp_path,
+        "recording,frame_idx\nrecording_001,1\nrecording_002,2\n",
+    )
+    result = r.invoke(
+        main,
+        [
+            "track-clean", "run", "--experiment", pdir, "--recording", "recording_001",
+            "--source", "track_01", "--frames", listed,
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "recording_001: track_02 leaves out 1 frame" in result.output
+    data = recording_store.read_recording(Path(pdir) / "recordings" / "recording_001")
+    made = data["tracking_runs"][-1]
+    assert (made["tracker_id"], made["source_run_id"]) == ("track_clean", "track_01")
+    assert _object_ids(pdir, "recording_001", "track_01") == [0, 0, 0]
+    assert _object_ids(pdir, "recording_001", "track_02") == [0, -1, 0]
+
+
+def test_process_track_clean_runs_every_recording_from_one_list(tmp_path):
+    """A recording the list does not name still gets its copy, with the same settings as the
+    others', so a later stage takes them as one batch."""
+    from detail.api import run_spec
+    from detail.api.experiment import Experiment
+
+    r, pdir, listed = _clean_cli_setup(
+        tmp_path,
+        "recording,first_frame,last_frame\nrecording_002,0,1\n",
+    )
+    result = r.invoke(
+        main,
+        [
+            "process", "track-clean", "--experiment", pdir,
+            "--recording", "recording_001", "--recording", "recording_002",
+            "--source-ref", "recording_001:track_01", "--frames", listed,
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "recording_001: track_02 leaves out 0 frames" in result.output
+    assert "recording_002: track_02 leaves out 2 frames" in result.output
+    assert _object_ids(pdir, "recording_001", "track_02") == [0, 0, 0]
+    assert _object_ids(pdir, "recording_002", "track_02") == [-1, -1, 0]
+    specs = [
+        run_spec.freeze_spec(run_spec.spec_from_run(one, "tracking", "track_02"))
+        for one in Experiment.open(Path(pdir)).recordings
+    ]
+    assert specs[0] == specs[1]
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("recording,frame_idx\nrecording_009,1\n", "no recording 'recording_009'"),
+        ("recording,mouse,frame_idx\nrecording_001,x,1\n", "unknown columns"),
+    ],
+)
+def test_track_clean_refuses_a_list_it_cannot_use(tmp_path, text, message):
+    r, pdir, listed = _clean_cli_setup(tmp_path, text)
+    result = r.invoke(
+        main,
+        [
+            "track-clean", "run", "--experiment", pdir, "--recording", "recording_001",
+            "--source", "track_01", "--frames", listed,
+        ],
+    )  # fmt: skip
+    assert result.exit_code != 0
+    assert "frames.csv: " in result.output and message in result.output
+    data = recording_store.read_recording(Path(pdir) / "recordings" / "recording_001")
+    assert len(data["tracking_runs"]) == 1
 
 
 def _capture_label_dataset(monkeypatch):

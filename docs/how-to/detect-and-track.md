@@ -475,7 +475,8 @@ expected with the defaults, and you can leave them.
 | 12 | **Delete run** | Deletes the run and its results, after asking. |
 
 The page also has **Export…**, at the top right: see [Save the tracks as
-files](#save-the-tracks-as-files).
+files](#save-the-tracks-as-files). **Run track_clean →**, added after this picture was taken, makes
+a copy of the track without [frames you list](../cli.md#leave-frames-out-of-a-track).
 
 ### A recording's track
 

@@ -1138,6 +1138,7 @@ register(
 _RUN_TARGETS: dict[str, tuple[str, ...]] = {
     "detection": ("masks",),
     "tracking": ("tracks",),
+    "track_clean": ("tracks",),
     "embedding": ("vectors",),
     # §26 *Analysis and export*: the five keypoint targets read a track run by default and a
     # detect run for its raw, unassigned poses, so both modules produce all five.

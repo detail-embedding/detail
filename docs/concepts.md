@@ -284,6 +284,11 @@ the **anchor tracker**, works on each frame independently:
 A simple single-subject IoU tracker is also provided. See [Using the CLI](cli.md#tracking) for
 when to use which.
 
+Frames whose outline is wrong can be left out of a track: you list them in a file, and Detail
+makes a copy of the tracking run without them. The original run is kept. Later stages treat a
+left-out frame as one where the subject was not found. See
+[Leave frames out of a track](cli.md#leave-frames-out-of-a-track).
+
 ## Orient with keypoints
 
 The steps are on [Orient with keypoints](how-to/keypoints.md).

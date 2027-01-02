@@ -180,6 +180,7 @@ nav:
       - Module settings:  # generated per config model by scripts/gen_docs_modules.py
           - Detection: modules/detection.md
           - Tracking: modules/tracking.md
+          - Leave frames out of a track: modules/track_clean.md
           - Embedding: modules/embedding.md
           - Keypoint detect: modules/keypoint_detect.md
           - Keypoint track: modules/keypoint_track.md

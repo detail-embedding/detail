@@ -18,4 +18,5 @@ from detail.gui.modules import embedding as _embedding  # noqa: F401
 from detail.gui.modules import keypoint_detect as _keypoint_detect  # noqa: F401
 
 from detail.gui.modules import keypoint_track as _keypoint_track  # noqa: F401
+from detail.gui.modules import track_clean as _track_clean  # noqa: F401
 from detail.gui.modules import tracking as _tracking  # noqa: F401

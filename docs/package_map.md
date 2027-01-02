@@ -156,6 +156,7 @@ detail/
 │   ├── zarr_store.py     # the zarr doorway: open_group(path, mode=, format=) on the retrying
 │   │                     # LocalStore; checks a group's number and writes it on a new one
 │   ├── zarr_io.py        # detection/tracking/embedding/kinematics zarr writers and readers
+│   ├── frame_list.py     # §13: the CSV of frames to leave out of a track, and its spans
 │   ├── keypoint_zarr.py  # §26: the detect part (one row per pose instance, no subject: points, scores,
 │   │                     # candidates, detection_row, extras/), the track's assignment part
 │   │                     # (subject_id, inside) and its per-subject part (instance_row, points)
@@ -235,6 +236,7 @@ detail/
 │   │                           # show — a keypoint teacher tested before a distill
 │   ├── _embedding_worker.py    # per-(track, part) embedding worker (DataLoader + embed_batch)
 │   ├── tracking.py             # tracking job runner
+│   ├── track_clean.py          # §13: a copy of a tracking run with listed frames left out
 │   ├── prompt_test.py          # prompt-test (synchronous, in-process — §8)
 │   ├── render_preview.py       # render-preview (synchronous, in-process — §14)
 │   ├── dataset_export.py, training.py, labeling.py    # §12

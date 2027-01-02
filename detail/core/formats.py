@@ -310,6 +310,12 @@ _CODE_FIRST = (
 )
 
 
+#: The set that is the first to hold a track with frames left out (§13). A cleaned track is
+#: an ordinary tracking run, and no row means anything new, so an older Detail reads it
+#: correctly and the number stays.
+_SET_V140 = "v1.4.0"
+
+
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
     """Places under an experiment."""
     return tuple(("experiment", pattern) for pattern in patterns)
@@ -567,7 +573,18 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         open={"streams[].metadata": "an importer's own"},
         entry_lists=_RECORDING_ENTRY_LISTS,
-        shapes=_FIRST,
+        shapes=(
+            *_FIRST,
+            ShapeChange(
+                1,
+                2,
+                "A tracking run that is a copy of another with frames left out names the run "
+                "it was made from (`source_run_id`), and its settings hold that run's.",
+                raises=False,
+                old_meaning="a tracking run without `source_run_id` was made by a tracker",
+                sample_set=_SET_V140,
+            ),
+        ),
         pre_release=(
             _old(
                 _DOWNSAMPLED,
@@ -670,6 +687,15 @@ _ROWS: tuple[Format, ...] = (
                 old_meaning="a job.json without `pid` reads as a run whose worker was never "
                 "recorded",
                 sample_set=_SET_V111,
+            ),
+            ShapeChange(
+                1,
+                3,
+                "The job of a copy of a track lists the frames it leaves out (`frames`: class, "
+                "first and last frame, reason).",
+                raises=False,
+                old_meaning="no other job lists frames this way",
+                sample_set=_SET_V140,
             ),
         ),
         pre_release=(
@@ -831,6 +857,16 @@ _ROWS: tuple[Format, ...] = (
                 raises=False,
                 old_meaning=_PARTIAL_STATUS,
                 sample_set=_SET,
+            ),
+            ShapeChange(
+                1,
+                2,
+                "A copy of a track with frames left out names the run it was made from "
+                "(`source_run_id`) and counts its frames (`n_frames_listed`, "
+                "`n_frames_left_out`).",
+                raises=False,
+                old_meaning="a record without `source_run_id` is of a run a tracker made",
+                sample_set=_SET_V140,
             ),
         ),
     ),

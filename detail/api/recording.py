@@ -57,6 +57,7 @@ from detail.storage import id_allocator
 from detail.storage import integrity
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
+from detail.storage import records
 from detail.storage import spatial as spatial_store
 from detail.storage import stream_presets
 from detail.storage import unreadable_items
@@ -2876,6 +2877,37 @@ class Recording:
         if hyperparams is not None:
             config["hyperparams"] = hyperparams
         return self.run("tracking", config)
+
+    def run_track_clean(self, source_track_id: str, frames: list[dict]) -> RunHandle:
+        """Copy one tracking run with ``frames`` left out of its tracks (Section 13). The
+        source run is not changed, and the copy is an ordinary tracking run.
+
+        ``frames`` is what :meth:`Experiment.read_frame_list` returns. It may list other
+        recordings too; this run takes its own.
+        """
+        from detail.api import run_spec
+
+        return self.run(
+            "track_clean",
+            {
+                "source_spec": run_spec.spec_from_run(
+                    self, "tracking", source_track_id
+                ),
+                "frames": list(frames),
+            },
+        )
+
+    def frames_left_out(self, tracking_run_id: str) -> tuple[int, int] | None:
+        """``(left out, listed)`` for a cleaned tracking run (§13), or ``None`` for any other.
+
+        Fewer left out than listed means the track was not there on the rest."""
+        track_yaml = self.dir / "tracking" / tracking_run_id / "track.yaml"
+        if not track_yaml.exists():
+            return None
+        meta = records.read_record(track_yaml, "track_record")
+        if "n_frames_left_out" not in meta:
+            return None
+        return int(meta["n_frames_left_out"]), int(meta["n_frames_listed"])
 
     # -- keypoints (§26): PR 4 -- the detect stage ------------------------------- #
     def run_keypoint_detect(

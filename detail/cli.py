@@ -49,6 +49,7 @@ from detail.cli_numbers import parse_finite
 from detail.cli_compute import backend_options
 from detail.cli_compute import compute_target
 from detail.cli_paths import UserPath
+from detail.configs.track_clean import TrackCleanConfig
 from detail.configs.stream_select import BorisSelectionConfig, MedpcSessionConfig
 from detail.configs.dataset_export import DatasetExportConfig
 from detail.configs.dataset_export import frame_selection as dataset_frame_selection
@@ -3532,6 +3533,59 @@ def tracking_run(
     _check_status(run, "tracking")
 
 
+_FRAME_LIST_OPT = click.option(
+    "--frames", "frames_csv", required=True, metavar="CSV",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help=TrackCleanConfig.model_fields["frames"].description,
+)  # fmt: skip
+
+
+def _read_frame_list(proj, frames_csv: Path) -> list[dict]:
+    try:
+        return proj.read_frame_list(frames_csv)
+    except ValueError as e:
+        raise click.ClickException(f"{frames_csv.name}: {e}")
+
+
+def _echo_frames_left_out(recording, track_id: str) -> None:
+    left_out, listed = recording.frames_left_out(track_id)
+    plural = "" if left_out == 1 else "s"
+    line = f"{recording.name}: {track_id} leaves out {left_out:,} frame{plural}"
+    if left_out < listed:
+        line += f" of {listed:,} listed; the track was not there on the rest"
+    click.echo(line)
+
+
+@main.group()
+def track_clean() -> None:
+    """Track-clean — copy a tracking run with listed frames left out of its track."""
+
+
+@track_clean.command("run")
+@_EXPERIMENT_OPT
+@_RECORDING_OPT
+@click.option(
+    "--source", "source_id", required=True,
+    help="Tracking run (track_NN) to copy. It is not changed.",
+)  # fmt: skip
+@_FRAME_LIST_OPT
+def track_clean_run(
+    experiment_dir: Path, recording_id: str, source_id: str, frames_csv: Path
+) -> None:
+    """Submit a track-clean run; blocks until complete."""
+    proj = _open_experiment(experiment_dir)
+    sess = _recording(proj, recording_id)
+    frames = _read_frame_list(proj, frames_csv)
+    try:
+        run = sess.run_track_clean(source_id, frames)
+    except ValueError as e:
+        raise click.ClickException(str(e))
+    click.echo(f"submitted track-clean: {run.id}")
+    _stream_progress(run, "track-clean")
+    _check_status(run, "track-clean")
+    _echo_frames_left_out(sess, run.id)
+
+
 # --------------------------------------------------------------------------- #
 # embedding
 # --------------------------------------------------------------------------- #
@@ -3833,6 +3887,45 @@ def process_tracking(
     click.echo(f"submitted processing run: {run.id}")
     _stream_processing_progress(run, "tracking")
     _check_status(run, "processing")
+
+
+@process.command("track-clean")
+@_EXPERIMENT_OPT
+@_RECORDINGS_OPT
+@click.option(
+    "--source-ref", "source_ref", required=True,
+    help="RECORDING:track_NN — the tracking run to copy. Every other recording takes its "
+    "own run with the same settings.",
+)  # fmt: skip
+@_FRAME_LIST_OPT
+def process_track_clean(
+    experiment_dir: Path,
+    recording_ids: tuple[str, ...],
+    source_ref: str,
+    frames_csv: Path,
+) -> None:
+    """Run track-clean across the selected recordings; writes an experiment run (run_NNN).
+
+    One list covers them all. A recording it does not name gets an unchanged copy, so the
+    later stages can take every recording from one run."""
+    proj = _open_experiment(experiment_dir)
+    config = {
+        "source_spec": _spec_from_ref(proj, "tracking", source_ref),
+        "frames": _read_frame_list(proj, frames_csv),
+    }
+    try:
+        refs = _resolve_recording_refs(proj, recording_ids)
+        run = _with_stage_progress(
+            lambda bar: proj.run_processing("track_clean", refs, config, progress=bar)
+        )
+    except ValueError as e:
+        raise click.ClickException(str(e))
+    click.echo(f"submitted processing run: {run.id}")
+    _stream_processing_progress(run, "track-clean")
+    _check_status(run, "processing")
+    record = next(r for r in proj.processing_runs if r.get("id") == run.id)
+    for rid, entry in record["per_recording"].items():
+        _echo_frames_left_out(proj.get_recording(rid), entry["run_id"])
 
 
 @process.command("embedding")

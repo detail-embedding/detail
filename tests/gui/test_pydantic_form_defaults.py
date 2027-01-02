@@ -87,6 +87,8 @@ def _discard_widgets(qapp):
 #: `test_every_no_scalar_entry_is_still_true` fails on one that has grown a field.
 NO_SCALAR_FIELDS = {
     "TrackingConfig": "a tracker id plus that tracker's own hyperparameter dict",
+    "TrackCleanConfig": "a tracking run and a list of frames read from a file; both are "
+    "required, so neither has a default to open on",
     "CsvStreamConfig": "a column name, a choice, and a list of channels — every value is "
     "read off the CSV being imported, so there is no number or toggle to seed",
     "MedpcSessionConfig": "an optional subject, box and session number that pick one block "

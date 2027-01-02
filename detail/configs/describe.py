@@ -472,6 +472,7 @@ def _default_str(p: dict) -> str:
 _DISPLAY_NAMES = {
     "query": "Behavior scan",
     "temporal_clustering": "Behavior clustering",
+    "track_clean": "Leave frames out of a track",
     # Methods and trainers carry no display name of their own; these match the tail of
     # their Modules nav label ("Query method - soft k-NN"), which the mangled id did not
     # ("Soft knn", "Dtw finch", "Ultralytics yolo").

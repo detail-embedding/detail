@@ -73,6 +73,7 @@ from PyQt6.QtWidgets import (
 
 from detail import docs_access
 from detail import surfaces
+from detail.configs.tracking import TRACKING_MODULES
 from detail.gui import sizing
 from detail.gui.dialog import Dialog
 from detail.gui.refusals import show_refusal
@@ -6320,6 +6321,9 @@ def _next_stages(module_id: str | None) -> list[str]:
     from detail.executor.runners import PROCESSING_MODULES
     from detail.gui.launch import _ordered_module_ids
 
+    # A cleaned run is a tracking run to every stage after it, so it offers what one does.
+    if module_id in TRACKING_MODULES:
+        module_id = "tracking"
     return _ordered_module_ids(
         [
             m.module_id
@@ -6598,16 +6602,19 @@ class RunDetailPage(QWidget):
             "module_id": next_module,
             "recording_ids": record.get("recording_ids") or [],
         }
-        # A stage that reads this run as a *second* input (embedding reading a keypoint track
-        # run, §14) has its own upstream picker too; name this run's settings so the form opens
-        # on them rather than on whichever group happens to cover the most recordings. Nothing
-        # else is guessed: the alignment mode depends on the camera (Tenet 9).
+        # Name this run's settings, so a form that takes them (`prefer_upstream_spec`) opens on
+        # this run rather than on whichever group happens to cover the most recordings:
+        # embedding for its second input (a keypoint track run, §14), and track_clean, where
+        # the other animal's track would look just as right. Nothing else is guessed: the
+        # alignment mode depends on the camera (Tenet 9).
         from detail.executor.runners import PROCESSING_MODULES
 
         module_id = record.get("module_id")
+        if module_id in TRACKING_MODULES:
+            module_id = "tracking"  # what every picker of these runs asks for
         reader = PROCESSING_MODULES.get(next_module)
-        if reader is not None and module_id in _aux_modules(reader):
-            spec = self._this_runs_spec(record)
+        if reader is not None and module_id in {reader.upstream} | _aux_modules(reader):
+            spec = self._this_runs_spec(record, module_id)
             if spec is not None:
                 seed["upstream_specs"] = {module_id: spec}
         dialog = LaunchRunDialog(self._experiment, parent=self, seed=seed)
@@ -6618,7 +6625,7 @@ class RunDetailPage(QWidget):
         ):
             self._on_run_launched(dialog.run_handle)
 
-    def _this_runs_spec(self, record: dict) -> dict | None:
+    def _this_runs_spec(self, record: dict, module_id: str) -> dict | None:
         """This run's settings as a run spec (§6.5), read from the first recording it
         completed; ``None`` when it completed none."""
         from detail.api import run_spec
@@ -6628,9 +6635,7 @@ class RunDetailPage(QWidget):
             if info.get("status") != "complete" or not stage_run:
                 continue
             recording = self._experiment.get_recording(recording_id)
-            return run_spec.spec_from_run(
-                recording, str(record.get("module_id")), str(stage_run)
-            )
+            return run_spec.spec_from_run(recording, module_id, str(stage_run))
         return None
 
     def _delete(self) -> None:
@@ -6717,7 +6722,7 @@ class RunDetailPage(QWidget):
     def _queue_previews(self, record) -> None:
         """A finished tracking run has masks to shrink for the previews (§3): queue its
         recordings on the app's preview queue. Nothing to do for any other module."""
-        if not record or record.get("module_id") != "tracking":
+        if not record or record.get("module_id") not in TRACKING_MODULES:
             return
         if record.get("status") != "complete":
             return
