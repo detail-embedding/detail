@@ -394,9 +394,12 @@ def _gpu_numbers(piece: Mapping) -> list[int]:
     return [number for number in listed if _whole(number)]
 
 
-def _hold_gpus(piece: dict, given: Sequence[gpu_state.GpuState]) -> None:
+def _hold_gpus(
+    piece: dict, given: Sequence[gpu_state.GpuState | gpus.GrantedGpu]
+) -> None:
     """Write which GPUs ``piece`` has: those of ``given``, as the reading they were
-    given by has them, or none for a piece that has none (any more).
+    given by has them (or, after a repair of the queue, as the worker on them wrote
+    them), or none for a piece that has none (any more).
 
     **The one place that writes a piece's ``gpus`` and its ``granted_gpus``**, both
     from the one list: the identity of each GPU (number, uuid, name), and the numbers
@@ -1913,28 +1916,34 @@ class Scheduler:
         if pid is not None:
             self._take_as_running(step, piece, pid)
             # The copy is from before the give, so it names no GPU for this piece.
-            _hold_gpus(piece, self._gpus_the_worker_says(run_dir))
+            _hold_gpus(piece, self._gpus_the_worker_wrote(run_dir))
             self._log(f"{entry.get('id')}: its worker ({pid}) was found running")
             return
         wrote = self._terminal(run_dir)
         if wrote is not None:
             self._end_piece(piece, *wrote)
 
-    def _gpus_the_worker_says(self, run_dir: Path) -> list[gpu_state.GpuState]:
-        """The GPUs a job's worker wrote in its ``job.json`` when it started, as the last
-        reading has them. One the reading does not have is still taken, by its number.
-        """
+    @staticmethod
+    def _gpus_the_worker_wrote(run_dir: Path) -> tuple[gpus.GrantedGpu, ...]:
+        """The GPUs a job's worker wrote in its ``job.json`` when it started
+        (``gpus.job_gpus``): rows of the shape a piece's grant has, and read as one."""
         try:
-            numbers = rundir.read_envelope(run_dir).get("gpus")
+            rows = rundir.read_envelope(run_dir).get("gpus")
         except (OSError, StoredFormatError):
-            return []
-        read = {gpu.index: gpu for gpu in self._reading.gpus}
-        return [
-            read.get(number)
-            or gpu_state.GpuState(number, "", f"GPU {number}", 0, 0, None, ())
-            for number in (numbers if isinstance(numbers, list) else [])
-            if isinstance(number, int) and not isinstance(number, bool)
+            return ()
+        rows = [
+            row
+            for row in (rows if isinstance(rows, list) else [])
+            if isinstance(row, Mapping)
         ]
+        wrote = {
+            "gpus": [row.get("index") for row in rows],
+            queue_store.GRANTED_GPUS: rows,
+        }
+        try:
+            return queue_store.granted_gpus(wrote)
+        except GrantIdentityError:
+            return ()
 
     @staticmethod
     def _take_as_running(step: Mapping, piece: dict, pid: int) -> None:

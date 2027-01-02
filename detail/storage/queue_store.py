@@ -364,8 +364,8 @@ def read_queue() -> dict | None:
     nothing.
 
     Raises:
-        StoredFormatError: the file is damaged, or missing beside its earlier copy, or a newer Detail's scheduler wrote it
-            with a higher number.
+        StoredFormatError: the file is damaged, or missing beside its earlier copy, or
+            a newer Detail's scheduler wrote it with a higher number.
         OSError: the system refused the read.
         ComputerIdError: the queue folder cannot be named.
     """

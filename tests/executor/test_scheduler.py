@@ -4460,7 +4460,6 @@ def test_after_a_queue_put_back_a_running_job_keeps_its_gpu(
     queue_files.added_as(folder, runs)
     queue_files.added_as(queue_stand_in.make_run_dirs(waits), waits)
     queue_files.write_job_json(folder, "running")
-    rundir.update_payload(folder, gpus=[0])  # as its worker does when it starts
     worker = queue_stand_in.sleeper(tmp_path, str(folder))
     used = 20 * gpu_readings.GIB
     gpu_readings.use(
@@ -4468,12 +4467,20 @@ def test_after_a_queue_put_back_a_running_job_keeps_its_gpu(
         tmp_path,
         gpu_readings.gpu(0, used=used, processes=((worker.pid, used),)),
     )
+    given = core_gpus.GrantedGpu(
+        index=0, uuid=gpu_readings.uuid(0), name="NVIDIA RTX A6000"
+    )
+    with monkeypatch.context() as in_the_worker:
+        for name, value in core_gpus.grant_env([given]).items():
+            in_the_worker.setenv(name, value)
+        rundir.update_payload(folder, gpus=core_gpus.job_gpus("cuda"))
     try:
         _put_back_from([runs, waits])
         sched = make()
         sched.tick()
         (found,), (waiting,) = _pieces(_entry(runs)), _pieces(_entry(waits))
         assert (found["state"], found["gpus"]) == ("running", [0])
+        assert queue_store.granted_gpus(found) == (given,)
         assert (waiting["state"], waiting["gpus"]) == ("waiting", [])
         assert sched.starts.calls == []
     finally:
