@@ -11,6 +11,7 @@ There is one queue per user account on each computer. Its folder::
       env/<entry_id>.json           the environment of the process that launched an entry
       scheduler.lock                locked by the live scheduler
       start.lock                    taken while a scheduler is started or decides to exit
+      remove.lock                   taken while a removed run's launch is undone
       queue.prev.json               the queue as it was up to a minute ago
       queue.unreadable-<utc>.json   a queue.json a starting scheduler could not read
       scheduler.log                 the scheduler's output

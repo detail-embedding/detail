@@ -1485,6 +1485,47 @@ def test_a_piece_takes_as_many_free_gpus_as_it_can_use_at_once(
     assert env["DETAIL_GPUS"] == "0,1"
 
 
+def test_a_gpu_used_by_a_tool_that_said_hello_is_given(
+    make, exp, monkeypatch, tmp_path
+):
+    """What ``hello`` is for: the memory of the app's own model is Detail's, and does not
+    keep a queued run waiting as another program's does."""
+    tool = os.getppid()  # alive, and not started by this process, the scheduler here
+    used = 9 * gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(
+            0, total=11 * gpu_readings.GIB, used=used, processes=((tool, used),)
+        ),
+    )
+    sched = make()
+    entry = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
+    _add(sched, entry)
+    assert _waiting_for(entry)[0] == "gpu_other"
+    said = {"pid": tool, "create_time": processes.process_start(tool), "kind": "app"}
+    assert _send(sched, "hello", said)["ok"]
+    assert sched.tick() and _gpus_of(entry) == [[0]]
+
+
+def test_the_gpu_a_tool_works_on_is_given_last_even_with_the_most_free_memory(
+    make, exp, monkeypatch, tmp_path
+):
+    tool, gib = os.getppid(), gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, used=1 * gib, processes=((tool, 1 * gib),)),
+        gpu_readings.gpu(1, used=3 * gib),
+    )
+    sched = make()
+    said = {"pid": tool, "create_time": processes.process_start(tool), "kind": "app"}
+    assert _send(sched, "hello", said)["ok"]
+    entry = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
+    _add(sched, entry)
+    assert _gpus_of(entry) == [[1]]
+
+
 def test_which_free_gpu_is_given_first(make, exp, monkeypatch, tmp_path):
     """One no interactive tool has memory on, then the one with the most free memory,
     then the lowest number."""

@@ -2275,3 +2275,59 @@ def test_a_wait_that_a_write_ended_does_not_put_the_next_read_by_the_clock_off(
         link.wait_for_change(0.5)
         ended.append(now_ms[0])
     assert ended == [100_200, 100_260, 100_500, 101_000]
+
+
+def test_a_recording_whose_worker_outlived_its_coordinator_is_followed(
+    scene, monkeypatch
+):
+    """The scheduler and the coordinator are lost while recording_000 runs. GPU 1 comes free, so the next
+    coordinator is started while that worker still runs: it must follow it, not fail it and run it again.
+    """
+    reading = gpu_readings.use(
+        monkeypatch,
+        scene.tmp_path,
+        gpu_readings.gpu(0),
+        gpu_readings.gpu(1, used=20 * 1024**3),
+    )
+    scene.hold("recording_000")
+    run_id = scene.run(0, 1)
+    entry_id = scene.entry_id(run_id)
+    first = scene.started("recording_000")
+    queue_stand_in.wait_queue(
+        lambda q: queue_stand_in.piece_of(q, entry_id, "recording_000")["state"]
+        == "running",
+        "started",
+    )
+    _kill(_scheduler_pid(), runs_store.read_coordinator_pid(scene.dir, run_id))
+    gpu_readings.write(reading, gpu_readings.gpu(0), gpu_readings.gpu(1))
+    queue_store.wake()
+    second = scene.started("recording_001")
+    assert local.pid_alive(first["pid"]) and second["gpus"] == "1"
+    code_stand_in.until(
+        lambda: scene.job("recording_001", second["run_id"])["status"] == "complete",
+        "the other",
+    )
+    assert scene.job("recording_000", first["run_id"])["status"] == "running"
+    scene.let_go("recording_000")
+    record = scene.ended(run_id)
+    assert record["status"] == "complete", record
+    assert scene.recorded("recording_000") == [(first["run_id"], "complete")]
+    assert len(scene.told("recording_000")) == 1
+
+
+def test_a_request_that_could_not_be_written_is_sent_again_in_order(monkeypatch):
+    """A full disk while a recording ends: a lost ``finished`` leaves its run waiting for
+    good."""
+    sent, refusals = [], [OSError("full"), OSError("full")]
+
+    def send(kind, body):
+        if refusals:
+            raise refusals.pop()
+        sent.append((kind, body["key"]))
+
+    monkeypatch.setattr(queue_store, "send_request", send)
+    link = QueueLink("q000001", 1)
+    link.tell("started", key="a")
+    link.tell("finished", key="a")
+    assert sent == []
+    assert link.flush() and sent == [("started", "a"), ("finished", "a")]

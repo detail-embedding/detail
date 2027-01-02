@@ -3273,6 +3273,7 @@ A **piece** is the unit the scheduler hands a GPU or a slot to: one recording of
 ```
 <CONFIG_DIR>/queue/<computer_id>/
   queue.json                    the queue (format 1)
+  queue_id.yaml                 the queue's id: made once, never rewritten (format 1)
   requests/                     one file per request: <sent_ns:020d>_<pid>_<rand6>.json (format 1)
   env/<entry_id>.json           the environment of the process that launched an entry (format 1)
   scheduler.lock                locked by the live scheduler
@@ -3974,7 +3975,7 @@ A second run of a stage on a recording is accepted and **waits** (`same_recordin
 |---|---|
 | `gpu` | `waiting for a GPU`: a piece has a GPU the waiting piece could be given |
 | `gpu_leaving` | `waiting for GPU {n}: a process of a run that ended is still on it (pid {pid})`: no piece has any GPU the waiting piece could be given, and at least one of them is kept for a process whose piece ended or left the queue (*A GPU stays taken*, above). `{n}` is the lowest-numbered such GPU and `{pid}` the lowest pid kept on it. While a piece has another GPU the waiting piece could be given, the reason is `gpu` |
-| `gpu_other` | `waiting for GPU {n}, in use by another program`: every GPU the piece may use is free of Detail's work and in use by something else. `{n}` is the lowest-numbered of them. On Windows, while `interactive[]` is not empty, the text is `waiting for GPU {n}, in use by another program or by Detail's own tools`, since nothing of Detail's can be subtracted there (*Reading the GPUs*). The only reason Start anyway is offered for |
+| `gpu_other` | `waiting for GPU {n}, in use by another program`: every GPU the piece may use is free of Detail's work and in use by something else. `{n}` is the one of them with the most free memory, the lowest number on a tie. On Windows, while `interactive[]` is not empty, the text is `waiting for GPU {n}, in use by another program or by Detail's own tools`, since nothing of Detail's can be subtracted there (*Reading the GPUs*). The only reason Start anyway is offered for |
 | `queue_paused` | `waiting: the queue is paused` |
 | `paused` | `paused` |
 | `same_recording` | `waiting for {run_id}, which runs {module} on the same recording` |
@@ -4607,7 +4608,7 @@ class QueueSettings(BaseModel):
 
 | surface | one run | `{c}` runs |
 |---|---|---|
-| the app: the queue's notice, a strip under the top buttons, and the line above Active processes' table | `1 run was cut off by a restart. Resume it to run it again.` | `{c} runs were cut off by a restart. Resume them to run them again.` |
+| the app: the queue's notice, a strip under the top buttons; on Active processes the headline says it | `1 run was cut off by a restart. Resume it to run it again.` | `{c} runs were cut off by a restart. Resume them to run them again.` |
 | every command: one line on standard error | `1 run was cut off by a restart. Run "detail queue resume" to run it again.` | `{c} runs were cut off by a restart. Run "detail queue resume" to run them again.` |
 
 **On the resume** of an entry a restart paused (`resume_entry`, or `resume_queue` for all of them):
