@@ -1120,7 +1120,6 @@ def build_exports(build: Build) -> None:
         box_a,
         ["clip"],
         scope=ExportScope(frames=(10, 30)),
-        embed_run=build.made["embed"],
     )
     last = exported(
         build,

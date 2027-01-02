@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from detail.configs.launch import refuse_unknown_settings
 from detail.core.registries import TOOLS
 from detail.core.utils import cuda_available, utc_timestamp
 from detail.storage import owner_file
@@ -85,6 +86,8 @@ def run_tool(
     if tool_cls is None:
         raise ValueError(f"unknown tool {tool_id!r}; available: {sorted(TOOLS)}")
     tool = tool_cls()
+    if tool.launch_model is not None:
+        refuse_unknown_settings(tool_id, tool.launch_model, config)
 
     run_id = tool_runs.next_run_id(tool_id)
     out_dir = tool_runs.tool_run_dir(tool_id, run_id)

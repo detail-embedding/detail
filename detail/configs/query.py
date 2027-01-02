@@ -35,6 +35,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
+from detail.configs.launch import filled_in
+
 #: The method a run gets when nobody picks one. Named here rather than written into each
 #: surface: the CLI's option default, the GUI's opening selection and the API's model default
 #: are one fact, and three copies of it drift.
@@ -121,3 +123,45 @@ class QueryConfig(BaseModel):
             if name in out and out[name] is None:
                 out.pop(name)
         return out
+
+
+class QueryClip(BaseModel):
+    """One example or non-example clip: a recording and a span, in time or in frames."""
+
+    recording_id: Any = Field(None, description="The searched recording it is on.")
+    track_id: Any = Field(0, description="The animal it shows.")
+    start_t_ns: Any = Field(None, description="Its start, in nanoseconds.")
+    end_t_ns: Any = Field(None, description="Its end, in nanoseconds.")
+    start_frame: Any = Field(None, description="Its first frame, in place of a time.")
+    end_frame: Any = Field(None, description="Its last frame, in place of a time.")
+    n_rows: Any = filled_in("How many embedded rows it covers.", relaunched=True)
+
+
+class QueryBehavior(BaseModel):
+    """One behavior to search for."""
+
+    name: Any = Field(None, description="What to call it.")
+    examples: list[QueryClip] = Field(
+        default_factory=list, description="Clips that show it."
+    )
+    negatives: list[QueryClip] = Field(
+        default_factory=list, description="Clips that do not."
+    )
+    id: Any = filled_in("Its id within the run.", relaunched=True)
+
+
+class QueryLaunch(QueryConfig):
+    """Every key a query launch may carry (``configs/launch.py``)."""
+
+    source_recording_ids: Any = Field(None, description="The recordings to search.")
+    behaviors: list[QueryBehavior] = Field(
+        default_factory=list, description="What to search for, each with its clips."
+    )
+    method_params: Any = Field(
+        None,
+        description="The chosen method's own settings, listed on the method's page.",
+    )
+    trajectory_split_gap_ns: Any = Field(
+        None, description="trajectory_split_gap_s, in nanoseconds."
+    )
+    min_match_ns: Any = filled_in("min_match_s as resolved.", relaunched=True)

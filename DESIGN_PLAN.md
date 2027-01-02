@@ -846,12 +846,12 @@ the format changes: `scripts/check_stored_samples.py` fails while a writer and t
 disagree, and the `ShapeChange` that records the new shape says `raises=True` or `raises=False`
 in so many words (it has no default).
 
-**What a person types is checked where its names are fixed; a free-form settings dict is not.**
-The CLI's options and the typed API methods' signatures reject a name they do not have, and a
-tracker's, a trainer's and a stream importer's settings models refuse an unknown key. A run
-module's config model does not: it is a pydantic model with the default `extra="ignore"`, so a
-misspelt key passed in the dict to `Experiment.run_processing(module_id, config)` is dropped and
-the default used, without a word. That was so before this rule and this rule does not change it.
+**What a person types is checked, a free-form settings dict included.** The CLI's options and the
+typed API methods' signatures reject a name they do not have. A settings dict (a run's, a tracker's
+or a method's, a trainer's, a stream importer's, a comparison's, a tool's) is checked at the launch
+against the one complete list of what it may hold, and a name off the list is refused before
+anything is written (§6.5 *Every setting a launch may carry*). Until #301 a misspelt key in the
+dict of `Experiment.run_processing(module_id, config)` was dropped and the default used.
 A stored record is read with the rule above, and so is a file Detail exports for another copy to
 import (a skeleton under `skeleton:`, an example set, a stream preset, a heading definition): an
 older Detail imports a newer one's export past a key it does not know, and the number refuses one
@@ -1519,7 +1519,8 @@ its parameters (type / bounds / default / help / label) for the GUI form, the CL
 generated docs page, exactly as a `Tool` and a `ProcessingModule` do (§6.5). `import_stream`
 takes that model as a dict in its fourth argument, `config`, which is `None` when the caller
 supplied none. An importer with no `config_model` ignores it, and passing a config to one is
-refused.
+refused, as is a setting the model does not have (§6.5 *Every setting a launch may carry*), on an
+import, in a bundle manifest and when a setup is saved.
 
 **This is what keeps a configurable importer inside the registry.** Without a config channel
 there is nowhere to tell an importer *how* to read a file, so the first attempt at explicit
@@ -3543,6 +3544,8 @@ class ProcessingModule(ABC):
                           # as `cancelled`, through RunnerSpec.cancel_status (§6)
     progress_event_class: type | None = None     # the stage's ProgressEvent, registered with the job
     config_model: type[BaseModel] | None = None  # the pydantic config model (§6.5, below)
+    launch_model: type[BaseModel] | None = None  # every key a launch may carry; required of a
+                                                 # shipped module (*Every setting a launch may carry*)
     identity_fields: tuple[str, ...] = ()        # record keys that define the run's spec (*Upstream run specs*)
     lineage_ref: tuple[str, str] | None = None   # (upstream module_id, record field) lineage recurses through
     aux_refs: tuple[tuple[str, str], ...] = ()   # other inputs a run may read beside its lineage parent (§26)
@@ -3629,6 +3632,30 @@ them — plus the config-bearing runners that are not modules and so have no reg
 `configs/describe.py`. A new
 module ships a config model; ask `config_model` on the module rather than keeping a roster here,
 which is what went stale.
+
+**Every setting a launch may carry (`configs/launch.py`).** `config_model` is what a form, the CLI
+help and the parameter pages show; a launch's dict also carries nested inputs and values Detail
+resolves. So each module names a second model, `launch_model`: `config_model` plus every other key
+its code uses, each with a description. A launch is checked against it by name, at every level,
+before anything is read or written: `Experiment.run_processing`, `Experiment.run_analysis` and
+`Recording.run` through `runners.check_launch_settings`; a comparison, a tool and a stream import
+through `launch.refuse_unknown_settings`. The refusal (`UnknownSettingError`) names every unknown
+setting, and for each the closest name, the level it belongs at, or what replaced it.
+- **A key Detail writes itself** is declared with `filled_in()` and refused from a person, since it
+  would be overwritten. One that a saved batch's settings carry (`relaunched=True`) is accepted, so
+  those settings can be launched again, and resolved again.
+- **A setting that was removed** goes in the model's `retired_settings` with what to do instead.
+- **A registry member's own settings** (`hyperparams`, `method_params`, a track method's `config`)
+  are checked by `configs/method_params.resolve_method_params`; `owned_settings()` lets a launch
+  say that one passed at the top belongs inside.
+- **Stored settings are never refused by name.** The coordinator passes a batch's settings through
+  `runners.stored_launch_settings`, and a saved stream setup through `launch.known_settings`: both
+  drop what this Detail does not know (§2 *Members this Detail does not know*).
+- **Exports** declare theirs on `ExportTarget.options`; `exporters.check_request` refuses an option
+  none of the chosen targets reads.
+
+`tests/configs/test_launch_settings.py` keeps the lists complete: it reads each run type's source
+and fails on a key the code uses that its list does not have.
 
 ### Registration
 
@@ -7235,6 +7262,7 @@ class AnalysisModule(ABC):
                               #   default; only then may a report divide by seconds as fps
     progress_event_class: type | None = None
     config_model: type | None = None   # the pydantic config model (§6.5)
+    launch_model: type | None = None   # every key a launch may carry (§6.5)
     selects: tuple[str, str] | None = None   # (upstream module, config ref field) read
                               #   per recording, e.g. ("embedding", "embed_run_id")
     mutable: bool = False     # an authored run (§21): stays open after its compute
@@ -7279,7 +7307,7 @@ and one measurement option, `{sample_fps}`
 map the job carries; `tracking_run_id` stays set only when every recording's agrees.
 It writes the resolved options back too, the job carries them by name, and the record's
 `params` and each recording's `locations.yaml` name them (Tenet 9). A config that asks for
-`remove_thin_parts` is refused by `validate`, not silently measured whole (below).
+`remove_thin_parts` is refused at launch, not silently measured whole (below).
 
 **The body.** `tracks` carries, after every column an older export has, the body's centre,
 area, length, width and long-axis direction (`body_*`). **The body is the track's mask, with
@@ -13416,6 +13444,7 @@ class Tool(ABC):
     description: str    # one line, shown in the tools list
     category: str       # grouping in the tools list
     config_model: type  # pydantic model for the scalar parameters (§6.5's configs rule)
+    launch_model: type  # every key `config` may hold (§6.5)
 
     def run(self, config: dict, out_dir: Path,
             progress: Callable[[str, float, str], None] | None = None,

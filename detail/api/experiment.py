@@ -85,8 +85,10 @@ from detail.executor.local import (
 from detail.executor.runners import (
     ANALYSIS_MODULES,
     PROCESSING_MODULES,
+    check_launch_settings,
     import_runner_modules,
     job_params,
+    stored_launch_settings,
 )
 from detail.storage import activity
 from detail.storage import analysis_runs as analysis_store
@@ -661,7 +663,7 @@ class RunOrchestrator:
         # marked a healthy recording failed, and because the handler sits before `wait()` it
         # also abandoned a live worker, which kept the GPU and stalled the rest of the batch.
         try:
-            recording_config = dict(self._config)
+            recording_config = stored_launch_settings(self._module_id, self._config)
             recording_config["processing_run_id"] = self.id
             run = self._experiment.get_recording(sid).run(
                 self._module_id, recording_config
@@ -2521,8 +2523,10 @@ class Experiment:
         """Save an importer + its config for reuse on this experiment's other recordings.
 
         Raises:
-            ValueError: An invalid name, or the name exists and ``overwrite`` is False.
+            ValueError: An invalid name, the name exists and ``overwrite`` is False, or
+                ``config`` has a setting the importer does not.
         """
+        stream_presets.check_settings(importer, config)
         stream_presets.save_preset(
             self._dir, name, importer, config, offset_ns=offset_ns, overwrite=overwrite
         )
@@ -3273,6 +3277,7 @@ class Experiment:
         recording_ids = list(dict.fromkeys(recording_ids))
         if not recording_ids:
             raise ValueError("recording_ids must be non-empty")
+        check_launch_settings(module, config)
         if module.batch:
             # A batch module validates the whole subset once and its cross-recording step
             # needs the normalized config in the record (there is no per-recording
@@ -5344,6 +5349,7 @@ class Experiment:
         module = ANALYSIS_MODULES.get(module_id)
         if module is None:
             raise ValueError(f"unknown analysis module: {module_id!r}")
+        check_launch_settings(module, config)
         config = module.validate(self._dir, dict(config))
         # The copy is taken once the launch has passed its checks, and before its first
         # write in the experiment: a refused launch makes none (§6 *A run keeps its

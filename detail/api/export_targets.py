@@ -284,6 +284,7 @@ register(
         artifact="one .tar of the whole experiment, importable back into DETAIL",
         artifact_is_data=True,
         portable=True,
+        options=("include_video", "include_datasets", "gzip"),
         run=_run_bundle,
         estimate=est.bundle,
     )
@@ -658,6 +659,7 @@ register(
         scopes=("frames",),
         requires=("frames",),
         renders=clip_render.RENDERS,
+        options=("embed_run_id", "track_id", "renders", "crop", "size"),
         run=_run_clip,
         estimate=est.clip,
     )
@@ -881,6 +883,7 @@ register(
             "bout_durations.svg",
         ),
         scopes=("cluster", "selection", "recordings"),
+        options=("theme",),
         run=_run_instances,
         estimate=est.instances,
     )
@@ -900,6 +903,7 @@ register(
         artifact_is_data=True,
         figure_files=("ethogram.png", "ethogram.svg"),
         scopes=("cluster", "selection", "recordings"),
+        options=("theme",),
         run=_run_ethogram,
         estimate=est.ethogram,
     )
@@ -1070,6 +1074,7 @@ register(
         data_files=("clips.csv",),
         scopes=("cluster", "selection", "recordings"),
         renders=clip_render.RENDERS,
+        options=("renders", "crop", "size", "max_per_cluster"),
         run=_run_clips,
         estimate=est.clips,
     )
@@ -1118,6 +1123,7 @@ register(
         artifact="one figure per measurement of this comparison",
         data_files=("tables/",),
         figure_files=("figures/",),
+        options=("theme",),
         run=_run_comparison,
         estimate=est.report,
     )
@@ -1289,6 +1295,7 @@ register(
         artifact="embeddings.npy — one row per embedded frame",
         data_files=("embeddings_index.csv",),
         scopes=("recordings",),
+        options=("recording_id",),
         run=_run_vectors,
         estimate=est.vectors,
     )
@@ -1388,6 +1395,7 @@ register(
         ),
         artifact_is_data=True,
         scopes=("recordings",),
+        options=("recording_id",),
         run=_run_tracks,
         estimate=est.tracks,
     )
@@ -1565,6 +1573,7 @@ register(
         ),
         artifact_is_data=True,
         scopes=("recordings",),
+        options=("recording_id",),
         run=_run_masks,
         estimate=est.masks,
     )
@@ -1603,6 +1612,10 @@ def _keypoint_runs(
         if run_id and marker.is_file():
             out.append((recording_id, recording_dir, run_id))
     return sorted(out)
+
+
+#: What :func:`_keypoint_sources` reads, for every target built on it.
+_KEYPOINT_OPTIONS = ("source", "cutoff", "blank_below_cutoff", "recording_id")
 
 
 def _keypoint_sources(
@@ -1799,6 +1812,7 @@ register(
         ),
         artifact_is_data=True,
         scopes=("recordings",),
+        options=_KEYPOINT_OPTIONS,
         run=_run_keypoints,
         estimate=est.keypoints,
     )
@@ -1817,6 +1831,7 @@ register(
         ),
         data_files=("timestamps.csv", "coverage.csv"),
         scopes=("recordings",),
+        options=_KEYPOINT_OPTIONS,
         run=_run_keypoints_dlc,
         estimate=est.keypoints_dlc,
     )
@@ -1833,6 +1848,7 @@ register(
         ),
         data_files=("timestamps.csv", "coverage.csv"),
         scopes=("recordings",),
+        options=_KEYPOINT_OPTIONS,
         run=_run_keypoints_sleap,
         estimate=est.keypoints_sleap,
     )
@@ -1850,6 +1866,7 @@ register(
         ),
         data_files=("coverage.csv",),
         scopes=("recordings",),
+        options=_KEYPOINT_OPTIONS,
         run=_run_keypoints_nwb,
         estimate=est.keypoints_nwb,
     )
@@ -1866,6 +1883,7 @@ register(
         ),
         data_files=("keypoints.csv", "coverage.csv"),
         scopes=("recordings",),
+        options=(*_KEYPOINT_OPTIONS, "overlay"),
         run=_run_keypoints_video,
         estimate=est.keypoints_video,
     )

@@ -12,7 +12,7 @@ from pycocotools import mask as mask_utils
 import detail.pipeline.location_analysis  # noqa: F401 (registers the module)
 from detail.api.experiment import Experiment
 from detail.core import progress as progress_mod
-from detail.executor.runners import ANALYSIS_MODULES
+from detail.executor.runners import ANALYSIS_MODULES, check_launch_settings
 from detail.storage import analysis_runs as ar
 from detail.storage import recording as recording_store
 from detail.storage.zarr_io import AssignmentPartWriter, DetectionPartWriter
@@ -440,14 +440,10 @@ def test_validate_refuses_an_option_outside_its_bounds(tmp_path):
     assert "remove_thin_parts" not in resolved
 
 
-def test_validate_refuses_a_config_asking_for_thin_parts_removed(tmp_path):
+def test_a_launch_asking_for_thin_parts_removed_is_refused():
     # the model ignores a key it does not have; this one would silently measure the tail
-    proj = Experiment.create("p", tmp_path)
-    _add_tracked_recording(proj, "recording_001")
     module = ANALYSIS_MODULES["location_export"]
     with pytest.raises(ValueError, match="no longer removes thin parts"):
-        module.validate(
-            proj.dir, {**_config("recording_001"), "remove_thin_parts": True}
+        check_launch_settings(
+            module, {**_config("recording_001"), "remove_thin_parts": True}
         )
-    # an older record's explicit "off" is what it measures anyway, so it still runs
-    module.validate(proj.dir, {**_config("recording_001"), "remove_thin_parts": False})

@@ -24,6 +24,7 @@ from detail.cli_paths import UserPath
 from detail.configs.keypoint_dataset import KeypointDatasetConfig
 from detail.configs.keypoint_detect import KeypointDetectConfig
 from detail.configs.keypoint_track import METHOD_CONFIGS, KeypointTrackConfig
+from detail.configs.launch import hints_for
 from detail.configs.training import UltralyticsYOLOConfig
 
 _EXPERIMENT_OPT = click.option(
@@ -537,7 +538,7 @@ def _method_params(method_id: str, pairs: tuple[str, ...]) -> dict:
         if name not in model.model_fields:
             raise click.ClickException(
                 f"{method_id} has no parameter {name!r}; it has "
-                f"{sorted(model.model_fields)}"
+                f"{sorted(model.model_fields)}. {' '.join(hints_for(model, [name]))}".rstrip()
             )
         raw[name] = value
     try:  # the model coerces strings ("0.2", "false", "none") in lax mode

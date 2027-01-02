@@ -89,9 +89,7 @@ def test_the_pose_method_cannot_be_selected_here():
 def test_a_parameter_the_method_does_not_have_is_refused_at_launch(experiment_dir):
     """Pydantic ignores an unknown field, so without this a knob meant for the other method — or a
     typo — would do nothing and the run would look as if it had honoured it."""
-    with pytest.raises(
-        ValueError, match=r"band_s is not a parameter.*codebook_viterbi"
-    ):
+    with pytest.raises(ValueError, match=r"codebook_viterbi has no parameter.*band_s"):
         _module().validate(
             experiment_dir,
             {

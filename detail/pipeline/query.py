@@ -40,7 +40,7 @@ from pathlib import Path
 import numpy as np
 
 from detail.analysis import clip_query as clip_query_analysis
-from detail.configs.query import DEFAULT_METHOD, QueryConfig
+from detail.configs.query import DEFAULT_METHOD, QueryConfig, QueryLaunch
 from detail.configs.method_params import resolve_method_params
 from detail.core.progress import (
     ThrottledProgress,
@@ -525,6 +525,7 @@ class QueryModule(AnalysisModule):
     requires = ["embedding"]
     selects = ("embedding", "embed_run_id")
     config_model = QueryConfig
+    launch_model = QueryLaunch
     job_class = QueryJob
     phases = (PHASE_LOADING, PHASE_PREPARING, PHASE_SEARCHING, PHASE_WRITING)
     progress_event_class = QueryProgressEvent
@@ -536,6 +537,15 @@ class QueryModule(AnalysisModule):
     # Rows per chunk before a splittable method's unit is divided. Sized so the DTW cost
     # surface stays well under a gigabyte at typical exemplar lengths, not tuned.
     chunk_target_rows = 200_000
+
+    def reference_settings(self) -> set[str]:
+        return set()  # one literal embed_run_id in every recording; no spec is read
+
+    def owned_settings(self) -> dict[str, dict[str, type]]:
+        import_query_methods()
+        return {
+            "method_params": {i: cls.config_model for i, cls in QUERY_METHODS.items()}
+        }
 
     def validate(self, experiment_dir, config: dict) -> dict:
         from detail.api.run_preview import (

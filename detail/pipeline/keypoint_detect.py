@@ -33,6 +33,7 @@ import numpy as np
 from detail.configs.keypoint_detect import (
     DEFAULT_MIN_POSE_CONFIDENCE,
     KeypointDetectConfig,
+    KeypointDetectLaunch,
 )
 from detail.core import lookahead
 from detail.core.dataclasses import ComputeTarget
@@ -650,6 +651,7 @@ class KeypointDetectModule(ProcessingModule):
     progress_counts_frames = True
     resumes = False  # keypoint detect has no resume: a re-run starts the recording over
     config_model = KeypointDetectConfig
+    launch_model = KeypointDetectLaunch
     identity_fields = (
         "model_id",
         "model_variant",

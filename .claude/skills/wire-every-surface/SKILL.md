@@ -72,6 +72,8 @@ A processing or analysis module's config is a `pydantic.BaseModel` in `detail/co
 the single source for each parameter's type, bounds, default, help and label. The GUI form
 (`gui/_pydantic_form.py`) and CLI `--help` read that metadata. **Hand-writing a parameter's range,
 help or default in a widget or a `@click.option` is the bug.** A new module must ship a config model.
+A key the code reads that no form shows (a nested input, a value Detail resolves) goes in the
+module's `launch_model` (`configs/launch.py`): a launch refuses any key that is not listed there.
 
 And the surface that *sets* a config sets **all** of it, enumerated from `model_fields` rather than
 hand-listed. A hand-written `config()` is complete on the day it is written; afterwards the run

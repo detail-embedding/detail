@@ -14,9 +14,12 @@ count is a different duration at every frame rate (``tests/configs/test_unit_con
 The transition and penalty defaults are **policy**, not measured (§26 *Open questions* 6).
 """
 
+from typing import Any
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+from detail.configs.launch import filled_in
 
 #: The method a detect run gets when nobody picks one is the *detect* method's own
 #: ``default_track_method`` (dinov3_match: temporal_decode; the student: despike_smooth), so
@@ -210,6 +213,20 @@ class KeypointTrackConfig(BaseModel):
         ),
         json_schema_extra={"label": "Method"},
     )
+
+
+class KeypointTrackLaunch(KeypointTrackConfig):
+    """Every key a keypoint track launch may carry (``configs/launch.py``)."""
+
+    config: Any = Field(
+        None,
+        description="The track method's own settings, listed on the method's page.",
+    )
+    match: Any = filled_in("The two match settings as resolved.")
+    tracking_identity: Any = filled_in("The tracking run's settings.")
+    skeleton: Any = filled_in("The detect run's skeleton.")
+    skeleton_digest: Any = filled_in("The skeleton's digest.")
+    skeleton_ref: Any = filled_in("The library skeleton it came from.")
 
 
 METHOD_CONFIGS: dict[str, type[BaseModel]] = {

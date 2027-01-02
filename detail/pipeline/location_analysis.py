@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from detail.configs.location_export import LocationExportConfig
+from detail.configs.location_export import LocationExportLaunch
 from detail.configs.location_export import option_names
 from detail.configs.location_export import options_from
 from detail.core.progress import ThrottledProgress, remaining_seconds
@@ -98,6 +99,7 @@ class LocationProgressEvent:
 class LocationExportModule(AnalysisModule):
     module_id = "location_export"
     config_model = LocationExportConfig
+    launch_model = LocationExportLaunch
     id_prefix = "an"
     requires = ["tracking"]
     selects = ("tracking", "tracking_run_id")
@@ -111,13 +113,6 @@ class LocationExportModule(AnalysisModule):
     progress_counts_frames = False
 
     def validate(self, experiment_dir, config: dict) -> dict:
-        if config.get("remove_thin_parts"):
-            # The model ignores a key it does not have, so a config written for the removed
-            # option would otherwise run and measure the tail it asked to leave out.
-            raise ValueError(
-                "location export no longer removes thin parts: the body is always the whole "
-                "mask. Leave remove_thin_parts out of the config."
-            )
         model = LocationExportConfig.model_validate(config)  # bounds/shape only
         recording_ids = list(config.get("source_recording_ids") or [])
         if not recording_ids:

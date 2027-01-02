@@ -23,6 +23,7 @@ pytest.importorskip("PyQt6")
 
 from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget  # noqa: E402
 
+from detail.api import exporters  # noqa: E402
 from detail.api.exporters import ExportScope, ExportSubject  # noqa: E402
 from detail.gui import export as gui_export  # noqa: E402
 
@@ -339,6 +340,17 @@ def test_the_bundle_knobs_reach_the_writer(qapp, authored_cohort):
     assert options["include_video"] is True
     assert options["include_datasets"] is True
     assert options["gzip"] is True
+
+
+def test_a_knob_of_a_target_not_ticked_is_not_sent(qapp, authored_cohort):
+    """Its control still shows, and an export refuses an option none of its targets reads."""
+    dialog = _experiment_dialog(authored_cohort.experiment)
+    dialog._bundle_gzip.setChecked(True)
+    metadata, bundle = (
+        exporters.target("experiment", name) for name in ("metadata", "bundle")
+    )
+    assert dialog._options_for([metadata]) == {}
+    assert dialog._options_for([metadata, bundle])["gzip"] is True
 
 
 def test_ticking_a_bundle_knob_asks_for_a_new_estimate(

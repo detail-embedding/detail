@@ -1226,7 +1226,10 @@ def test_a_clip_knob_does_not_break_the_target_beside_it(authored_cohort, tmp_pa
         exporters.unavailable_reason(targets[1], subject) is None
     ), "the fixture must actually be able to run the performance target"
     result = exporters.write_export(
-        subject, targets, tmp_path, renders=("overlay",), crop=True, size=320
+        subject,
+        targets,
+        tmp_path,
+        theme="dark",  # instances draws figures, its neighbour none
     )
 
     assert result.status == "complete", [o.error for o in result.failures]

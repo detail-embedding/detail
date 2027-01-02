@@ -32,7 +32,9 @@ from pydantic import (
     model_validator,
 )
 
+from detail.configs.launch import refuse_unknown_settings
 from detail.core import formats
+from detail.core.errors import UnknownSettingError
 from detail.core.errors import UserInputError
 from detail.core.registries import STREAM_IMPORTERS
 from detail.importers import import_stream_importers
@@ -349,6 +351,11 @@ def _validate_stream_config(importer_cls, stream, where, errors) -> None:
             f"{where}: stream {stream.name!r} importer {stream.importer!r} takes no "
             f"config, but one was given ({sorted(stream.config)})"
         )
+        return
+    try:
+        refuse_unknown_settings(f"importer {stream.importer!r}", model, stream.config)
+    except UnknownSettingError as exc:
+        errors.append(f"{where}: stream {stream.name!r}: {exc}")
         return
     try:
         model.model_validate(stream.config)
