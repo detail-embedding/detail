@@ -232,7 +232,10 @@ _READ = re.compile(r"^read|^safe_load$|^loads$")
 
 #: Loops over a record scan that read bare on purpose, and why. **An entry is a claim**: one the
 #: scan no longer flags fails below rather than sitting here excusing nothing.
-NOT_LISTINGS: dict[str, str] = {}
+NOT_LISTINGS: dict[str, str] = {
+    "detail/storage/recording.py::recording_names": "a check that a name is free: one "
+    "recording that cannot be read may have it, so it has to fail the whole check",
+}
 
 
 def _name(func: ast.expr) -> str:

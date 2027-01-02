@@ -590,6 +590,36 @@ def test_import_bundle_shows_the_refusal_and_creates_nothing(
     assert not window._import_queue.active
 
 
+@pytest.mark.parametrize("readable", [True, False])
+def test_import_bundle_refuses_an_id_that_is_a_recordings_name(
+    qapp, window, tmp_path, monkeypatch, readable
+):
+    """The app's door to the check the command line makes (#220): a bundle's ``boxA``
+    beside a recording named boxA, and beside one whose name cannot be read."""
+    experiment = _open_experiment(window, tmp_path)
+    taken = experiment.add_recording("boxA")
+    if not readable:
+        (taken.dir / "recording.yaml").write_text("{", encoding="utf-8")
+    shown = _critical_boxes(monkeypatch)
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "manifest.yaml").write_text(
+        "recordings:\n  - id: boxA\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(bundle))
+    )
+    monkeypatch.setattr(
+        QMessageBox, "question", staticmethod(lambda *a, **k: pytest.fail("offered"))
+    )
+    window._recordings_page()._import_bundle()
+
+    [(title, text)] = shown
+    assert title == "Import bundle"
+    assert ("already named 'boxA'" if readable else "recording.yaml") in text
+    assert experiment.recording_ids == [taken.id]
+
+
 def test_a_batch_queued_before_an_update_is_reported_as_not_imported(
     qapp, window, package, tmp_path, monkeypatch
 ):

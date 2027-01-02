@@ -18,6 +18,7 @@ from detail.storage import analysis_runs as analysis_store
 from detail.storage import behavior_output
 from detail.storage import clip_review as review_store
 from detail.storage import query_runs
+from detail.storage import recording as recording_store
 from tests.api.test_query import _searched, _two_behaviors
 from tests.audit_seed import draw, judge
 
@@ -472,3 +473,31 @@ def test_the_cli_refuses_to_finish_naming_the_behavior_without_a_traceback(run):
     )
     assert done.exit_code == 0, done.output
     assert f"finalized {run.id}" in done.output
+
+
+def test_an_exact_id_wins_over_a_name_that_is_the_same_text(run, capsys):
+    """The review looked through its behaviors and recordings for an id *or* a name and took
+    the first hit, so one named after another's id answered for it. Every lookup follows
+    ``Experiment.resolve_recording``: an exact id, then a name only one thing has."""
+    from detail.cli import _echo_query_review
+
+    experiment = run._experiment
+    experiment.get_recording("s2").set_name("mouse 7")
+    experiment.get_recording("s1").set_name("s2")
+    run.name_behavior("q01", "q02")
+    state = run.state()
+
+    assert run._review_recording(state, "s2") == "s2"
+    assert run._review_behavior(state, "q02").id == "q02"
+    _echo_query_review(run, "q02", None, False)
+    _heading, *listed = capsys.readouterr().out.splitlines()
+    assert listed == ["  grooming: no cutoff yet, nothing to review"]
+
+
+def test_a_name_two_searched_recordings_share_is_not_guessed_at(run):
+    """Only an experiment made before names were kept unique can hold this (#220)."""
+    for rid in ("s1", "s2"):
+        recording_dir = run._experiment.get_recording(rid).dir
+        recording_store.update_recording(recording_dir, lambda d: d.update(name="boxA"))
+    with pytest.raises(ValueError, match="several recordings.*s1.*s2"):
+        run._review_recording(run.state(), "boxA")

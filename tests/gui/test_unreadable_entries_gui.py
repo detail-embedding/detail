@@ -361,4 +361,8 @@ def test_add_stream_refuses_the_name_of_a_stream_it_cannot_read(
     assert dialog._problem() is None  # every check before the name's passes
     dialog._name.setText("scored")
     assert dialog._problem() == "This recording already has a stream named 'scored'."
+    dialog._name.setText("Scored")  # one folder with it on macOS and Windows
+    assert dialog._problem().startswith(
+        "Stream name 'Scored' differs from the existing"
+    )
     dialog.close()

@@ -20,6 +20,7 @@ from detail.storage import records
 
 CONFIG_FILENAME = "config.yaml"
 CONFIG_LOCK_FILENAME = "config.yaml.lock"
+RECORDING_NAMES_LOCK_FILENAME = "recording_names.lock"
 SUBDIRS = ("recordings", "analysis", "models", "datasets", "runs")
 
 
@@ -106,12 +107,28 @@ def write_config(experiment_dir: Path | str, config: dict) -> None:
         records.write_record(path, "experiment_config", config, number=1)
 
 
-@contextlib.contextmanager
 def _config_lock(experiment_dir: Path | str):
     """The lock every read-modify-write of ``config.yaml`` holds: without it two of them
     (a recording added from the CLI beside a rename in the app, or either beside
     ``require_number``) each write back what they read and one change is lost."""
-    lock = atomic.file_lock(Path(experiment_dir) / CONFIG_LOCK_FILENAME)
+    return _experiment_file_lock(experiment_dir, CONFIG_LOCK_FILENAME)
+
+
+def recording_names_lock(experiment_dir: Path | str):
+    """The lock held from reading the recordings' names to saving a new one.
+
+    A name is unique across recordings and each is stored in its own ``recording.yaml``, so
+    no record's lock covers it: checked and then saved, two programs each found a name free
+    and both took it (#220). ``storage/recording.py``'s ``create_recording`` and
+    ``set_name`` take it, never their callers. It is taken **before** ``config.yaml``'s lock
+    and a recording's own, never inside them, so no two writers can wait for each other.
+    """
+    return _experiment_file_lock(experiment_dir, RECORDING_NAMES_LOCK_FILENAME)
+
+
+@contextlib.contextmanager
+def _experiment_file_lock(experiment_dir: Path | str, filename: str):
+    lock = atomic.file_lock(Path(experiment_dir) / filename)
     try:
         lock.__enter__()
     except PermissionError as error:

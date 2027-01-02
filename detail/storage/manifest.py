@@ -21,6 +21,7 @@ source paths it references are read-only inputs, never persisted (Tenet 6).
 
 import re
 import typing
+from collections.abc import Mapping
 from pathlib import Path
 
 from pydantic import (
@@ -37,7 +38,9 @@ from detail.core.errors import UserInputError
 from detail.core.registries import STREAM_IMPORTERS
 from detail.importers import import_stream_importers
 from detail.storage import metadata as metadata_store
+from detail.storage import recording as recording_store
 from detail.storage import records
+from detail.storage import streams as streams_store
 from detail.storage import video as video_store
 from detail.storage import video_integrity
 from detail.storage.user_yaml import read_user_yaml
@@ -89,7 +92,9 @@ class RecordingSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(
-        description="Recording id: [A-Za-z0-9_-], unique in the manifest, not already in the experiment."
+        description="Recording id: [A-Za-z0-9_-]. The recording's name starts as this too, so "
+        "it must be neither the id nor the name of a recording already in the experiment. "
+        "Ids that differ only in capitals count as the same."
     )
     metadata: dict[str, str] = Field(
         default_factory=dict,
@@ -133,12 +138,23 @@ class RecordingSpec(BaseModel):
 
     @model_validator(mode="after")
     def _unique_stream_names(self) -> "RecordingSpec":
-        seen: set[str] = set()
+        seen: list[str] = []
         for stream in self.streams:
             if stream.name in seen:
                 raise ValueError(f"duplicate stream name {stream.name!r}")
-            seen.add(stream.name)
+            if refusal := streams_store.name_refusal(seen, stream.name):
+                raise ValueError(refusal)
+            seen.append(stream.name)
         return self
+
+
+def _capitals_only(recording_id: str, other: str) -> str:
+    """The refusal for two ids that are one folder on macOS and Windows. Refused on every
+    system: an experiment is copied between them."""
+    return (
+        f"id {recording_id!r} differs from id {other!r} only in capitals, and macOS and "
+        "Windows would keep both in one folder"
+    )
 
 
 class Manifest(BaseModel):
@@ -173,11 +189,14 @@ class Manifest(BaseModel):
     def _non_empty_unique_ids(self) -> "Manifest":
         if not self.recordings:
             raise ValueError("manifest has no recordings")
-        seen: set[str] = set()
+        seen: dict[str, str] = {}  # the id without capitals -> as written
         for recording in self.recordings:
-            if recording.id in seen:
+            earlier = seen.get(recording.id.casefold())
+            if earlier == recording.id:
                 raise ValueError(f"duplicate id {recording.id!r} in the manifest")
-            seen.add(recording.id)
+            if earlier is not None:
+                raise ValueError(_capitals_only(recording.id, earlier))
+            seen[recording.id.casefold()] = recording.id
         return self
 
 
@@ -219,17 +238,19 @@ def resolve(bundle_dir: Path | str, path_str: str) -> Path:
 
 # --- validation ------------------------------------------------------------- #
 def validate_manifest(
-    bundle_dir: Path | str, manifest: dict, existing_ids: list[str]
+    bundle_dir: Path | str, manifest: dict, existing: Mapping[str, str]
 ) -> tuple[list[str], list[str]]:
-    """Validate a loaded manifest against the bundle + the experiment's existing
-    recordings. Returns ``(errors, warnings)`` — empty ``errors`` means safe to
+    """Validate a loaded manifest against the bundle + the experiment's ``existing``
+    recordings, ``{recording_id: name}`` (``Experiment.recording_names(strict=True)``): an
+    id in the manifest becomes that recording's name too, so it can collide with either.
+    Returns ``(errors, warnings)`` — empty ``errors`` means safe to
     import. Structural problems (from the schema) are reported first and, when the
     structure is sound, every cross-file problem is reported together."""
     try:
         model = Manifest.model_validate(manifest)
     except ValidationError as exc:
         return _format_errors(exc, manifest), []
-    return _validate_files(Path(bundle_dir), model, existing_ids)
+    return _validate_files(Path(bundle_dir), model, existing)
 
 
 def _format_errors(exc: ValidationError, manifest: dict) -> list[str]:
@@ -285,20 +306,25 @@ def _message(err: dict) -> str:
 
 
 def _validate_files(
-    bundle: Path, model: Manifest, existing_ids: list[str]
+    bundle: Path, model: Manifest, existing: Mapping[str, str]
 ) -> tuple[list[str], list[str]]:
     """Cross-file checks a schema can't express: file existence, homogeneous video
     parts, importer-specific inputs, and collisions with existing recordings."""
     errors: list[str] = []
     warnings: list[str] = []
     import_stream_importers()  # populate STREAM_IMPORTERS
-    existing = set(existing_ids)
+    folders = {rid.casefold(): rid for rid in existing}
     sources: dict[str, str] = {}  # resolved source path -> recording id (reuse warning)
 
     for recording in model.recordings:
         where = f"recording {recording.id!r}"
         if recording.id in existing:
             errors.append(f"{where}: a recording with this id already exists")
+        elif recording.id.casefold() in folders:
+            other = folders[recording.id.casefold()]
+            errors.append(f"{where}: {_capitals_only(recording.id, other)}")
+        elif refusal := recording_store.name_refusal(existing, recording.id):
+            errors.append(f"{where}: {refusal}")
         _validate_video(bundle, recording, where, sources, errors, warnings)
         _validate_streams(bundle, recording, where, errors)
     return errors, warnings

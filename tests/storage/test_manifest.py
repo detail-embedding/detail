@@ -1,4 +1,12 @@
-"""Bundle-manifest loading + validation (Section 3) — the bulk-import robustness core."""
+"""Bundle-manifest loading + validation (Section 3) — the bulk-import robustness core.
+
+**The class this guards: a check that passes what the import then refuses.** An id is a folder
+name, and macOS and Windows keep one folder for two ids that differ only in capitals. Compared
+as written, ``boxA`` and ``BOXa`` passed the dry run and the import stopped part way with a
+traceback, its first recordings already made (#220). The manifest check compares ids without
+capitals, on every system, because an experiment is copied between them. The other half of
+#220, an id that is another recording's *name*, is in ``tests/api/test_recording_identity.py``.
+"""
 
 import cv2
 import numpy as np
@@ -37,7 +45,7 @@ def _bundle(tmp_path, manifest):
 
 def _validate(tmp_path, manifest, existing=None):
     bundle = _bundle(tmp_path, manifest)
-    return bundle, mf.validate_manifest(bundle, manifest, existing or [])
+    return bundle, mf.validate_manifest(bundle, manifest, existing or {})
 
 
 # --- load ------------------------------------------------------------------- #
@@ -87,7 +95,7 @@ def test_valid_manifest_builds_specs(tmp_path):
     (bundle / "manifest.yaml").write_text(
         yaml.dump(manifest, sort_keys=False), encoding="utf-8"
     )
-    errors, warnings = mf.validate_manifest(bundle, manifest, [])
+    errors, warnings = mf.validate_manifest(bundle, manifest, {})
     assert errors == []
 
     specs = build_specs(bundle, manifest)
@@ -115,9 +123,38 @@ def test_duplicate_id_in_manifest(tmp_path):
 
 def test_collision_with_existing_recording(tmp_path):
     _, (errors, _) = _validate(
-        tmp_path, {"recordings": [{"id": "s1"}]}, existing=["s1"]
+        tmp_path, {"recordings": [{"id": "s1"}]}, existing={"s1": "mouse 7"}
     )
     assert any("already exists" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "ids,existing",
+    [(["boxA", "BOXa"], {}), (["boxA"], {"BOXa": "mouse 7"})],
+    ids=["within the manifest", "with an existing recording"],
+)
+def test_ids_that_differ_only_in_capitals_are_one_folder(tmp_path, ids, existing):
+    """An id is a folder name, and macOS and Windows hold one folder for both: the dry run
+    passed and the import then stopped part way with a traceback (#220)."""
+    _, (errors, _) = _validate(
+        tmp_path, {"recordings": [{"id": i} for i in ids]}, existing=existing
+    )
+    assert len(errors) == 1 and "only in capitals" in errors[0]
+    assert "'boxA'" in errors[0] and "'BOXa'" in errors[0]
+
+
+def test_streams_that_differ_only_in_capitals_are_refused_up_front(tmp_path):
+    """Adding the second one is refused, so the dry run has to say so too: it passed, and
+    the import left the recording failed with its first stream on it."""
+    stream = {"importer": "timeseries_csv", "raw": "t.csv"}
+    streams = [{"name": "lick", **stream}, {"name": "Lick", **stream}]
+    (tmp_path / "bundle").mkdir()
+    (tmp_path / "bundle" / "t.csv").write_text("seconds,x\n0,1\n", encoding="utf-8")
+    _, (errors, _) = _validate(
+        tmp_path, {"recordings": [{"id": "s1", "streams": streams}]}
+    )
+    assert len(errors) == 1 and "only by case" in errors[0]
+    assert errors[0].startswith("recording 's1': ")
 
 
 def test_bad_id_charset(tmp_path):
@@ -138,7 +175,7 @@ def test_non_homogeneous_parts(tmp_path):
     _video(bundle / "a.mp4", w=32, h=24)
     _video(bundle / "b.mp4", w=64, h=48)  # different resolution
     manifest = {"recordings": [{"id": "s1", "video": ["a.mp4", "b.mp4"]}]}
-    errors, _ = mf.validate_manifest(bundle, manifest, [])
+    errors, _ = mf.validate_manifest(bundle, manifest, {})
     assert any("share fps + resolution" in e for e in errors)
 
 
@@ -157,7 +194,7 @@ def test_unknown_importer_and_missing_aux(tmp_path):
             }
         ]
     }
-    errors, _ = mf.validate_manifest(bundle, manifest, [])
+    errors, _ = mf.validate_manifest(bundle, manifest, {})
     assert any("unknown importer" in e for e in errors)
     assert any("missing aux 'program'" in e for e in errors)
 
@@ -199,7 +236,7 @@ def test_stream_config_is_validated_upfront(tmp_path):
             }
         ]
     }
-    errors, _ = mf.validate_manifest(bundle, manifest, [])
+    errors, _ = mf.validate_manifest(bundle, manifest, {})
     assert any("invalid config" in e for e in errors), errors
     assert any("takes no config" in e for e in errors), errors
 
@@ -229,7 +266,7 @@ def test_a_valid_stream_config_passes(tmp_path):
             }
         ]
     }
-    errors, _ = mf.validate_manifest(bundle, manifest, [])
+    errors, _ = mf.validate_manifest(bundle, manifest, {})
     assert not errors, errors
 
 
@@ -253,7 +290,7 @@ def test_aux_wrong_extension(tmp_path):
             }
         ]
     }
-    errors, _ = mf.validate_manifest(bundle, manifest, [])
+    errors, _ = mf.validate_manifest(bundle, manifest, {})
     assert any("must be ['.mpc']" in e for e in errors)
 
 
@@ -335,7 +372,7 @@ def test_a_selector_config_is_the_manifest_key_for_medpc_and_boris(tmp_path):
             }
         ]
     }
-    errors, _ = mf.validate_manifest(bundle, manifest, [])
+    errors, _ = mf.validate_manifest(bundle, manifest, {})
     assert (
         len(errors) == 1 and "typo" in errors[0] and "invalid config" in errors[0]
     ), errors

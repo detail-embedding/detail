@@ -2692,11 +2692,14 @@ The manifest is a `recordings:` list (paths relative to the bundle folder);
 everything except a recording `id` is optional. Every field, and each importer's
 required files, is in the [Manifest reference](reference/manifest.md).
 
-The whole manifest is validated before anything is imported: an `id` already in
-the experiment, a duplicate id, a key the manifest does not take (a misspelled `vidoe:`, or
+The whole manifest is validated before anything is imported: an `id` that is already the id
+or the name of a recording in the experiment, a duplicate id or two streams of one name on a
+recording (ids, and stream names, that differ only in capitals count as the same), a key the manifest does not take (a misspelled `vidoe:`, or
 `name:`: a recording's name starts as its `id`), `recording_id` under `metadata`, an unknown
 importer, a missing file, or video parts that disagree on fps/resolution all abort the
-import (nothing is created). A blank `metadata` value (`sex:`) is stored blank.
+import (nothing is created). So does a recording in the experiment whose `recording.yaml`
+cannot be read, because its name is in that file. A blank `metadata` value (`sex:`) is stored
+blank.
 `--dry-run` runs the same validation and reports without importing.
 
 ### Recording information

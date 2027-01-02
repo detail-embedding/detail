@@ -92,6 +92,14 @@ def test_append_duplicate_name_raises(recording_dir):
         streams_store.append_stream_to_recording_yaml(recording_dir, _manifest("dup"))
 
 
+def test_append_refuses_a_name_that_differs_only_in_capitals(recording_dir):
+    """The save itself refuses it: the two would share one folder on macOS and Windows."""
+    streams_store.append_stream_to_recording_yaml(recording_dir, _manifest("lick"))
+    with pytest.raises(ValueError, match="'Lick' differs from .*'lick' only by case"):
+        streams_store.append_stream_to_recording_yaml(recording_dir, _manifest("Lick"))
+    assert [s["name"] for s in streams_store.list_streams(recording_dir)] == ["lick"]
+
+
 # -- name validation -------------------------------------------------------- #
 @pytest.mark.parametrize("bad", ["", "with space", "a/b", "name.csv", "café"])
 def test_validate_stream_name_rejects(bad):

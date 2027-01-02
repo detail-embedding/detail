@@ -80,7 +80,7 @@ from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
 from detail.core.ids import sorted_by_id
 from detail.core.protocols import ModelNotReadyError
-from detail.core.utils import resolve_compute, seconds_to_t_ns
+from detail.core.utils import match_ref, resolve_compute, seconds_to_t_ns
 from detail.storage import experiment_lock
 from detail.storage import metadata as metadata_store
 from detail.storage import snapshots as snapshots_store
@@ -1535,16 +1535,10 @@ def recording_create(experiment_dir: Path, name: str) -> None:
         raise click.ClickException("--name cannot be empty")
     # A name a user typed is refused when taken, never suffixed the way the importer's
     # filenames are (Recording.set_name, CLAUDE.md "A recording's id is the tool's").
-    holder = next(
-        (rid for rid, existing in proj.recording_names().items() if existing == name),
-        None,
-    )
-    if holder is not None:
-        raise click.ClickException(
-            f"another recording is already named {name!r} (id {holder}); "
-            "names identify recordings to you, so they have to be unique"
-        )
-    recording = proj.add_recording(name)
+    try:
+        recording = proj.add_recording(name, refuse_taken=True)
+    except ValueError as e:
+        raise click.ClickException(str(e))
     click.echo(f"created recording: {recording.name}  (id {recording.id})")
 
 
@@ -2527,10 +2521,11 @@ def recording_import(experiment_dir: Path, bundle_dir: Path, dry_run: bool) -> N
     proj = _open_experiment(experiment_dir)
     try:
         manifest = manifest_store.load_manifest(bundle_dir)
+        # A recording that cannot be read stops the import: its name is in that file, so no
+        # bundle id can be shown to be free (#220).
+        existing = proj.recording_names(strict=True)
     except (FileNotFoundError, ValueError) as e:
         raise click.ClickException(str(e))
-    # The folder listing, not the records: an unreadable recording still owns its id (#152).
-    existing = proj.recording_ids
     errors, warnings = manifest_store.validate_manifest(bundle_dir, manifest, existing)
     for warning in warnings:
         click.echo(f"warning: {warning}")
@@ -6651,7 +6646,10 @@ def _echo_query_review(
     """
     from detail.storage import audit_figures
 
-    behaviors = [b for b in run.behaviors() if label is None or label in (b.id, b.name)]
+    behaviors = run.behaviors()
+    if label is not None:
+        found = match_ref({b.id: b.name for b in behaviors}, label)
+        behaviors = [b for b in behaviors if b.id in found]
     lines = []
     for b in behaviors:
         at = b.cutoff if cutoff is None else cutoff

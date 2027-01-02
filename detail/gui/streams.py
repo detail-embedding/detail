@@ -51,6 +51,7 @@ from detail.gui.workers import BackgroundCall, StageProgressWorker
 from detail.importers import import_stream_importers
 from detail.storage import clocks
 from detail.storage import recording as recording_store
+from detail.storage import streams as streams_store
 
 #: What "Save as…" does, in one sentence, including what it deliberately leaves out.
 _SAVE_PRESET_HELP = (
@@ -605,6 +606,9 @@ class AddStreamDialog(Dialog):
         )
         if any(s.get("name") == name for s in taken):
             return f"This recording already has a stream named {name!r}."
+        refusal = streams_store.name_refusal((s.get("name", "") for s in taken), name)
+        if refusal:
+            return f"{refusal[0].upper()}{refusal[1:]}."
         return None
 
     def _refresh(self) -> None:

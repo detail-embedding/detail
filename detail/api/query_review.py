@@ -35,6 +35,7 @@ import random
 from typing import Self
 
 from detail.core.errors import UserInputError
+from detail.core.utils import match_ref
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import clip_edits as clip_edits_store
 from detail.storage import clip_review as review_store
@@ -57,10 +58,12 @@ class QueryReviewOperations:
         """The behavior with this id or name.
 
         Raises:
-            ValueError: no behavior carries it, naming the ones that exist.
+            ValueError: no behavior carries it, naming the ones that exist. (Two cannot
+                share a name: a run refuses that.)
         """
+        found = match_ref({b.id: b.name for b in state.behaviors}, behavior)
         for b in state.behaviors:
-            if b.id == behavior or b.name == behavior:
+            if b.id in found:
                 return b
         known = ", ".join(f"{b.id} ({b.name})" for b in state.behaviors)
         raise ValueError(f"no behavior {behavior!r} in this run; it has {known}")
@@ -69,12 +72,20 @@ class QueryReviewOperations:
         """The searched recording with this id or name.
 
         Raises:
-            ValueError: the run did not search it, naming the ones it did.
+            ValueError: the run did not search it, naming the ones it did, or searched
+                several of that name.
         """
         names = self._experiment.recording_names()
-        for rid in state.search_recording_ids:
-            if recording in (rid, names.get(rid)):
-                return rid
+        found = match_ref(
+            {rid: names.get(rid, rid) for rid in state.search_recording_ids}, recording
+        )
+        if len(found) == 1:
+            return found[0]
+        if found:
+            raise ValueError(
+                f"{recording!r} is the name of several recordings this run searched: "
+                f"{', '.join(found)}; give the id"
+            )
         known = ", ".join(names.get(r, r) for r in state.search_recording_ids)
         raise ValueError(
             f"this run did not search a recording {recording!r}; it searched {known}"
