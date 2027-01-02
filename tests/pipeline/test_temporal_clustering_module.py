@@ -195,6 +195,7 @@ def test_the_state_round_trips_through_yaml(tmp_path):
         labels={"L1": "rearing"},
         node_labels={"40": "L1", "41": "L1"},
         resolved_names={"L1": "rearing"},
+        last_label_number=1,
     )
     temporal_runs.write_temporal_state(tmp_path, state)
     assert temporal_runs.read_temporal_state(tmp_path) == state

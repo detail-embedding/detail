@@ -15,9 +15,9 @@ written long before, which still parses.
 
 **The rule.** Every family mints through ``storage/id_allocator.py``: a high-water mark beside the
 family that only goes up, claimed under a lock, so neither a delete nor two processes racing can
-hand out an id twice. A family that does not (recordings, which keep their own counter in
-``config.yaml``; arenas; snapshots; a clustering run's labels) is listed in ``_NOT_SHARED`` with
-its reason. DESIGN_PLAN §3 *Ids are never reused* states the rule.
+hand out an id twice. A family that does not (recordings and a clustering run's labels, which keep
+their own counters in ``config.yaml`` and in the run's state; arenas; snapshots) is listed in
+``_NOT_SHARED`` with its reason. DESIGN_PLAN §3 *Ids are never reused* states the rule.
 
 Two guards:
 
@@ -39,8 +39,8 @@ import detail
 from detail.api.recording import Recording
 from detail.core.skeleton import Skeleton
 from detail.storage import analysis_runs, comparisons, datasets, distill_runs
-from detail.storage import example_sets, export_runs, id_allocator, models, runs
-from detail.storage import skeleton_library, spatial, tool_runs
+from detail.storage import example_sets, export_runs, id_allocator, models, run_labels
+from detail.storage import runs, skeleton_library, spatial, temporal_runs, tool_runs
 
 _SKELETON = Skeleton(names=["a", "b"], edges=[("a", "b")])
 _SQUARE = [(0, [(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9)])]
@@ -121,6 +121,33 @@ def _mint_tool_run(_exp: Path) -> str:
     return run_id
 
 
+def _label_state(exp: Path):
+    """The run directory and state of a clustering run with no fit, as its labels' store."""
+    run_dir = analysis_runs.analysis_dir(exp, "an_01")
+    if temporal_runs.has_temporal_state(run_dir):
+        return run_dir, temporal_runs.read_temporal_state(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    return run_dir, temporal_runs.TemporalClusteringState(
+        embed_run_id="emb_01", track_id=0, method="dtw_finch"
+    )
+
+
+def _mint_label(exp: Path) -> str:
+    run_dir, state = _label_state(exp)
+    label = run_labels.mint(state)
+    state.labels[label] = f"label {label}"
+    temporal_runs.write_temporal_state(run_dir, state)
+    return label
+
+
+def _delete_label(exp: Path, label: str) -> None:
+    """What every removal leaves: the label gone from the state. The edits themselves (clear,
+    delete, merge, undo) need a fit and are in ``tests/api/test_label_ids.py``."""
+    run_dir, state = _label_state(exp)
+    del state.labels[label]
+    temporal_runs.write_temporal_state(run_dir, state)
+
+
 #: family -> (mint one and write its record, delete it through the real delete function)
 _FAMILIES = {
     "model": (_mint_model, models.delete_model),
@@ -135,6 +162,7 @@ _FAMILIES = {
         lambda _exp: skeleton_library.create("s", _SKELETON)["id"],
         lambda _exp, sid: skeleton_library.remove(sid),
     ),
+    "clustering label": (_mint_label, _delete_label),
     "example set": (
         lambda exp: example_sets.create_set(exp, "set", _SKELETON).id,
         example_sets.delete_set,
@@ -262,9 +290,9 @@ _NOT_SHARED = {
         "nothing deletes a snapshot, so no snapshot id is ever freed"
     ),
     ("storage/run_labels.py", "mint"): (
-        "a clustering run's label ids (L<n>) live in the run's own state; never reusing one "
-        "after the highest is deleted needs a high-water field in that state, left for after "
-        "the label-editing rework (#24) lands"
+        "a clustering run's label ids (L<n>) live in the run's own state, and so does their "
+        "mark (last_label_number), which only goes up and is written by the same locked edit "
+        "as the label; the family is in _FAMILIES like the others"
     ),
 }
 

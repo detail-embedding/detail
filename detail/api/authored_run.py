@@ -364,7 +364,7 @@ def reresolve_labels(state, tree) -> dict:
             base, k = state.labels[label], 2
             while run_labels.find(state.labels, f"{base} ({k})") is not None:
                 k += 1
-            split = run_labels.mint(state.labels)
+            split = run_labels.mint(state)
             state.labels[split] = f"{base} ({k})"
             for node in nodes:
                 state.node_labels[node] = split
@@ -527,6 +527,9 @@ class LabelOperations:
         undo puts the label's clusters back *and* the time they last changed, so a review made
         before a misclick and its ⌘Z still counts (``restore_labels``).
 
+        A label that takes over another's answers is stamped too (:meth:`_takes_over_answers`),
+        except where ``stamps`` is given: an undo that brings a label back wants its answers.
+
         Recorded answers follow a path that moved only where the cluster **kept its label** — a
         rename, or a label added above — or where the edit is a ``merge`` (the user saying two
         labels are one behavior). A cluster given to another label is a different claim, and
@@ -556,6 +559,10 @@ class LabelOperations:
                 tree, state.labels, state.node_labels
             )
             changed = membership_changes(before, state.node_labels, tree)
+            if stamps is None:
+                changed |= self._takes_over_answers(
+                    state, before, paths_before, tree, changed
+                )
             if changed:
                 from detail.core.utils import utc_timestamp
 
@@ -588,6 +595,56 @@ class LabelOperations:
             self._carry_answers(moved_paths)
             self._carry_review(moved_paths)
         return result
+
+    def _takes_over_answers(
+        self, state, before: dict, paths_before: dict, tree, changed: set[str]
+    ) -> set[str]:
+        """The labels this edit put at a path whose clip-review answers are not their own.
+
+        An answer counts under the label *path* it was given as, and ``membership_changed_at``
+        sets the old ones aside — but that goes when its label does. So a label deleted and made
+        again under its name, or another renamed to it, read the removed label's review as its
+        own: "climb", reviewed at 69%, made again with its good cluster alone, showed 100%.
+        Choosing clusters by how they scored cannot raise the score, so such a label is stamped
+        as changed and starts unreviewed.
+
+        Only for an answer about this label's own clusters (the row's ``node`` is one of them, or
+        above or below one), and only where the label does not bring a later answer about that
+        clip with it: a label renamed and renamed back finds its own answers there.
+        """
+        from detail.storage import clip_review as review_store
+
+        # label -> {cluster: the path its answers are carried from}, "" for a label new to it.
+        arrived: dict[str, dict[int, str]] = {}
+        for node, path in _node_paths(state).items():
+            label = state.node_labels[node]
+            old = paths_before.get(node, "") if before.get(node) == label else ""
+            if label not in changed and old != path:
+                arrived.setdefault(label, {})[int(node)] = old
+        if not arrived or not review_store.review_path(self._run_dir()).is_file():
+            return set()
+        latest = review_store.latest_by_path(review_store.read_review(self._run_dir()))
+        answers: dict[str, list] = {}
+        for (key, path), (_position, row) in latest.items():
+            if row.judged:
+                answers.setdefault(path, []).append((key, row))
+
+        def one_line(a: int, b: int) -> bool:
+            return a == b or a in ancestors(tree, b) or b in ancestors(tree, a)
+
+        out = set()
+        for label, clusters in arrived.items():
+            there = answers.get(state.resolved_paths[label], [])
+            about = {row.node for _key, row in there}
+            for node, old in clusters.items():
+                ours = {other for other in about if one_line(node, other)}
+                for key, row in there:
+                    own = latest.get((key, old)) if old else None
+                    if row.node in ours and (
+                        own is None or own[1].drawn_at < row.drawn_at
+                    ):
+                        out.add(label)
+        return out
 
     def _carry_review(self, moved: dict[str, str]) -> None:
         """Re-point the clip review's answers (``clip_review.csv``) at the paths their labels
@@ -744,7 +801,7 @@ class LabelOperations:
         made: list[str] = []
 
         def change(state) -> dict:
-            label = run_labels.mint(state.labels)
+            label = run_labels.mint(state)
             state.labels[label] = name.strip()
             made.append(label)
             return {"label": label, "name": name.strip()}
@@ -890,7 +947,11 @@ class LabelOperations:
         wanted_edits = dict(clip_edits or {})
         wanted_labels = {str(k): v for k, v in labels.items()}
         wanted_nodes = {_node_key(k): v for k, v in node_labels.items()}
-        stamps = {str(k): v for k, v in (membership_changed_at or {}).items()}
+        stamps = (
+            None
+            if membership_changed_at is None
+            else {str(k): v for k, v in membership_changed_at.items()}
+        )
         wanted_origins = {str(k): v for k, v in (label_origins or {}).items()}
 
         def change(state) -> dict:
@@ -953,7 +1014,7 @@ def _apply_names(state, wanted: dict, wanted_origins: dict) -> dict:
             state.labels[current] = name
             continue
         if label is None:
-            label = run_labels.mint(state.labels)
+            label = run_labels.mint(state)
             state.labels[label] = name
         state.node_labels[node] = label
         if current and current != label and current not in state.node_labels.values():

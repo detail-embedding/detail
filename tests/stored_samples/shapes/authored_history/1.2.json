@@ -1,0 +1,41 @@
+{
+  "format": "authored_history",
+  "number": 1,
+  "revision": 2,
+  "shapes": {
+    "history.jsonl": {
+      "line": {
+        "members": {
+          "at": "str",
+          "behavior_id": "str",
+          "clips": "int",
+          "cutoff": "float",
+          "from_label": "str",
+          "method": "str",
+          "name": "str",
+          "node": "int",
+          "node_names": {
+            "map": "str"
+          },
+          "op": "str",
+          "recording_id": "str",
+          "to_label": "null",
+          "units": "int"
+        },
+        "optional": [
+          "behavior_id",
+          "clips",
+          "cutoff",
+          "from_label",
+          "method",
+          "name",
+          "node",
+          "node_names",
+          "recording_id",
+          "to_label",
+          "units"
+        ]
+      }
+    }
+  }
+}

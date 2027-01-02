@@ -190,6 +190,8 @@ _FIRST = (
 )
 #: The set #184 (the pre-release clean-up) carries: what changed after v1.1.0.
 _SET_V111 = "v1.1.1"
+#: The set #222 carries: a clustering run's label ids are never reused.
+_SET_V131 = "v1.3.1"
 #: A clustering state, its snapshots and its artifact stopped writing the cluster count a
 #: pre-release run was read at, and the names it stored per count (#185). Every released run
 #: holds `granularity: null` and `names_by_granularity: {}`, which an older reader takes as
@@ -203,6 +205,21 @@ _NO_GRANULARITY = (
         raises=False,
         old_meaning="`granularity: null` and `names_by_granularity: {}`, which say nothing",
         sample_set=_SET_V111,
+    ),
+)
+#: A clustering state, and the copy of it a snapshot keeps, hold the highest label number the
+#: run ever used (#222). An older Detail ignores it and keeps it on a rewrite: it reads the
+#: labels right, and goes on numbering new ones as it always did, so the number stays.
+_LAST_LABEL = (
+    *_NO_GRANULARITY,
+    ShapeChange(
+        1,
+        3,
+        "`last_label_number`: the highest label number the run ever used, so a removed "
+        "label's id is never given to another.",
+        raises=False,
+        old_meaning="absent: the highest number the state still names",
+        sample_set=_SET_V131,
     ),
 )
 _PARTIAL_STATUS = (
@@ -1228,7 +1245,18 @@ _ROWS: tuple[Format, ...] = (
         spec="21",
         rewritten=True,
         in_run_folder=True,
-        shapes=_FIRST,
+        open={"node_names": "keyed by node id"},
+        shapes=(
+            *_FIRST,
+            ShapeChange(
+                1,
+                2,
+                "No change to the file: `node_names` is keyed by node id, so a saved shape "
+                "no longer lists the nodes one build's tree happened to have.",
+                raises=False,
+                sample_set=_SET_V131,
+            ),
+        ),
     ),
     Format(
         "query_state",
@@ -1290,7 +1318,7 @@ _ROWS: tuple[Format, ...] = (
             "resolved_names": "keyed by label id",
             "resolved_paths": "keyed by label id",
         },
-        shapes=_NO_GRANULARITY,
+        shapes=_LAST_LABEL,
         pre_release=_names_before_ids(""),
     ),
     Format(
@@ -1351,7 +1379,7 @@ _ROWS: tuple[Format, ...] = (
             "state.resolved_paths": "keyed by label id",
         },
         column_types={"code_sha": "null|str"},
-        shapes=_NO_GRANULARITY,
+        shapes=_LAST_LABEL,
         pre_release=_names_before_ids("state", _C("state", "set", "node_names")),
     ),
     # ---- comparisons, datasets, models, distill, exports --------------------------- #

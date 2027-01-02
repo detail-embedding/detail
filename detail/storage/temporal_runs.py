@@ -107,6 +107,10 @@ class TemporalClusteringState:
     #: to_label, at}]``, one per clip, the latest winning. An override on the derivation, never
     #: on the fit: the clip stays in its cluster.
     clip_edits: list[dict] = field(default_factory=list)
+    #: The highest label number this run ever used (``3`` for ``L3``). It only goes up, through
+    #: a delete and an undo too, so a removed label's id is never given to another label
+    #: (``run_labels.mint``).
+    last_label_number: int = 0
 
     def embed_run_for(self, recording_id: str) -> str:
         """``recording_id``'s own embedding run, from ``embed_run_ids``.
@@ -172,6 +176,9 @@ class TemporalClusteringState:
             "resolved_names": {str(k): str(v) for k, v in self.resolved_names.items()},
             "resolved_paths": {str(k): str(v) for k, v in self.resolved_paths.items()},
             "clip_edits": clip_edits_store.latest(self.clip_edits),
+            "last_label_number": run_labels.highest_number(
+                self.labels, at_least=self.last_label_number
+            ),
         }
 
     @classmethod
@@ -203,6 +210,7 @@ class TemporalClusteringState:
             # still in use, holds no list, and no clip edits is what that means. Its next edit
             # writes the field.
             clip_edits=clip_edits_store.latest(data.get("clip_edits") or []),
+            last_label_number=run_labels.read_last_number(data),
         )
 
 
