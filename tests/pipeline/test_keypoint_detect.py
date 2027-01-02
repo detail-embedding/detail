@@ -194,6 +194,16 @@ def tracked(processed_recording, monkeypatch):
     one row unassigned) for the track stage's tests.
     """
     it = processed_recording
+    recording = tracked_recording(it, "recording_002")
+    monkeypatch.setitem(KEYPOINT_MODELS, "fake_kp", _FakeKeypointModel)
+    monkeypatch.setitem(KEYPOINT_MODELS, "fake_pose", _FakePoseModel)
+    _FakeKeypointModel.instances.clear()
+    _FakePoseModel.instances.clear()
+    return it, recording
+
+
+def tracked_recording(it, recording_id: str):
+    """The ``tracked`` fixture's recording under any id, for a test that needs two."""
     sq = it.square
     masks = [
         sq(4, 20, 4, 20),
@@ -212,7 +222,7 @@ def tracked(processed_recording, monkeypatch):
         for (frame, box), index, mask in zip(DET_ROWS, index_in_frame, masks)
     ]
     object_ids = [0, 0, 1, 0, 0, 0, 1, 0, -1]
-    recording = it.add_recording("recording_002", detections, object_ids)
+    recording = it.add_recording(recording_id, detections, object_ids)
     _complete_detection_run(recording)
     _write_video(recording)
     with TracksSummaryWriter(
@@ -220,11 +230,7 @@ def tracked(processed_recording, monkeypatch):
     ) as w:
         w.add_track(0, "mouse", 0, 4, 6, 0, 0.9)
         w.add_track(1, "mouse", 1, 3, 2, 1, 0.9)
-    monkeypatch.setitem(KEYPOINT_MODELS, "fake_kp", _FakeKeypointModel)
-    monkeypatch.setitem(KEYPOINT_MODELS, "fake_pose", _FakePoseModel)
-    _FakeKeypointModel.instances.clear()
-    _FakePoseModel.instances.clear()
-    return it, recording
+    return recording
 
 
 def _complete_detection_run(recording) -> None:

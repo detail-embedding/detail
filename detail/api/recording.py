@@ -174,8 +174,11 @@ def _relink_root(path: Path, source: dict) -> tuple[str, str, str | None]:
         if len(resolved.parents) >= depth:
             implied = resolved.parents[depth - 1]
             if (implied / rel).resolve() == resolved:
-                video_roots.register_video_root(alias, implied)
-                return alias, rel, alias
+                # Free when this function looked, a moment ago: asked again in the step
+                # that takes it, so a root another process registered since is never
+                # re-pointed. Then the file gets what an import would have chosen.
+                if video_roots.register_video_root_if_free(alias, implied):
+                    return alias, rel, alias
     chosen = video_roots.resolve_or_register_root(resolved)
     root_dir = video_roots.video_root(chosen).resolve()
     new_alias = chosen if chosen not in registered else None

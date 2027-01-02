@@ -247,8 +247,9 @@ def test_a_teacher_row_names_its_example_set_and_a_default_needs_no_cut_off(
     form = kd_gui.KeypointDistillForm(Experiment.create("p", tmp_path))
     form._kind.setCurrentIndex(form._kind.findData("keypoint_detect"))
     teacher = {
-        "method": "dinov3_match",
+        "method": "fake_cosine",
         "default_cutoff": None,
+        "distill_cutoff": None,
         "meaning": "cosine similarity",
         "low": -1.0,
         "high": 1.0,
@@ -269,18 +270,54 @@ def test_a_teacher_row_names_its_example_set_and_a_default_needs_no_cut_off(
         "subjects from track_01"
     )
     assert "cosine similarity, -1 to 1" in form._cutoff_note.text()
-    assert form.blocker() == "Set a score cut-off: dinov3_match has no default"
+    assert form.blocker() == "Set a score cut-off: fake_cosine has no default"
     form._score_cutoff.setValue(0.5)
     assert form.blocker() is None
 
-    student = dict(teacher, method="model_003", default_cutoff=0.5, example_set=None)
+    # The patch method has a default for a distill, not for display: no cut-off needed.
+    from detail.models.patch_match.dinov3_match import DINOv3Match
+
+    spec = DINOv3Match.score_spec
+    patch_row = dict(
+        teacher,
+        method="dinov3_match",
+        default_cutoff=spec.default_cutoff,
+        distill_cutoff=spec.distill_default(),
+    )
+    form._score_cutoff.setValue(form._score_cutoff.minimum())
+    form._show_runs([dict(row, teacher=patch_row)])
+    assert form.blocker() is None, "the patch method distills at its default"
+    assert form._score_cutoff.specialValueText() == "the teacher's default (0.6)"
+
+    student = dict(
+        teacher,
+        method="model_003",
+        default_cutoff=0.5,
+        distill_cutoff=0.5,
+        example_set=None,
+    )
     form._show_runs([dict(row, teacher=student)])
     assert form.blocker() is None, "a teacher with a default needs no cut-off"
     assert form._score_cutoff.specialValueText() == "the teacher's default (0.5)"
+
     form._score_cutoff.setValue(form._score_cutoff.minimum())
     assert "Left as the teacher's default: 0.5" in form._cutoff_note.text()
     form._runs.item(0).setCheckState(Qt.CheckState.Unchecked)
     assert form.blocker() == "Tick at least one keypoint detect run"
+
+    # Two ticked runs whose methods default differently: neither row's is "the" default,
+    # whichever is listed first (the rule the run applies, `shared_distill_default`).
+    second = dict(row, recording_id="recording_002", recording_name="cage b")
+    differ = (
+        "Set a score cut-off: the teachers' defaults differ "
+        "(dinov3_match 0.6, model_003 0.5)"
+    )
+    for first, last in ((patch_row, student), (student, patch_row)):
+        form._show_runs([dict(row, teacher=first), dict(second, teacher=last)])
+        assert form.blocker() == differ
+        assert form._score_cutoff.specialValueText() == "required: set a value"
+    form._score_cutoff.setValue(0.55)
+    assert form.blocker() is None
 
 
 @pytest.mark.parametrize(
@@ -304,7 +341,8 @@ def test_a_detect_run_teacher_needs_one_tracking_run_on_its_detection_run(
     form._kind.setCurrentIndex(form._kind.findData("keypoint_detect"))
     teacher = {
         "method": "dinov3_match",
-        "default_cutoff": 0.5,
+        "default_cutoff": None,
+        "distill_cutoff": 0.6,
         "meaning": "cosine similarity",
         "low": -1.0,
         "high": 1.0,

@@ -3,9 +3,8 @@ the run may use. The one model of that choice, and the single source for its two
 type, default, label and help.
 
 It is not a module's run config: a surface assembles the choice, turns it into a
-``ComputeTarget`` with ``to_target`` and hands that to the run as ``config["compute"]``. No
-surface builds one yet (#285 gives the CLI and the API's default their first, #287 the app's
-control), so a ``ComputeChoice`` is made only by hand, in Python.
+``ComputeTarget`` with ``to_target`` and hands that to the run as ``config["compute"]``. The
+command line, the API's default and the app's GPUs row all make theirs here.
 """
 
 from typing import Annotated

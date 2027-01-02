@@ -2209,11 +2209,16 @@ class Scheduler:
         a network path that is gone answers after 21 s (measured on Windows). After a
         try that failed and took longer than a tick, it is left alone for
         ``SLOW_HOLD_REST`` times as long.
+
+        **A hold whose folder is gone counts for nothing**: the drive was unplugged, or
+        the folder moved, while work waited. Its work would be started and fail for want
+        of a folder, so the hold is asked for again, and says why it is refused.
         """
         wanted = {str(entry.get("experiment_dir")) for entry in self._acted()}
         with self._lost_lock:
             lost, self._lost = self._lost, set()
         self._held -= lost
+        self._held -= {key for key in self._held & wanted if not os.path.isdir(key)}
         for key in sorted(wanted - self._held):
             asked_at = time.monotonic()
             if asked_at < self._hold_again.get(key, 0.0):

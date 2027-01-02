@@ -19,9 +19,11 @@ variable saw the new value. Three things then compounded:
 **The rule.** ``locations.read_storage`` is the one reader. It costs a ``stat``; the parse
 happens once per ``(mtime, size)``. Every lookup in ``locations``, ``roots`` and
 ``video_roots`` goes through it, and nothing else in the package parses the file. The one
-exception is the writer's read-modify-write (``roots.register_root``), which reads the disk
-directly under its lock: merging into a cached copy that missed another process's write would
-write that process's alias away.
+exception is the writer's read-modify-write (``roots._editing``, the one step every
+registration goes through), which reads the disk directly under its lock: merging into a
+cached copy that missed another process's write would write that process's alias away.
+``roots.resolve_or_register`` reaches it only once the cached look-up has found no alias, so
+a folder that has one still costs no parse (``READERS`` checks that).
 
 What is asserted here is a **count of parses**, never a time: a timing assertion on a machine
 that also runs the suite fails for reasons that have nothing to do with the code.
@@ -146,7 +148,12 @@ NOT_READERS = {
         "test_nothing_else_reads_the_file"
     ),
     "roots.register_root": "the writer; test_a_registration_* cover it",
+    "roots.register_root_if_free": (
+        "the writer, for a name found free in an earlier look; tests/storage/"
+        "test_video_roots.py covers it"
+    ),
     "video_roots.register_video_root": "the writer, by its video name",
+    "video_roots.register_video_root_if_free": "the same, by its video name",
 }
 
 
@@ -327,11 +334,11 @@ ALLOWED = {
     ("detail/storage/locations.py", "_parse_storage"): "the one parse",
     ("detail/storage/locations.py", "read_storage"): "hands the parse to the cache",
     ("detail/storage/locations.py", "read_storage_fresh"): "the uncached read itself",
-    ("detail/storage/roots.py", "register_root"): (
+    ("detail/storage/roots.py", "_editing"): (
         "read-modify-write under the file lock: it must merge into what is on disk"
     ),
     ("detail/storage/roots.py", "_write"): (
-        "register_root's write: the record doorway reads the file to keep its number"
+        "_editing's write: the record doorway reads the file to keep its number"
     ),
 }
 

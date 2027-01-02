@@ -8,7 +8,14 @@
         "error": "null",
         "export_status": "str",
         "gpus": {
-          "list": "empty"
+          "list": {
+            "members": {
+              "index": "int",
+              "name": "str",
+              "uuid": "str"
+            },
+            "optional": []
+          }
         },
         "job": {
           "map": {
@@ -90,6 +97,7 @@
                 "members": {
                   "abd_nms_window_s": "float",
                   "abd_smooth_half_s": "float",
+                  "any_free_gpu": "bool",
                   "back": {
                     "list": "str"
                   },
@@ -112,7 +120,14 @@
                     "optional": []
                   },
                   "detector": "str",
-                  "device_indices": "null",
+                  "device_indices": {
+                    "any_of": [
+                      {
+                        "list": "int"
+                      },
+                      "null"
+                    ]
+                  },
                   "digest": "str",
                   "duration_max_mult": "float",
                   "edges": {
@@ -269,6 +284,7 @@
                 "optional": [
                   "abd_nms_window_s",
                   "abd_smooth_half_s",
+                  "any_free_gpu",
                   "back",
                   "backend",
                   "band_s",

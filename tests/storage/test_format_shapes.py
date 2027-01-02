@@ -73,27 +73,23 @@ def test_the_saved_shapes_are_the_newest_sets(derived):
 
 def test_a_revision_waiting_for_its_set_leaves_the_sets_to_the_one_before(monkeypatch):
     """A new revision of a number that sets already hold can be recorded before the
-    set that holds it is built: the worker's ``gpus`` in ``job.json``, written from
-    #285 on, with the set coming in #287. The sets are then held to the revision
-    before it, and only while the line says so."""
+    set that holds it is built, as the worker's ``gpus`` in ``job.json`` was. The sets
+    are then held to the revision before it, and only while the line says so."""
 
     def held(name: str) -> tuple[int, int]:
         change = shapes.in_a_set(formats.get(name))
         return change.number, change.revision
 
+    assert held("job_envelope") == (1, 3)
+    monkeypatch.setitem(shapes.NO_SAMPLE_YET, ("job_envelope", 1, 3), "planted")
     assert held("job_envelope") == (1, 2)
-    assert held("processing_run") == (1, 1)
-    assert held("run_libraries") == (1, 1)
     # A format with nothing waiting: the newest shape is the one the sets hold.
     assert shapes.in_a_set(formats.get("track_record")) == shapes.newest(
         formats.get("track_record")
     )
-    # The first shape of a number has none before it: the experiment at 2 waits for
-    # its set too, and is still compared with the shape saved for it.
+    # The first shape of a number has none before it, so it is its own answer.
+    monkeypatch.setitem(shapes.NO_SAMPLE_YET, ("experiment_config", 2, 1), "planted")
     assert held("experiment_config") == (2, 1)
-    # Once its line is gone, a revision is the one the newest set must hold.
-    monkeypatch.delitem(shapes.NO_SAMPLE_YET, ("job_envelope", 1, 3))
-    assert held("job_envelope") == (1, 3)
 
 
 def test_every_shaped_format_has_a_shape_in_the_set(derived):

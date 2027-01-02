@@ -28,6 +28,7 @@ call). That is why every ``detail`` import in this file sits inside a function.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import socket
@@ -232,6 +233,13 @@ SAMPLE_PLAN: tuple[Step, ...] = (
         "storage.yaml with a video root and an export root; credentials.yaml "
         "holding a fake value",
     ),
+    Step(
+        "queue",
+        {},
+        "a detection on any free GPU over two recordings, which raises the "
+        "experiment's number to 2, and one on GPU 1; the job queue's own files, with "
+        "one request nothing has applied",
+    ),
 )
 
 
@@ -306,6 +314,27 @@ SAMPLE_COMPUTER_ENV = {
 }
 
 
+#: What the build's processes are told this computer's GPUs are (``core/gpu_state.py``'s
+#: test seam), so a build is the same on a computer with GPUs and on one with none. The
+#: file is in the build folder and in no set.
+STAND_IN_GPUS = {
+    "state": "read",
+    "error": None,
+    "gpus": [
+        {
+            "index": index,
+            "uuid": f"GPU-{index:08x}-d72c-4106-c12f-20bd9faed9f6",
+            "name": "NVIDIA RTX A6000",
+            "memory_total_bytes": 48 * 2**30,
+            "memory_used_bytes": 0,
+            "display_memory_bytes": 0,
+            "compute_processes": [],
+        }
+        for index in (0, 1)
+    ],
+}
+
+
 def isolate_machine(out: Path, models: str) -> None:
     """Point every machine folder at ``out`` before ``detail`` is imported.
 
@@ -344,6 +373,11 @@ def isolate_machine(out: Path, models: str) -> None:
             sys.path.insert(0, path)
     if models == "stand-in":
         os.environ["DETAIL_EXTRA_RUNNER_MODULES"] = STANDINS_MODULE
+        readings = out / "gpus.json"
+        readings.write_text(json.dumps(STAND_IN_GPUS), encoding="utf-8")
+        os.environ["DETAIL_GPU_STATE_FILE"] = str(readings)
+        # The user's own choice of GPUs would hide the stand-ins.
+        os.environ.pop("CUDA_VISIBLE_DEVICES", None)
     else:
         os.environ.pop("DETAIL_EXTRA_RUNNER_MODULES", None)
 
@@ -1213,6 +1247,41 @@ def build_settings(build: Build) -> None:
     credentials._write_credentials({credentials._HF_KEY: FAKE_TOKEN})
 
 
+@step("queue")
+def build_queue(build: Build) -> None:
+    """The runs that ask the job queue for a GPU. The queue's own files are there since
+    the first run of the build; :func:`leave_a_request` adds the request. Not on box_a:
+    tests name the runs it holds."""
+    from detail.core.dataclasses import ComputeTarget
+
+    any_free = ComputeTarget("cuda", None, None, None, any_free_gpu=True)
+    second = ComputeTarget("cuda", [1], None, None)
+    prompt = text_prompt(("mouse", "mouse"))
+    with contextlib.ExitStack() as after:
+        if build.models == "stand-in":
+            import stored_samples_standins as standins  # registered already
+
+            os.environ[standins.SEES_GPUS_ENV] = "1"
+            after.callback(os.environ.pop, standins.SEES_GPUS_ENV)
+        run = build.experiment.run_processing(
+            "detection",
+            [build.made["box_c"], build.made["box_d"]],
+            {
+                "model_id": "sam3",
+                "prompt": prompt,
+                "compute": any_free,
+                "every_n_frames": 4,
+            },
+        )
+        finished(run, "detection on any free GPU")
+        build.made["detection_any_free_gpu"] = run.id
+        named = recording(build, "box_c").run_detection(
+            "sam3", prompt, compute=second, every_n_frames=4
+        )
+        finished(named, "detection on GPU 1")
+        build.made["detect_gpu_1"] = named.id
+
+
 # --------------------------------------------------------------------------- #
 # The older shapes
 # --------------------------------------------------------------------------- #
@@ -1710,6 +1779,7 @@ def set_files(out: Path) -> list[Path]:
                 if path.is_file()
                 and path.name not in LOG_NAMES
                 and not copied_code(path.relative_to(out).as_posix())
+                and not queue_leftover(path.relative_to(out).as_posix())
             )
     return sorted(files)
 
@@ -1735,6 +1805,26 @@ def copied_code(relative: str) -> bool:
     if top.startswith("."):
         return True  # a staged or a half-removed copy
     return below.startswith("detail/") and _COPY_FACTS not in f"/{below}"
+
+
+#: The job queue's folders, one per computer, in a build's ``machine/``.
+QUEUE_FOLDER = "machine/config/queue/"
+
+
+def queue_leftover(relative: str) -> bool:
+    """Whether a file of a build is in the job queue's folder and left out of a set.
+
+    A set holds the queue's stored data: ``queue.json``, ``queue_id.yaml`` and the
+    request files. Its log and lock files are not data, ``queue.prev.json`` can hold an
+    entry, which names folders of the computer that built it, and a launch's saved
+    environment (``env/``) is the user's own.
+    """
+    if not relative.startswith(QUEUE_FOLDER):
+        return False
+    _computer, _, inside = relative[len(QUEUE_FOLDER) :].partition("/")
+    return inside not in ("queue.json", "queue_id.yaml") and not (
+        inside.startswith("requests/") and inside.endswith(".json")
+    )
 
 
 def folder_spellings(folder: Path) -> list[str]:
@@ -1995,6 +2085,23 @@ def let_the_queue_settle(
         time.sleep(poll_s)
 
 
+def leave_a_request() -> None:
+    """Leave one request in the queue's folder, a pause, that no scheduler applies.
+
+    Its lock is held meanwhile, as a scheduler holds it, so the sender starts none: a
+    scheduler would apply the request and delete it. The file of the queue's state
+    before its last write goes: it can still hold an entry, so no set holds it, and a
+    build is compared with what a set holds (``scripts/check_stored_samples.py``).
+    """
+    from detail.core import atomic
+    from detail.storage import queue_store
+
+    lock = queue_store.queue_dir() / queue_store.SCHEDULER_LOCK_FILENAME
+    with atomic.file_lock(lock):
+        (lock.parent / queue_store.QUEUE_PREV_FILENAME).unlink(missing_ok=True)
+        queue_store.send_request("pause_queue")
+
+
 def _build(args: argparse.Namespace, out: Path) -> int:
     """Run the plan in ``out`` and write what ``args`` asks for; the exit status."""
     build = Build(out=out, models=args.models)
@@ -2012,6 +2119,7 @@ def _build(args: argparse.Namespace, out: Path) -> int:
             print(f"[older: {variant.id}] {variant.stands_for}", flush=True)
             variant.make(build)
     let_the_queue_settle()
+    leave_a_request()
     files = set_files(out)
     size = sum(path.stat().st_size for path in files)
     print(

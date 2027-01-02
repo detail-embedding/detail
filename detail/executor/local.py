@@ -1575,9 +1575,13 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
         if not refused and queue_store.add_is_queued(entry_id):
             # The request was written before this was raised: the run is queued, and
             # the raw error would invite a second launch of it.
-            raise QueueNotAnsweringError(
-                _added_not_answered(str(entry.get("label")))
-            ) from error
+            label = str(entry.get("label"))
+            if isinstance(error, KeyboardInterrupt):
+                # The user ended the wait: the queue's log has no reason to look for.
+                said = f"{label} was added to the queue. Do not add it again."
+            else:
+                said = _added_not_answered(label)
+            raise QueueNotAnsweringError(said) from error
         if env_file is not None:
             atomic.unlink(env_file)  # nothing was added, so nothing will ever read it
         if _stays_the_other_launchs(entry, reference, before):

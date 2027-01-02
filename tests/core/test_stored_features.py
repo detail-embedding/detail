@@ -51,12 +51,23 @@ def _bodies(placed):
                 yield path, body
 
 
-def test_no_body_in_a_sample_holds_a_feature(placed):
-    seen = 0
+def test_a_sample_holds_a_feature_only_where_its_experiment_is_at_number_2(placed):
+    """The runs on any free GPU in the sets from v1.4.0 on, and nothing before it."""
+    numbers = {
+        path.parent: yaml.safe_load(path.read_text(encoding="utf-8-sig"))[
+            "schema_version"
+        ]
+        for path in placed.glob("workspace/*/config.yaml")
+    }
+    seen, holding = 0, set()
     for path, body in _bodies(placed):
-        assert stored_features.job_features(body) == set(), path
         seen += 1
+        found = stored_features.job_features(body)
+        if found:
+            assert found == {"compute_field"}, path
+            holding |= {folder for folder in numbers if folder in path.parents}
     assert seen > 50, "the walk found too few bodies to mean anything"
+    assert holding == {folder for folder, number in numbers.items() if number == 2}
 
 
 def test_it_is_pure_and_finds_only_listed_features():

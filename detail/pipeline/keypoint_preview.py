@@ -34,7 +34,7 @@ import numpy as np
 
 from detail.core import gpus
 from detail.core.dataclasses import ComputeTarget
-from detail.core.keypoints import KeypointDatasetJob
+from detail.core.keypoints import KeypointDatasetJob, shared_distill_default
 from detail.core.skeleton import Skeleton
 from detail.core.visualize import bgr_to_rgb
 from detail.pipeline import keypoint_dataset as kds
@@ -74,6 +74,9 @@ class TeacherTest:
     score_low: float | None
     score_high: float | None
     default_cutoff: float | None
+    #: The cut-off a distill teaches at when none is given: the methods' one
+    #: ``ScoreSpec.distill_default``, or None when one sets none or they differ.
+    distill_cutoff: float | None
     device: str | None  # as it is shown: "GPU 1", "mps", "cpu" (gpus.shown_device)
     load_seconds: float
     label_seconds: float
@@ -212,8 +215,22 @@ def run_teacher_test(
     method = str(
         teacher["model_id"] if by_model else sources[ids[0]]["detect_meta"]["model_id"]
     )
-    cls = keypoint_method_class(root, method) or KEYPOINT_MODELS.get(method)
-    spec = getattr(cls, "score_spec", None)
+
+    def score_spec(method_id: str):
+        cls = keypoint_method_class(root, method_id) or KEYPOINT_MODELS.get(method_id)
+        return getattr(cls, "score_spec", None)
+
+    spec = score_spec(method)
+    # Every teacher's method, not the first run's: the default a distill would resolve.
+    methods = (
+        [method]
+        if by_model
+        else [str(sources[i]["detect_meta"]["model_id"]) for i in ids]
+    )
+    specs = {m: score_spec(m) for m in methods}
+    distill_cutoff, _why = shared_distill_default(
+        {m: None if s is None else s.distill_default() for m, s in specs.items()}
+    )
     device = None
     load_s = 0.0
     held_out = None
@@ -312,6 +329,7 @@ def run_teacher_test(
         score_low=getattr(spec, "low", None),
         score_high=getattr(spec, "high", None),
         default_cutoff=getattr(spec, "default_cutoff", None),
+        distill_cutoff=distill_cutoff,
         device=device,
         load_seconds=load_s,
         label_seconds=label_s,

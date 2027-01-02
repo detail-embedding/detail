@@ -827,6 +827,76 @@ def test_a_root_name_this_machine_uses_elsewhere_is_never_repointed(
     }
 
 
+def test_a_root_name_taken_while_the_import_looked_for_video_is_not_repointed(
+    tmp_path, monkeypatch
+):
+    """The search found the name ``lab`` free on this machine; by the time the import registers
+    what it found, another process has given that name to a folder of its own.
+
+    The search can take minutes and registers nothing (a cancel must leave the machine as it
+    was), so "the name is free" is old news when it is acted on. ``register_video_root``
+    re-points a name that is in use, which is right for a user who typed it and wrong here:
+    every recording on this machine that uses ``lab`` would point into the server's folder. The
+    name is asked for again in the locked step that registers it
+    (``roots.register_root_if_free``; the class is in ``tests/storage/test_video_roots.py``).
+    """
+    from detail.storage import video_roots
+
+    archive, server, ws = _exported_from_a_server(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "local" / "lab"
+    elsewhere.mkdir(parents=True)
+    free_when_searched = []
+
+    def another_process_takes_the_name(stage, fraction, detail):
+        if stage == export_store.STAGE_PLACING and not free_when_searched:
+            free_when_searched.append(video_roots.video_root("lab") is None)
+            video_roots.register_video_root("lab", elsewhere)
+
+    dest = export_store.import_experiment(
+        archive, ws, progress=another_process_takes_the_name
+    )
+
+    assert free_when_searched == [True], "the name was never free: nothing was raced"
+    assert video_roots.video_root("lab") == elsewhere.resolve()
+    assert Experiment(dest).referenced_video_missing() == []
+    assert _sources(dest) == {
+        "recording_001": {"root": "lab_2", "rel": "day1/clip.mp4"},
+        "recording_002": {"root": "rig", "rel": "day2/clip.mp4"},
+    }
+
+
+def test_an_experiment_made_while_the_import_worked_is_not_deleted(
+    tmp_path, monkeypatch
+):
+    """The target name was free when the import looked, and is not by the time it places.
+
+    Without ``replace`` the import asked once, before the extract, and the placing step then
+    deleted whatever stood at the target: an experiment created during those minutes, by the
+    app or by a second import, was removed with nothing asked. The same look-then-act as the
+    root names above (the class is in ``tests/storage/test_video_roots.py``), so it is asked
+    again at the step that acts, and before anything is registered on this machine.
+    """
+    from detail.storage import video_roots
+
+    archive, server, ws = _exported_from_a_server(tmp_path, monkeypatch)
+    made = []
+
+    def another_process_makes_the_experiment(stage, fraction, detail):
+        if stage == export_store.STAGE_PLACING and not made:
+            made.append(Experiment.create("study", ws))
+            (made[0].dir / "theirs.txt").write_text("kept", encoding="utf-8")
+
+    with pytest.raises(export_store.ExperimentExistsError, match="already exists"):
+        export_store.import_experiment(
+            archive, ws, progress=another_process_makes_the_experiment
+        )
+
+    assert made, "nothing was made while the import worked: nothing was raced"
+    assert (ws / "study" / "theirs.txt").read_text(encoding="utf-8-sig") == "kept"
+    assert video_roots.list_video_roots() == {}, "a refused import registered a root"
+    assert [p.name for p in ws.iterdir()] == ["study"], "the staging folder was left"
+
+
 @pytest.mark.parametrize("what", ["replaced", "unreachable"])
 def test_a_folder_without_the_same_video_is_not_taken(tmp_path, monkeypatch, what):
     """The evidence a user's Locate gives, and no less: a file at the recorded path whose

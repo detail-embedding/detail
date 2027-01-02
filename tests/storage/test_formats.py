@@ -443,7 +443,7 @@ def _no_saved_shape_yet(row: formats.Format) -> bool:
     """A line whose newest shape no sample set holds yet, so that no saved shape of it
     has been written: named, with its reason, in ``shapes.NO_SAMPLE_YET``. Until the set
     is built, the tests of the line's writer hold its settings against a file that
-    writer wrote (the job queue's lines: ``tests/storage/test_queue_store.py``). The
+    writer wrote (a saved environment: ``tests/storage/test_queue_store.py``). The
     samples check passes the same lines over, by the same rule."""
     return shapes.waits_for_its_shape(row)
 
@@ -460,21 +460,15 @@ def test_every_setting_on_a_line_shows_in_its_saved_shape():
 
 
 def test_only_a_line_no_set_holds_yet_may_lack_its_saved_shape():
-    """The one way past the test above, and it closes by itself: the experiment's
-    number 2 is on the list and has its saved shape, so it is still held."""
+    """The one way past the test above: a line that says why no set holds its file."""
     waiting = sorted(
         row.name
         for row in formats.FORMATS.values()
         if row.shapes and _no_saved_shape_yet(row)
     )
-    assert waiting == ["queue_env", "queue_file", "queue_id", "queue_request"]
+    assert waiting == ["queue_env"]
     assert not _no_saved_shape_yet(formats.get("experiment_config"))
     assert not _no_saved_shape_yet(formats.get("track_record"))
-    # A revision recorded ahead of its set has its saved shape, written from a fresh
-    # build, so the samples check still compares every file of it.
-    assert not _no_saved_shape_yet(formats.get("job_envelope"))
-    assert not _no_saved_shape_yet(formats.get("processing_run"))
-    assert not _no_saved_shape_yet(formats.get("run_libraries"))
 
 
 @pytest.mark.parametrize(

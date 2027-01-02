@@ -1706,8 +1706,7 @@ def test_a_launch_stopped_once_its_request_is_written_says_it_was_added_and_keep
 ):
     """The request is written, and then no scheduler can be started for it, or the user
     presses Ctrl-C. The run is queued and starts with the next scheduler, so the launch
-    says what an unanswered ``add`` says, with the error as its cause, and undoes
-    nothing."""
+    says that it was added, with the error as its cause, and undoes nothing."""
     launch, _undone = _UNDONE[name]
     stop, cause = _AFTER_THE_REQUEST[stopped]
     stop(monkeypatch)
@@ -1719,13 +1718,15 @@ def test_a_launch_stopped_once_its_request_is_written_says_it_was_added_and_keep
     assert type(not_answered.value) is QueueNotAnsweringError
 
     said = str(not_answered.value)
-    assert (
-        " was added, but the queue on this computer has not answered yet. It " in said
-    )
-    assert said.endswith(
-        "starts once the queue answers: do not add it again. See "
-        f"{queue_store.scheduler_log_path()} for why."
-    )
+    if cause is KeyboardInterrupt:
+        # The user ended the wait, so the log has no reason to look for.
+        assert said.endswith(" was added to the queue. Do not add it again.")
+    else:
+        assert " was added, but the queue on this computer has not answered yet" in said
+        assert said.endswith(
+            "It starts once the queue answers: do not add it again. See "
+            f"{queue_store.scheduler_log_path()} for why."
+        )
     assert type(not_answered.value.__cause__) is cause
     # Queued: one `add`, with its environment, and the record waits for it.
     [request] = [queue_store.read_request(p) for p in queue_store.request_paths()]

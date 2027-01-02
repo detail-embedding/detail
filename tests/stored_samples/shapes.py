@@ -78,76 +78,24 @@ def derive_set(root: Path) -> dict[str, dict[str, dict]]:
     }
 
 
-#: A shape change no committed set holds a file of yet, and why. The experiment's number 2
-#: is written only when an experiment first stores a feature of
-#: ``formats.EXPERIMENT_FEATURES``. The first feature is there (``compute_field``, a run
-#: that asks for any free GPU), and no committed set was built from an experiment that
-#: holds one; the set that is (#287) removes the line. Each line goes when a
-#: set holds its file (``tests/storage/test_stored_samples.py`` fails on a line a set does
+#: A shape change no committed set holds a file of yet, and why. Each line goes when a set
+#: holds its file (``tests/storage/test_stored_samples.py`` fails on a line a set does
 #: hold).
 #:
-#: The job queue's ``queue.json`` and its request files are written from #284 on, and the
-#: set that first holds them is built by the queue's last part (#287): it writes their
-#: saved shapes from that set and removes their two lines. Until then those two changes
-#: have no saved shape either. An entry's environment file is a user's own environment
-#: (private paths and names), so no set ever holds one and its line stays: its probe
-#: reads a file a test writes (``tests/storage/test_queue_store.py``).
-#:
-#: A line with no saved shape has nothing a fresh build could be compared with, so
-#: :func:`differences` passes its files over (:func:`waits_for_its_shape`), and
+#: A line stands here between the change that starts writing something new and the
+#: release that builds a set with it. For a new revision of a number the sets hold, they
+#: are then held to the revision before it (:func:`in_a_set`), and its saved shape is
+#: written from a fresh build (``--save-shapes`` with no ``--set``). For a file no set
+#: holds at all, a fresh build has no saved shape to be compared with, so
+#: :func:`differences` passes it over (:func:`waits_for_its_shape`), and
 #: ``tests/storage/test_formats.py`` names the only lines that may be in that state.
 #:
-#: Sending every launch through the queue (#285) also changed two files that sets hold:
-#: a worker's ``gpus`` in ``job.json``, and the ``run.yaml`` a one-recording run now has.
-#: Each is a new revision of its number, with its saved shape written from a fresh build
-#: (``--save-shapes`` with no ``--set``), so the samples check still holds both files.
-#: The committed sets hold the revision before it (:func:`in_a_set`), and what they hold
-#: still matches the new shape, which only adds: ``gpus`` is optional, and so is every
-#: setting a one-recording run brings. The set #287 builds holds them, and takes the two
-#: lines out.
-#:
-#: ``job.json``'s waiting revision also names ``started_on``, which only the new run of a
-#: job that a restart cut off holds (``core/formats.py``, ``_JOB_UNDER_THE_QUEUE``). No
-#: build runs a job again after a restart, so no build's ``job.json`` holds it and the
-#: saved shape does not list it: a build still matches the shape as it was saved.
-#:
-#: Two more come with what a waiting run says of its queue (#285, *Two accounts on one
-#: computer*). The queue's id file is one more file of the queue's folder, and waits for
-#: its saved shape like the queue's others. A run's libraries reference has a new
-#: revision with the three members that say where the run waits; its saved shape is
-#: written from a fresh build, and the three are optional in it, since the build also
-#: holds a reference as it was written before them (the older shape
-#: ``libraries_before_the_queue_reference``), which is what every committed set holds.
-#:
-#: ``run.yaml`` has a second revision waiting: ``upstream_runs``, the runs each recording
-#: was launched with. A build holds runs that name ids too, so it is optional in the
-#: saved shape. Two revisions of one number then wait for the same set, and both lines go
-#: with it.
-_NO_QUEUE_SET = (
-    "no set has been built since the job queue was added (#281); the set that holds "
-    "one, and its saved shape, come with #287"
-)
-_NO_QUEUED_RUN_SET = (
-    "no set has been built since every launch went through the job queue (#285); the "
-    "committed sets hold the revision before this one, and the set that holds this one "
-    "comes with #287"
-)
+#: The one line that stays is the environment a launch saves for its queued run: its
+#: probe reads a file a test writes (``tests/storage/test_queue_store.py``).
 NO_SAMPLE_YET: dict[tuple[str, int, int], str] = {
-    ("job_envelope", 1, 3): _NO_QUEUED_RUN_SET,
-    ("processing_run", 1, 2): _NO_QUEUED_RUN_SET,
-    ("processing_run", 1, 3): _NO_QUEUED_RUN_SET,
-    ("queue_file", 1, 1): _NO_QUEUE_SET,
-    ("queue_id", 1, 1): _NO_QUEUE_SET,
-    ("queue_request", 1, 1): _NO_QUEUE_SET,
-    ("run_libraries", 1, 2): _NO_QUEUED_RUN_SET,
     ("queue_env", 1, 1): (
         "the environment of the process that launched a queued run is the user's own "
         "(private paths and names), so no sample set holds one"
-    ),
-    ("experiment_config", 2, 1): (
-        "no committed sample set holds an experiment with a feature of "
-        "EXPERIMENT_FEATURES (the first, compute_field, is a run that asks for any free "
-        "GPU); the set that holds one comes with #287"
     ),
 }
 

@@ -29,12 +29,22 @@
             "canvas_scope": "str",
             "compute": {
               "members": {
+                "any_free_gpu": "bool",
                 "backend": "str",
                 "cloud_instance": "null",
                 "cloud_provider": "null",
-                "device_indices": "null"
+                "device_indices": {
+                  "any_of": [
+                    {
+                      "list": "int"
+                    },
+                    "null"
+                  ]
+                }
               },
-              "optional": []
+              "optional": [
+                "any_free_gpu"
+              ]
             },
             "conf_threshold": "float",
             "config": {
@@ -398,9 +408,25 @@
           "list": "str"
         },
         "schema_version": "int",
-        "status": "str"
+        "status": "str",
+        "upstream_runs": {
+          "map": {
+            "members": {
+              "detect_run_id": "str",
+              "detection_run_id": "str",
+              "tracking_run_id": "str"
+            },
+            "optional": [
+              "detect_run_id",
+              "detection_run_id",
+              "tracking_run_id"
+            ]
+          }
+        }
       },
-      "optional": []
+      "optional": [
+        "upstream_runs"
+      ]
     }
   }
 }

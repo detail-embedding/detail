@@ -339,8 +339,7 @@ _QUEUE_OPEN = (
     "passed between processes that run different copies of Detail; the file changes "
     "only by adding, and a key a reader does not know is ignored and kept, at every level"
 )
-#: The set the last part of the job queue builds (#287) is the first to hold a
-#: ``queue.json`` and a request; the label is that part's to change.
+#: The first set that holds the job queue's files (#281).
 _SET_V140 = "v1.4.0"
 _QUEUE_FIRST = (
     ShapeChange(
@@ -351,9 +350,8 @@ _QUEUE_FIRST = (
         sample_set=_SET_V140,
     ),
 )
-#: What sending every launch through the queue changed in two files that sets already
-#: hold (#285). Neither raises its number, and both wait for the same set as the queue's
-#: own files (``tests/stored_samples/shapes.py``, ``NO_SAMPLE_YET``).
+#: What sending every launch through the queue changed in files that sets already held
+#: (#285). None raises its number.
 #:
 #: A worker writes the GPUs it was given into its ``job.json`` when it starts. An older
 #: Detail reads past the key: nothing it computes depends on it.
@@ -362,10 +360,9 @@ _QUEUE_FIRST = (
 #: cut off has: the folder that run's worker was started on, as a POSIX path from the
 #: experiment's folder (``executor/rundir.py::set_started_on``). It is how a cancel of the
 #: new run knows its worker's process. An older Detail reads past it too, and none runs
-#: a job again as a new run, so the number stays. It is no revision of its own because
-#: this one still waits for its set: a revision is what changed between two sets. No
-#: sample build runs a job again after a restart, so the saved shape, written from a
-#: fresh build, does not list it.
+#: a job again as a new run, so the number stays. It is no revision of its own: a
+#: revision is what changed between two sets. No sample build runs a job again after a
+#: restart, so the saved shape, written from a build, does not list it.
 _JOB_UNDER_THE_QUEUE = ShapeChange(
     1,
     3,
@@ -386,34 +383,40 @@ _JOB_UNDER_THE_QUEUE = ShapeChange(
 #: stores the settings ``run_processing`` was given as they came, an id in place of a
 #: spec included, and reads them back the same way. So an older Detail lists, retries
 #: and starts from such a run as it does from its own, and the number stays.
-_ONE_RECORDING_RUN = ShapeChange(
+#:
+#: The same revision holds ``upstream_runs``. A run over several recordings names what it
+#: reads by its settings, and its launch looks up each recording's own run with them. The
+#: record keeps what was found, so a run that waited in the queue, a retry and a
+#: recording that runs again after a restart read the run that was launched with (§6
+#: *What a waiting run reads is decided at its launch*). An older Detail reads past it:
+#: its retry looks the runs up again, as it does for its own runs, and each stage run's
+#: own entry names the run it read.
+_RUN_UNDER_THE_QUEUE = ShapeChange(
     1,
     2,
     "A run of one recording has a run.yaml too. Its `config` names the runs it reads "
     "by id (`detection_run_id`, `detect_run_id`, `tracking_run_id`, `keypoint_run_id`) "
-    "where a run of several recordings names a spec, and it holds `renderer_spec`.",
+    "where a run of several recordings names a spec, and it holds `renderer_spec`. A "
+    "run whose `config` names a spec says which run each recording was launched with: "
+    "`upstream_runs`, by recording id, then by the setting that names the run.",
     raises=False,
     old_meaning="before the job queue only a run started over a selection of "
-    "recordings had a run.yaml; a run of one recording had none",
+    "recordings had a run.yaml; a run of one recording had none. No `upstream_runs`: "
+    "the run was made before its record kept them, or its `config` names the runs by "
+    "id",
     sample_set=_SET_V140,
 )
-
-#: A run over several recordings names what it reads by its settings, and its launch
-#: looks up each recording's own run with them. The record keeps what was found, so a run
-#: that waited in the queue, a retry and a recording that runs again after a restart read
-#: the run that was launched with (§6 *What a waiting run reads is decided at its
-#: launch*). An older Detail reads past it: its retry looks the runs up again, as it does
-#: for its own runs, and each stage run's own entry names the run it read. So the number
-#: stays.
-_LAUNCHED_WITH = ShapeChange(
+#: Every run of a recording is part of a processing run now, one of a single recording
+#: included, so its entry in ``recording.yaml`` always says which. The member itself is
+#: as old as the file, so an older Detail reads it as it always has.
+_EVERY_RUN_IN_A_RUN = ShapeChange(
     1,
-    3,
-    "A run whose `config` names what it reads by a spec says which run each recording "
-    "was launched with: `upstream_runs`, by recording id, then by the setting that "
-    "names the run (`detection_run_id`, `tracking_run_id`, ...).",
+    2,
+    "Every run entry holds `processing_run_id`, that of a run of one recording "
+    "included.",
     raises=False,
-    old_meaning="no `upstream_runs`: the run was made before its record kept them, or "
-    "its `config` names the runs by id",
+    old_meaning="an entry with no `processing_run_id` is a run of one recording made "
+    "before the job queue",
     sample_set=_SET_V140,
 )
 
@@ -424,7 +427,7 @@ _LAUNCHED_WITH = ShapeChange(
 #: An older Detail reads past the three members: it compares ``python`` and
 #: ``libraries`` only, so nothing it computes changes, and the number stays. What it
 #: does not do is leave another account's waiting run alone, which no Detail did before
-#: this. The set the queue's last part builds (#287) is the first to hold one.
+#: this.
 _WAITS_IN_A_QUEUE = ShapeChange(
     1,
     2,
@@ -469,6 +472,7 @@ _ROWS: tuple[Format, ...] = (
                 "(EXPERIMENT_FEATURES). The file's own shape is the same as at 1.",
                 raises=True,
                 old_meaning="1: no such feature is stored anywhere in the experiment",
+                sample_set=_SET_V140,
             ),
         ),
         pre_release=(
@@ -770,7 +774,7 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         open={"streams[].metadata": "an importer's own"},
         entry_lists=_RECORDING_ENTRY_LISTS,
-        shapes=_FIRST,
+        shapes=(*_FIRST, _EVERY_RUN_IN_A_RUN),
         pre_release=(
             _old(
                 _DOWNSAMPLED,
@@ -1250,7 +1254,7 @@ _ROWS: tuple[Format, ...] = (
             "per_recording": "keyed by recording id",
             "upstream_runs": "keyed by recording id",
         },
-        shapes=(*_FIRST, _ONE_RECORDING_RUN, _LAUNCHED_WITH),
+        shapes=(*_FIRST, _RUN_UNDER_THE_QUEUE),
     ),
     Format(
         "run_progress",
