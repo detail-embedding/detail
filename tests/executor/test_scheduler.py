@@ -131,6 +131,7 @@ import yaml
 
 from detail.core import atomic
 from detail.core import child_python
+from detail.core import formats
 from detail.core import gpu_state
 from detail.core import gpus as core_gpus
 from detail.core import processes
@@ -1231,6 +1232,42 @@ _UNKNOWN = [
 ]
 
 
+#: What a scheduler acts on, by the number of ``queue.json``.
+_ACTED_ON = {
+    1: {
+        "_ENTRY_KINDS": ("run", "job", "distill"),
+        "_PLACES": ("local",),
+        "_STEP_KINDS": (
+            "processing",
+            "analysis",
+            "dataset",
+            "model",
+            "export",
+            "distill",
+        ),
+        "_STEP_STATES": ("ready", "done"),
+        "_PIECE_STATES": (
+            "waiting",
+            "starting",
+            "running",
+            "done",
+            "cut_off",
+            "cancelled",
+        ),
+    }
+}
+
+
+def test_a_new_value_a_scheduler_acts_on_comes_with_a_higher_number():
+    """An older scheduler takes an entry it does not understand for a damaged one, and
+    counts its GPU as free. Only the file's number keeps it off a newer Detail's queue.
+    So a change to these lists raises ``queue_file``'s number, and adds a row here."""
+    number = formats.get("queue_file").current
+    assert {name: getattr(scheduler, name) for name in _ACTED_ON[number]} == _ACTED_ON[
+        number
+    ]
+
+
 @pytest.mark.parametrize("what", _UNKNOWN)
 def test_an_add_whose_entry_holds_a_value_it_does_not_know_is_refused(make, exp, what):
     sched = make()
@@ -1259,11 +1296,11 @@ def test_an_entry_it_does_not_know_is_kept_and_never_acted_on(
     sched = make()
     answer = queue_store.send_request("pause_entry", {"entry_id": entry["id"]})
     assert sched.tick()  # the request keeps it from being idle this once
-    assert _read()["answers"][answer]["message"] == _OLDER
-    (kept,) = _read()["entries"]
     text = (
         "cannot run: its entry in the queue is damaged. Cancel it, then start it again."
     )
+    assert _read()["answers"][answer]["message"] == text
+    (kept,) = _read()["entries"]
     assert kept.pop("waiting_for") == {"code": "damaged", "text": text}
     assert kept.pop("status_text") == text
     assert kept == before

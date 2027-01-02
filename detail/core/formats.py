@@ -673,6 +673,9 @@ _ROWS: tuple[Format, ...] = (
         spec="6",
         in_run_folder=True,
     ),
+    # A new value of a member that says what the scheduler must do (`executor/scheduler.py`,
+    # `_ENTRY_KINDS` and the lists after it) raises this number: an older scheduler is kept
+    # off the file by nothing else.
     Format(
         "queue_file",
         "this computer's job queue",
