@@ -1040,7 +1040,7 @@ def cancel_run_dir(
     """
     run_dir = Path(run_dir)
     entry = _entry_of(run_dir)
-    said = "cancelled by user"
+    said = CANCELLED_BY_USER
     with contextlib.suppress(OSError):
         # Before the queue drops the job: one that no queue lists and that has no marker
         # reads as never started, and whoever follows it fails it. The status written
@@ -1111,6 +1111,8 @@ def _status_or_none(run_dir: Path) -> JobStatus | None:
         return None
 
 
+#: What a cancel writes for a job.
+CANCELLED_BY_USER = "cancelled by user"
 #: What a cancel writes for a job that a restart cut off and that still said ``running``
 #: (``DESIGN_PLAN.md`` §6 *Managing the queue*, Cancel run).
 CUT_OFF_THEN_CANCELLED = "cut off by a restart, then cancelled"
@@ -1370,23 +1372,24 @@ def unstarted_reason(
     return None
 
 
-def fail_unstarted_job(
+def end_unstarted_job(
     run_dir: Path | str, *, experiment_dir: Path | str, step_kind: str, run_id: str
-) -> str | None:
-    """Fail the ``pending`` single job in ``run_dir`` that no queue lists and that no
+) -> tuple[JobStatus, str] | None:
+    """End the ``pending`` single job in ``run_dir`` that no queue lists and that no
     worker ever started for, by :func:`unstarted_reason`. Writes ``job.json`` only: the
     job's record is the caller's.
+
+    **One whose cancel has written its marker ends ``cancelled``**, as its cancel ends it:
+    a cancel tells the queue before it ends the job, and it may itself be stopped in
+    between, so nothing else is sure to.
 
     The caller has asked the queue, and holds the experiment.
 
     Returns:
-        The reason the job was failed with, or ``None`` when it was left alone: it is
-        too early to tell, a worker has started since the caller looked, or a cancel is
-        ending it.
+        How the job ended and why, or ``None`` when it was left alone: it is too early
+        to tell, or a worker has started since the caller looked.
     """
     run_dir = Path(run_dir)
-    if rundir.cancel_requested(run_dir):
-        return None
     reason = unstarted_reason(
         experiment_dir, step_kind, run_id, run_dir, run_dir / rundir.JOB_FILENAME
     )
@@ -1403,8 +1406,11 @@ def fail_unstarted_job(
         return None
     if started:
         return None
-    rundir.set_status(run_dir, JobStatus.FAILED, error=reason)
-    return reason
+    ended = JobStatus.FAILED
+    if rundir.cancel_requested(run_dir):
+        ended, reason = JobStatus.CANCELLED, CANCELLED_BY_USER
+    rundir.set_status(run_dir, ended, error=reason)
+    return ended, reason
 
 
 def mark_cut_off_cancelled(run_dir: Path | str) -> None:
@@ -1878,7 +1884,7 @@ class LocalExecutor(Executor):
         no queue lists, and that no worker ever started for (§6, rule 7: nothing waits
         for ever): with the reason the queue kept when its worker could not be
         started, at once, or as ``not in the queue`` once its ``job.json`` is older
-        than ``NOT_LISTED_AFTER_S`` (:func:`fail_unstarted_job`).
+        than ``NOT_LISTED_AFTER_S`` (:func:`end_unstarted_job`).
 
         Only where this process holds the experiment, as every backstop. It writes
         ``job.json``; the handle that waits through this copies the status into the
@@ -1893,13 +1899,13 @@ class LocalExecutor(Executor):
         if not experiment_lock.held_here(self._experiment_root):
             return False
         step_kind, run_id = queued
-        failed = fail_unstarted_job(
+        ended = end_unstarted_job(
             run_dir,
             experiment_dir=self._experiment_root,
             step_kind=step_kind,
             run_id=run_id,
         )
-        return failed is not None
+        return ended is not None
 
     def _settle_exited_worker(self, run_dir: Path) -> bool:
         """Fail a run whose worker exited without writing a terminal status, only where this

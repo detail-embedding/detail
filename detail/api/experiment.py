@@ -98,7 +98,7 @@ from detail.executor.local import CUT_OFF_THEN_CANCELLED
 from detail.executor.local import NOT_IN_THE_QUEUE
 from detail.executor.local import added_as
 from detail.executor.local import another_accounts
-from detail.executor.local import fail_unstarted_job
+from detail.executor.local import end_unstarted_job
 from detail.executor.local import mark_cut_off_cancelled
 from detail.executor.local import not_started_reason
 from detail.executor.local import unstarted_reason
@@ -2060,14 +2060,14 @@ class AttachedJobRun(RunHandle):
                         and not self._queue_lists()
                     ):
                         step_kind, run_id = self._step()
-                        failed = fail_unstarted_job(
+                        ended = end_unstarted_job(
                             self._run_dir,
                             experiment_dir=self._experiment_dir,
                             step_kind=step_kind,
                             run_id=run_id,
                         )
-                        if failed is not None:
-                            self._finalize(JobStatus.FAILED.value)
+                        if ended is not None:
+                            self._finalize(ended[0].value)
                             return
             else:
                 dead_strikes = 0
@@ -7320,8 +7320,8 @@ class Experiment:
             return
         if self._queue_lists("model", model_id) and not worker_alive(mdir):
             raise ValueError(
-                f"{model_id} has not started, so there is nothing to keep. Cancel it, or "
-                "remove it from the queue."
+                f"{model_id} waits in the queue, so there is no epoch to stop after. "
+                "Cancel it, or remove it from the queue."
             )
         request_stop(mdir)
 
@@ -7581,11 +7581,12 @@ class Experiment:
             return True
         if pid is None and status is JobStatus.PENDING:
             # It waits, no queue lists it, and no worker ever started for it.
-            reason = fail_unstarted_job(
+            ended = end_unstarted_job(
                 run_dir, experiment_dir=self._dir, step_kind=step_kind, run_id=run_id
             )
-            if reason is not None:
-                set_status(run_dir, JobStatus.FAILED.value, reason)
+            if ended is not None:
+                status, reason = ended
+                set_status(run_dir, status.value, reason)
                 return True
         return False
 

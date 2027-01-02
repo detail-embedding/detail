@@ -128,7 +128,7 @@ def test_stop_on_a_training_that_waits_in_the_queue_is_refused(tmp_path):
     entry = queue_files.job_entry(exp, "model", "model_001")
     queue_files.write_queue([queue_files.listed(entry)])
 
-    with pytest.raises(ValueError, match="model_001 has not started"):
+    with pytest.raises(ValueError, match="model_001 waits in the queue"):
         exp.stop_model("model_001")
     assert not rundir.stop_requested(mdir)
 

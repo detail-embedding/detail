@@ -351,18 +351,32 @@ _AGED = [b for b in BACKSTOPS if b.unlisted == _NOT_LISTED]
 
 
 @pytest.mark.parametrize("backstop", _AGED, ids=lambda b: b.name)
-def test_a_run_whose_cancel_has_told_the_queue_is_not_failed(experiment, backstop):
+def test_a_run_whose_cancel_has_told_the_queue_ends_cancelled(experiment, backstop):
     """A cancel writes its marker, tells the queue, and then ends the record. Whoever
-    follows the run may look in between: no queue lists it, and it has not failed. A
-    single job is left to its cancel."""
+    follows the run may look in between: no queue lists it, and it has not failed. And
+    the cancel may itself be stopped there (Ctrl-C, a crash), so a run that has its
+    marker is ended, not left to a cancel that may never come back."""
     entry, path = backstop.make(experiment, "waiting")
     folder = Path(entry["experiment_dir"]) / entry["steps"][0]["run_dir"]
     (folder / "cancel").write_text("", encoding="utf-8")
-    queue_files.age(path)
     queue_files.write_queue([])
     backstop.reconcile(experiment)
-    single_job = "job_run" in backstop.name
-    assert backstop.status(experiment) == ("pending" if single_job else "cancelled")
+    assert backstop.status(experiment) == "pending"  # written a moment ago
+    queue_files.age(path)
+    backstop.reconcile(experiment)
+    assert backstop.status(experiment) == "cancelled"
+
+
+@pytest.mark.parametrize("backstop", _AGED, ids=lambda b: b.name)
+def test_a_wait_ends_for_a_run_whose_cancel_was_stopped_half_way(experiment, backstop):
+    entry, path = backstop.make(experiment, "waiting")
+    folder = Path(entry["experiment_dir"]) / entry["steps"][0]["run_dir"]
+    (folder / "cancel").write_text("", encoding="utf-8")
+    queue_files.write_queue([])
+    queue_files.age(path)
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        pool.submit(backstop.handle(experiment).wait).result(timeout=20)
+    assert backstop.status(experiment) == "cancelled"
 
 
 @pytest.mark.parametrize(
