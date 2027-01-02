@@ -3535,7 +3535,7 @@ def tracking_run(
 
 _FRAME_LIST_OPT = click.option(
     "--frames", "frames_csv", required=True, metavar="CSV",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    type=UserPath(exists=True, dir_okay=False, path_type=Path),
     help=TrackCleanConfig.model_fields["frames"].description,
 )  # fmt: skip
 
