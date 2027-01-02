@@ -175,11 +175,11 @@ When no earlier copy was found, the line reads `The queue's file could not be re
 
 The line goes away by itself once the queue has finished its work.
 
-## A run waits for a newer Detail {#waiting-for-a-newer-detail}
+## Starting a run is refused after an update {#older-queue}
 
-A run's status reads `waiting for a newer Detail: this work was added by …, and the queue is run by an older one`. You updated Detail while runs were going. The queue's background process is still the one the older Detail started, and it does not start work that a newer Detail added. There is nothing to do: when the runs that were going before the update are done, that process stops, a new one starts from the updated Detail, and the run starts.
+Starting a run says `The queue on this computer is run by an older Detail that is still finishing its work, and it cannot do this. Try again when that work is done.` You updated Detail while runs were going, and the queue's background process is still the one the older Detail started. When the runs that were going before the update are done, that process stops. Start the run again then.
 
-Until then, starting some runs can be refused with `The queue on this computer is run by an older Detail that is still finishing its work. Add this again when that work is done.` Start them again once the earlier runs have finished.
+If you went back to an older Detail after the newer one had put runs in the queue, the older one starts no run until those are done. Update Detail again, and let them finish or cancel them.
 
 ## A tool ran out of GPU memory {#tool-out-of-gpu-memory}
 

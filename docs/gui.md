@@ -203,7 +203,7 @@ row stays selected.
 | `paused: this experiment is now open on LAB-PC-2` | Another computer has the run's experiment open ([One computer at a time](#one-computer)). The run waits until this computer has it again. |
 | `waiting: Detail cannot reach the experiment's folder /data/study (No such file or directory)` | The folder was moved or renamed, or its drive is not connected. The run starts once the folder is there again; a folder that takes long to answer is looked at again only every few minutes. If it is gone for good, `detail queue cancel` takes the run out of the queue ([CLI reference](cli.md#queue)). |
 | `waiting: Detail cannot read this computer's GPUs (…)` | See [Troubleshooting](troubleshooting.md#gpus-cannot-be-read). |
-| `waiting for a newer Detail: …` | See [Troubleshooting](troubleshooting.md#waiting-for-a-newer-detail). |
+| `cannot run: its entry in the queue is damaged. …` | The run's line in the queue's file cannot be read. **Cancel run**, then start the run again. |
 
 **The buttons under the Runs table** act on the selected row. Each one sends a request to the
 queue, which answers within seconds; until then every button of the queue is grayed and says

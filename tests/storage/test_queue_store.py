@@ -1908,7 +1908,7 @@ def test_the_queue_keeps_the_copy_of_every_entry_and_of_every_waiting_add():
                 _entry_naming("a" * 16, state="waiting"),
                 _entry_naming("b" * 16, state="paused", paused=True),
                 _entry_naming("c" * 16, state="cut_off", paused_reason="restart"),
-                # One this scheduler does not act on: a kind and a place it does not know.
+                # A damaged one: a kind and a place no scheduler of this format knows.
                 _entry_naming("d" * 16, kind="chain", place="elsewhere"),
             ],
             # The live scheduler's copy is kept by its own in-use file, not by this.
