@@ -1785,12 +1785,13 @@ records, comparisons, `roi_relations.csv` and export folders go on naming it.
 - **Not on the allocator, each for a reason**: recordings keep their own counter in `config.yaml`
   (above); arenas take the lowest free number, because every record naming one is a tracking run
   and an arena a tracking run names can be neither deleted nor redefined; snapshots are never
-  deleted; a clustering run's label ids (`L<n>`, §22) still take one past the highest *(open: a
-  high-water mark in the run's state)*.
+  deleted; a clustering run's label ids (`L<n>`, §22) keep their own mark, `last_label_number`, in
+  the run's state, written by the same locked edit as the label.
 - **Ids are local.** A skeleton id (`sk_NN`) means something only on the machine that minted it,
   so whatever compares a `skeleton_ref` across experiments or machines matches its `digest` (§26).
 
-Guard: `tests/storage/test_id_reuse.py`.
+Guard: `tests/storage/test_id_reuse.py`; a label's through every edit that removes one,
+`tests/api/test_label_ids.py`.
 
 ### Old data
 
@@ -9788,8 +9789,12 @@ whole quiet branch and "resting" on one branch inside it are both kept. A restin
 `label = not moving`. A name may not contain `/`, which separates the levels.
 
 **A label is a stored thing, and nodes point at it** (`storage/run_labels.py`). State holds
-`labels` (id → name; ids `L1`, `L2`… never reused) and `node_labels` (node → id); the per-node
-`node_names` map is derived. Several nodes carrying one label are **one label**, not matching
+`labels` (id → name; ids `L1`, `L2`…), `node_labels` (node → id) and `last_label_number` (the
+highest number the run ever used); the per-node `node_names` map is derived. **A label's id is
+never reused** (`run_labels.mint`): a removed label's id stays named by its clip edits and its audit
+verdicts, kept so an undo finds them, and `last_label_number` only goes up, through an undo too. A
+state written before the field reads it as the highest id its labels and clip edits name, so an id
+reused before then cannot be detected. Several nodes carrying one label are **one label**, not matching
 strings: the output groups by label (`authored_run.label_groups`, one `instances_for` group per
 label), so `source_label` is the label id, and two clusters of one label alternating make the same
 bouts as their common parent — for a method whose instances are runs (`instances_are_runs`:
@@ -10417,6 +10422,12 @@ cluster, which writes its census.
   `membership_changed_at` — starts unreviewed rather than showing climb's census. A clip keeps one
   latest answer per path. A rename and a take-out change nothing (a rename carries the answers to
   the new path), and neither does an undo, which restores the label's change time.
+- **A label made again under an old name starts unreviewed.** The old answers are still in the log
+  under that path, and the change time that set them aside went with the label. So an edit that puts
+  a label at a path holding answers about its own clusters that it did not bring with it (made
+  again, or another label renamed to the name) stamps its `membership_changed_at`
+  (`LabelOperations._takes_over_answers`). An undo that brings the removed label itself back
+  restores the time it had, and its review with it.
 - **Putting a clip back withdraws its answers** (the owner's decision, #24): `put_back_clips`
   appends a `withdrawn` row for each path the clip has a current answer under
   (`storage/clip_review.withdraw`), which supersedes the answer without being one. The clip reads

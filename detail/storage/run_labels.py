@@ -25,17 +25,45 @@ cluster -- takes the tree's ``ancestors_of`` as an argument.
 import dataclasses
 import re
 
-#: A label's id: ``L`` and a number, never reused within a run. Valid as a ``source_label`` and as a
-#: frame-view array name (``storage/frame_view.py``'s ``^[A-Za-z0-9_-]+$``), and never a bare
-#: number, so it cannot be read as a node id from a run written before labels had ids.
+#: A label's id: ``L`` and a number, never reused within a run (:func:`mint`). Valid as a
+#: ``source_label`` and as a frame-view array name (``storage/frame_view.py``'s
+#: ``^[A-Za-z0-9_-]+$``), and never a bare number, so it cannot be read as a node id from a run
+#: written before labels had ids.
 LABEL_ID = re.compile(r"^L([0-9]+)$")
 
 
-def mint(labels: dict[str, str]) -> str:
-    """The next unused id — one past the largest, so an id deleted once is never handed out again
-    while a larger one survives."""
-    numbers = [int(m.group(1)) for key in labels if (m := LABEL_ID.match(key))]
-    return f"L{max(numbers, default=0) + 1}"
+def mint(state) -> str:
+    """The next label id of a clustering run's ``state``, spent as it is handed out.
+
+    One past ``state.last_label_number``, the highest number the run ever used, never one past
+    the highest still in use: a removed label's id stays named by clip edits, audit verdicts and
+    undo, and the next label must not answer for it (``DESIGN_PLAN.md`` §3).
+    """
+    state.last_label_number = (
+        highest_number(state.labels, at_least=state.last_label_number) + 1
+    )
+    return f"L{state.last_label_number}"
+
+
+def highest_number(ids, *, at_least: int = 0) -> int:
+    """The highest label number among ``ids``, or ``at_least`` where that is higher."""
+    return max([at_least, *(_number(str(key)) for key in ids)])
+
+
+def read_last_number(data: dict) -> int:
+    """The highest label number a stored state has used, as far as the state can tell.
+
+    The stored mark, or any higher id the state names. A state written before the mark existed
+    has only those, so an id it freed and still names in a clip edit is not handed out again; one
+    an older Detail went on editing holds a mark that Detail did not raise.
+    """
+    edits = data.get("clip_edits") or []
+    named = [
+        *(data.get("labels") or {}),
+        *(data.get("node_labels") or {}).values(),
+        *(edit.get(end) or "" for edit in edits for end in ("from_label", "to_label")),
+    ]
+    return highest_number(named, at_least=int(data.get("last_label_number") or 0))
 
 
 def order(labels: dict[str, str]) -> list[str]:
