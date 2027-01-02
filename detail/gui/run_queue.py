@@ -28,8 +28,8 @@ greyed, only asked which. Only the app does this: the API and the command line s
 a run that has not started.
 
 **Nothing here is read or asked on the UI thread.** The row reads no file when it is
-built. While the page that holds it is shown, it listens to the app's one reader of the
-queue (``gui/queue_reader.py``) for its run's entry. Each button's request may wait for
+built. While the page that holds it is shown, its ``QueueListener``
+(``gui/queue_listener.py``) asks for its run's entry. Each button's request may wait for
 the scheduler, so each runs through ``busy.run_busy`` with both buttons greyed until the
 answer; a refusal is shown in a box titled ``Queue``, with the refusal's own words.
 
@@ -61,8 +61,7 @@ from detail.api.queue import QueueEntry
 from detail.gui import sizing
 from detail.gui.busy import run_busy
 from detail.gui.lifetime import alive
-from detail.gui.queue_reader import QueueReader
-from detail.gui.queue_reader import queue_reader
+from detail.gui.queue_listener import QueueListener
 from detail.gui.refusals import show_refusal
 from detail.storage import queue_store
 
@@ -208,8 +207,6 @@ class QueueRunRow(QWidget):
         self._entry: QueueEntry | None = None
         #: Whether a read has landed: the first one tells the page nothing new.
         self._read_once = False
-        #: The window's reader of the queue, while the page is shown.
-        self._reader: QueueReader | None = None
         #: A request is with the queue: both buttons are greyed until its answer.
         self._asking = False
         #: Remove from queue deleted the record: nothing more is read.
@@ -231,6 +228,10 @@ class QueueRunRow(QWidget):
         self._pause = QPushButton("Pause")
         self._pause.clicked.connect(self._pause_or_resume)
         row.addWidget(self._pause)
+
+        self._listener = QueueListener(
+            self, self._find, found=self._found, failed=self._not_read
+        )
         self._show_entry()
 
     # -- the page that holds the row: read while it is shown ----------------- #
@@ -245,7 +246,7 @@ class QueueRunRow(QWidget):
         if self._watched is not None and alive(self._watched):
             self._watched.removeEventFilter(self)
         self._watched = holder
-        self._stop_reading()
+        self._listener.stop()
         if holder is None:
             return
         holder.installEventFilter(self)
@@ -257,19 +258,12 @@ class QueueRunRow(QWidget):
             if event.type() == QEvent.Type.Show:
                 self._start_reading()
             elif event.type() == QEvent.Type.Hide:
-                self._stop_reading()
+                self._listener.stop()
         return super().eventFilter(watched, event)
 
     def _start_reading(self) -> None:
-        if self._gone:
-            return
-        self._reader = queue_reader(self)
-        self._reader.listen(self, self._find, found=self._found, failed=self._not_read)
-
-    def _stop_reading(self) -> None:
-        if alive(self._reader):
-            self._reader.leave(self)
-        self._reader = None
+        if not self._gone:
+            self._listener.start()
 
     def _find(self) -> QueueEntry | None:
         """The run's entry, as its page shows it. Runs off the UI thread."""
@@ -289,7 +283,7 @@ class QueueRunRow(QWidget):
         if not first and _facts(before) != _facts(entry):
             self.changed.emit()
 
-    def _not_read(self, _error: Exception) -> None:
+    def _not_read(self, _error: BaseException) -> None:
         """The queue could not be read for this run: the row stays as it was.
 
         The page's own buttons are shown all the same. That nothing had started was what
@@ -360,8 +354,7 @@ class QueueRunRow(QWidget):
         if not alive(self):
             return
         self._set_asking(False)
-        if self._reader is not None:
-            self._reader.read_again()
+        self._listener.read_again()
 
     def _refused(self, error: BaseException) -> None:
         if not alive(self):
@@ -423,7 +416,7 @@ class QueueRunRow(QWidget):
             self._answered()
             return
         self._gone = True
-        self._stop_reading()
+        self._listener.stop()
         self._asking = False
         self._entry = None
         self._show_entry()

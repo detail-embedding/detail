@@ -91,7 +91,7 @@ def _page(qapp, experiment, run_id: str, left: list):
     qapp.processEvents()
     row = page.findChild(QueueRunRow)
     drain_until(qapp, lambda: row._read_once)
-    queue_reads.stop_timer(row)  # each step below starts its own read
+    queue_reads.stop_ticks(row)  # each step below starts its own read
     return page, row
 
 

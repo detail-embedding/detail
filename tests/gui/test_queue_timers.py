@@ -1,12 +1,12 @@
-"""One reader of the job queue for the app: no other file under ``detail/gui/`` reads the
-queue on a timer.
+"""The app reads the job queue on a timer through ``gui/queue_listener.py`` alone: no
+other file under ``detail/gui/`` has a timer that reads it.
 
 **The class: the same background poll written once for each place that needs it.** Active
 processes, the queue's line on a run's page and the strip under the top buttons each read
 the queue on their own timer, and each had its own flags for a read that is slow, that
 fails, or that started before a change and lands after it. A rule learned in one (drop
-what was read before the user's own change) had to be learned again in the next. They now
-listen to ``gui/queue_reader.py``, whose own tests are ``tests/gui/test_queue_reader.py``.
+what was read before the user's own change) had to be learned again in the next. Each now
+has a ``QueueListener``, whose own tests are ``tests/gui/test_queue_listener.py``.
 
 **What the scan sees.** In each file, what every timer calls (``timeout.connect``,
 ``QTimer.singleShot``, ``timerEvent``), and what that calls in turn in the same file, by
@@ -21,7 +21,6 @@ import pathlib
 import detail
 
 GUI = pathlib.Path(detail.__file__).parent / "gui"
-READER = GUI / "queue_reader.py"
 QUEUE_MODULES = ("detail.api.queue", "detail.storage.queue_store")
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 #: The calls that set a timer, and those that run what they are given.
@@ -124,16 +123,15 @@ def queue_reads_on_a_timer(source: str) -> list[str]:
     return sorted(offences)
 
 
-def test_only_the_reader_reads_the_queue_on_a_timer():
-    files = [path for path in sorted(GUI.rglob("*.py")) if path != READER]
+def test_no_file_reads_the_queue_on_a_timer_of_its_own():
     offences = {
         path.relative_to(GUI).as_posix(): found
-        for path in files
+        for path in sorted(GUI.rglob("*.py"))
         if (found := queue_reads_on_a_timer(path.read_text(encoding="utf-8-sig")))
     }
     assert offences == {}, (
-        "these read the job queue on a timer of their own. Listen to the window's one "
-        f"reader instead (gui/queue_reader.py::queue_reader): {offences}"
+        "these read the job queue on a timer of their own. Use a QueueListener instead "
+        f"(gui/queue_listener.py): {offences}"
     )
 
 
@@ -164,7 +162,7 @@ class Page:
 
 
 def test_the_scan_would_catch_a_poll_of_the_queue():
-    """As each of the three places read it before they shared a reader, and the other
+    """As each of the three places read it before they had a ``QueueListener``, and the other
     ways a person would write one."""
     through_a_worker = _A_PAGE.format(callback="self._tick")
     assert queue_reads_on_a_timer(through_a_worker) == ["_read_it"]
@@ -189,5 +187,5 @@ def test_the_scan_would_catch_a_poll_of_the_queue():
 
 def test_the_scan_leaves_a_timer_that_reads_no_queue_alone():
     """A file may hold both a timer and a request to the queue: a button's, or a page's
-    reading handed to the one reader."""
+    reading handed to its ``QueueListener``."""
     assert queue_reads_on_a_timer(_A_PAGE.format(callback="self._paint")) == []

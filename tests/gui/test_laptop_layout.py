@@ -529,7 +529,7 @@ def test_a_waiting_runs_page_fits_a_laptop_window(qapp, tmp_path, monkeypatch):
         page = window._content.currentWidget()
         row = page.findChild(QueueRunRow)
         drain_until(qapp, lambda: row._read_once)
-        queue_reads.stop_timer(row)
+        queue_reads.stop_ticks(row)
         _pump(qapp, 50)
 
         assert row.isVisible()

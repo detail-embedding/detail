@@ -95,7 +95,7 @@ from detail.gui.grip_splitter import GripSplitter
 from detail.gui.help_ui import HelpPopover
 from detail.gui.import_queue import ImportQueue
 from detail.gui.lifetime import alive
-from detail.gui.queue_reader import queue_reader
+from detail.gui.queue_listener import QueueListener
 from detail.gui.scroll import PageScroll
 from detail.gui.status_color import ERROR, MUTED, set_label_color
 from detail.gui.status_notice import StatusNotice
@@ -664,14 +664,22 @@ class MainWindow(QMainWindow):
         self._restore_layout()  # after the splitter exists, and before anything is shown
         # One timer for the facts the app has to go and look at: whether another computer
         # took the open experiment over, and whether Detail's code changed under the app.
-        # What the job queue has to say is its reader's (`_listen_to_the_queue`).
         self._status_call: BackgroundCall | None = None
         self._status_timer = QTimer(self)
         self._status_timer.setInterval(STATUS_CHECK_S * 1000)
         self._status_timer.timeout.connect(self._check_status)
         self._status_timer.start()
         QTimer.singleShot(0, self._check_status)
-        self._listen_to_the_queue()
+        # What the job queue has to say, for as long as this window is open. A read that
+        # fails leaves the notice as it was.
+        self._listener = QueueListener(
+            self,
+            _queue_notice,
+            found=self._on_queue_notice,
+            failed=lambda _error: None,
+            every_s=STATUS_CHECK_S,
+        )
+        self._listener.start()
         self._switch_mode("home")  # builds the rail + shows the experiments list
 
     # -- banner mode → full-width page (rail: project + Quick tools) --------- #
@@ -1714,17 +1722,6 @@ class MainWindow(QMainWindow):
         if facts.held is False:
             self._on_lock_lost()
 
-    def _listen_to_the_queue(self) -> None:
-        """Have the queue read for its notice for as long as this window is open. A read
-        that fails leaves the notice as it was."""
-        queue_reader(self).listen(
-            self,
-            _queue_notice,
-            found=self._on_queue_notice,
-            failed=lambda _error: None,
-            every_s=STATUS_CHECK_S,
-        )
-
     def _on_queue_notice(self, said: str) -> None:
         self._queue_said = said or None
         self._sync_queue_notice()
@@ -2441,7 +2438,7 @@ class MainWindow(QMainWindow):
         (its coordinator and workers each hold it), so this never frees an experiment that
         is still being written."""
         self._status_timer.stop()
-        queue_reader(self).leave(self)
+        self._listener.stop()
         if self._experiment is not None:
             self._experiment.close()
 

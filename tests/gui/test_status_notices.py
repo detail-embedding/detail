@@ -75,7 +75,6 @@ from detail.gui.app import MainWindow  # noqa: E402
 from detail.gui.status_color import warn_ink  # noqa: E402
 from detail.gui.status_notice import StatusNotice  # noqa: E402
 from detail.core.errors import StoredFormatError  # noqa: E402
-from detail.gui.queue_reader import queue_reader  # noqa: E402
 from detail.storage import experiment_lock  # noqa: E402
 from detail.storage import locations  # noqa: E402
 from tests import code_package  # noqa: E402
@@ -132,11 +131,11 @@ def window(qapp, tmp_path, monkeypatch, package):
     made._on_status_facts = counted
     made._answered = answered
     drain_until(qapp, lambda: len(answered) == 1)  # the check at the app's start
-    queue_reads.stop_timer(made)
+    queue_reads.stop_ticks(made)
     queue_reads.wait(qapp, made)
     yield made
     made._status_timer.stop()
-    queue_reads.stop_timer(made)
+    queue_reads.stop_ticks(made)
 
 
 def _one_check(qapp, window) -> gui_app.StatusFacts:
@@ -805,10 +804,9 @@ def test_the_queues_notice_is_read_from_its_file(package, tmp_path):
 def test_the_strip_is_read_for_every_ten_seconds_and_no_longer_once_the_window_closes(
     qapp, window
 ):
-    timer = queue_reader(window)._timer
-    queue_reader(window).leave(window)
-    assert not timer.isActive(), "something else of the window listens"
-    window._listen_to_the_queue()
+    timer = window._listener.timer
+    window.show()
+    window._switch_mode("runs")  # a page that reads the queue faster, for itself
     assert timer.isActive() and timer.interval() == gui_app.STATUS_CHECK_S * 1000
     assert window.close()
     assert not timer.isActive()

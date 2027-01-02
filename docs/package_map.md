@@ -552,9 +552,9 @@ detail/
     ├── run_queue.py      # QueueRunRow: the queue's line on a run's page while the run waits (why,
     │                     # and its place), with Remove from queue and Pause; it hides the page's
     │                     # own cancel button until the run starts (hide_until_started)
-    ├── queue_reader.py   # QueueReader: THE one reader of the job queue on a timer, one for each
-    │                     # window; Active processes, a run's page and the strip under the top
-    │                     # buttons listen to it (queue_reader(widget).listen). QUEUE_POLL_S
+    ├── queue_listener.py  # QueueListener: how a place follows the job queue, and THE one place that
+    │                     # reads it on a timer. Active processes, a run's page and the strip under
+    │                     # the top buttons have one each. QUEUE_POLL_S
     ├── gpu_memory.py     # GpuMemoryDialog: an interactive tool ran out of GPU memory; which run
     │                     # of the queue is using that GPU, Pause queue, a list of the others.
     │                     # offer: what the prompt test, the keypoint test and Quick segment

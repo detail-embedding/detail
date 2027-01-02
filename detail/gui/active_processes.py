@@ -38,13 +38,14 @@ GPU it is on; the buttons under the table move, pause, start, cancel or remove t
 run. Cancel run and Remove from queue are one button, which reads what applies: a run that has
 not started is taken out, and any other is cancelled.
 
-**Two reads, both off the UI thread.** While the page is shown it listens to the app's one
-reader of the queue (``gui/queue_reader.py``) and writes what changed into the rows it
-has, where they are, so the selection, the scroll and the column widths stay. The scan
-of every experiment's records runs again only when the queue's entries, their order or
-their states differ from what the last scan saw: that is when a run has left the list or a
-failed one has joined it. A row's identity is its queue entry, or its kind, experiment and
-run id when it is not in the queue, never its place in the list, which every refill moves.
+**Two reads, both off the UI thread.** While the page is shown its ``QueueListener``
+(``gui/queue_listener.py``) reads the queue's state, and it writes what changed into the
+rows it has, where they are, so the selection, the scroll and the column widths stay. The
+scan of every experiment's records runs again only when the queue's entries, their order
+or their states differ from what the last scan saw: that is when a run has left the list
+or a failed one has joined it. A row's identity is its queue entry, or its kind,
+experiment and run id when it is not in the queue, never its place in the list, which
+every refill moves.
 
 **Every change of the queue is a request another process answers**, within up to ten
 seconds, so each goes through ``run_busy`` with the buttons greyed until the answer. What
@@ -86,15 +87,13 @@ from detail.gui._pydantic_form import field_meta
 from detail.gui._pydantic_form import field_widget
 from detail.gui.busy import run_busy
 from detail.gui.dialog import Dialog
-from detail.gui.lifetime import alive
 from detail.gui.pages import CANCEL_QUESTIONS
 from detail.gui.pages import IndexTable
 from detail.gui.pages import _confirm_and_cancel
 from detail.gui.pages import _heading
 from detail.gui.pages import _instructions
 from detail.gui.pages import cancel_question
-from detail.gui.queue_reader import QueueReader
-from detail.gui.queue_reader import queue_reader
+from detail.gui.queue_listener import QueueListener
 from detail.gui.refusals import LAUNCH_REFUSALS
 from detail.gui.refusals import show_refusal
 from detail.gui.sizing import set_available
@@ -735,8 +734,6 @@ class ActiveProcessesPage(QWidget):
         self._scanned: object = _UNREAD
         self._scanning = False
         self._scan_again = False
-        #: The window's reader of the queue, while the page is shown.
-        self._reader: QueueReader | None = None
         #: A request waits for the queue's answer: every button of the queue is greyed.
         self._busy = False
         #: Parked here by `pages._confirm_and_cancel` once its question is answered Yes.
@@ -793,6 +790,10 @@ class ActiveProcessesPage(QWidget):
         )
         layout.addWidget(self._imports)
         layout.addStretch()
+        self._listener = QueueListener(
+            self, _read_the_queue, found=self._queue_read, failed=self._queue_unreadable
+        )
+        self._listener.timer.timeout.connect(self._sync_previews)
         self._sync_buttons()
         self.refresh()
 
@@ -829,23 +830,13 @@ class ActiveProcessesPage(QWidget):
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 — Qt's name
         """Read the queue now, and go on reading it while shown."""
         super().showEvent(event)
-        self._reader = queue_reader(self)
-        self._reader.listen(
-            self, _read_the_queue, found=self._queue_read, failed=self._queue_unreadable
-        )
+        self._listener.start()
+        self._sync_previews()
 
     def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802 — Qt's name
         """Hidden: nothing is read for a screen nobody sees."""
         super().hideEvent(event)
-        if alive(self._reader):
-            self._reader.leave(self)
-        self._reader = None
-
-    def _read_queue(self) -> None:
-        """Something in the queue was just changed: read it again. A page that is not
-        shown reads it when it is."""
-        if self._reader is not None:
-            self._reader.read_again()
+        self._listener.stop()
 
     def _queue_read(self, read: tuple[QueueState, str | None]) -> None:
         """A reading landed: the line, the queue's cells of the rows it lists, the
@@ -859,7 +850,7 @@ class ActiveProcessesPage(QWidget):
         self._sync_buttons()
         self._after_a_read()
 
-    def _queue_unreadable(self, exc: Exception) -> None:
+    def _queue_unreadable(self, exc: BaseException) -> None:
         """The queue file could not be read: the line says so and its buttons are
         greyed. The rows stay, without the queue's say on them."""
         self._state = None
@@ -870,7 +861,6 @@ class ActiveProcessesPage(QWidget):
         self._after_a_read()
 
     def _after_a_read(self) -> None:
-        self._sync_previews()
         if not self._scanning and self._scanned not in (_UNREAD, self._signature):
             self.refresh()
 
@@ -1017,13 +1007,13 @@ class ActiveProcessesPage(QWidget):
 
     def _answered(self) -> None:
         self._set_busy(False)
-        self._read_queue()
+        self._listener.read_again()
 
     def _refused(self, exc: BaseException) -> None:
         """What the queue refused, in a box titled *Queue*, with its message alone."""
         self._set_busy(False)
         show_refusal(self, QUEUE_TITLE, exc)
-        self._read_queue()
+        self._listener.read_again()
 
     def _pause_or_resume_queue(self) -> None:
         state = self._state
@@ -1039,7 +1029,7 @@ class ActiveProcessesPage(QWidget):
         if state is None:
             return
         if QueueSettingsDialog(state.cpu_slots, self).exec():
-            self._read_queue()
+            self._listener.read_again()
 
     def _move(self, by: int) -> None:
         _run, entry = self._selected()
@@ -1117,7 +1107,7 @@ class ActiveProcessesPage(QWidget):
             if refused:
                 show_refusal(self, QUEUE_TITLE, refused[0])
             self.refresh()
-            self._read_queue()
+            self._listener.read_again()
 
         self._cancel_worker = None
         _confirm_and_cancel(self, *cancel_question(run.kind, run.run_id), cancel, done)

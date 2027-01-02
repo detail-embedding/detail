@@ -1,28 +1,27 @@
-"""What a test asks of the window's reader of the job queue (``gui/queue_reader.py``):
-stop its timer, and have it read once more."""
+"""What a test asks of a place that follows the job queue (Active processes, the queue's
+line on a run's page, the main window), through its ``QueueListener``
+(``gui/queue_listener.py``): no ticks by themselves, and one more read."""
 
-from detail.gui.queue_reader import queue_reader
 from tests.gui.conftest import drain_until
 
 
-def stop_timer(widget) -> None:
-    """Stop the timer that reads the queue for ``widget``'s window: from here on the test
-    asks for each read itself."""
-    queue_reader(widget)._timer.stop()
+def stop_ticks(place) -> None:
+    """The place goes on listening, and from here on the test asks for each read."""
+    place._listener.timer.blockSignals(True)
 
 
-def reading(widget) -> bool:
+def reading(place) -> bool:
     """Whether a read of the queue is running, or has not landed yet."""
-    return queue_reader(widget)._running
+    return place._listener._running
 
 
-def wait(qapp, widget) -> None:
+def wait(qapp, place) -> None:
     """Wait until the read that runs, if one does, has landed."""
-    drain_until(qapp, lambda: not reading(widget))
+    drain_until(qapp, lambda: not reading(place))
 
 
-def read_again(qapp, widget) -> None:
+def read_again(qapp, place) -> None:
     """One more read of the queue, as the timer starts it, landed."""
-    wait(qapp, widget)
-    queue_reader(widget)._tick()
-    wait(qapp, widget)
+    wait(qapp, place)
+    place._listener._tick()
+    wait(qapp, place)

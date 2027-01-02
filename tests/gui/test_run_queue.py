@@ -57,8 +57,7 @@ from detail.gui import requirements  # noqa: E402
 from detail.gui import run_queue  # noqa: E402
 from detail.gui import workers  # noqa: E402
 from detail.gui.app import MainWindow  # noqa: E402
-from detail.gui.queue_reader import QUEUE_POLL_S  # noqa: E402
-from detail.gui.queue_reader import queue_reader  # noqa: E402
+from detail.gui import queue_listener  # noqa: E402
 from detail.gui.run_queue import QueueRunRow  # noqa: E402
 from detail.storage import experiment_lock  # noqa: E402
 from detail.storage import locations  # noqa: E402
@@ -226,7 +225,7 @@ def _show(qapp, page, size=(1100, 700)):
     row = page.findChild(QueueRunRow)
     assert row is not None, f"{type(page).__name__} has no line of the job queue"
     drain_until(qapp, lambda: row._read_once)
-    queue_reads.stop_timer(row)  # each test starts its own reads (`_read_again`)
+    queue_reads.stop_ticks(row)  # each test starts its own reads (`_read_again`)
     return row
 
 
@@ -642,8 +641,8 @@ def test_the_read_stops_while_the_page_is_hidden(qapp, experiment, monkeypatch):
     qapp.processEvents()
     row = page.findChild(QueueRunRow)
     drain_until(qapp, lambda: row._read_once)
-    timer = queue_reader(page)._timer
-    assert timer.isActive() and timer.interval() == QUEUE_POLL_S * 1000 == 2000
+    timer = row._listener.timer
+    assert timer.isActive() and timer.interval() == 2000
 
     page.hide()
     qapp.processEvents()
@@ -671,10 +670,10 @@ def test_the_analysis_pages_row_follows_its_landing_page(qapp, experiment):
     row = page.findChild(QueueRunRow)
     assert row.parentWidget() is page._landing
     drain_until(qapp, lambda: row._read_once)
-    assert queue_reader(page)._timer.isActive() and row.isVisibleTo(page)
+    assert row._listener.timer.isActive() and row.isVisibleTo(page)
     page.close()
     qapp.processEvents()
-    assert not queue_reader(page)._timer.isActive()
+    assert not row._listener.timer.isActive()
 
 
 def test_a_queue_file_that_cannot_be_read_leaves_the_row_as_it_was(
@@ -686,7 +685,7 @@ def test_a_queue_file_that_cannot_be_read_leaves_the_row_as_it_was(
     assert _line(row) == WAITING_LINE
 
     queue_files.spoil_queue()
-    with caplog.at_level(logging.WARNING, logger=queue_reader.__module__):
+    with caplog.at_level(logging.WARNING, logger=queue_listener.__name__):
         _read_again(qapp, row)
         _read_again(qapp, row)
 
@@ -951,7 +950,7 @@ def test_remove_of_a_new_run_asks_removes_and_leaves_the_page(
     assert shown["critical"] == []
     # The page is left: it is not told to read a record that is gone, and reads no more.
     assert changes == []
-    assert row.isHidden() and not queue_reader(page)._timer.isActive()
+    assert row.isHidden() and not row._listener.timer.isActive()
     page.hide()
     page.show()
     assert not queue_reads.reading(row), "the row read again for a run that was removed"
@@ -1235,7 +1234,7 @@ def window(qapp, tmp_path, monkeypatch):
     made._status_timer.stop()
     yield made
     made._status_timer.stop()
-    queue_reads.stop_timer(made)
+    queue_reads.stop_ticks(made)
 
 
 @pytest.mark.parametrize("kind", KINDS)

@@ -131,7 +131,7 @@ def test_pause_queue_then_move_down_change_the_queue_and_the_page_shows_it(
     page.resize(1400, 760)
     page.show()
     drain_until(qapp, lambda: page._state is not None and not page._reading)
-    queue_reads.stop_timer(page)
+    queue_reads.stop_ticks(page)
     _read_again(qapp, page)
     assert page._bar.headline() == "Queue running"
     assert [(place, run) for place, run, _status in _rows(page)] == [
