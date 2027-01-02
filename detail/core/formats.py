@@ -1245,7 +1245,18 @@ _ROWS: tuple[Format, ...] = (
         spec="21",
         rewritten=True,
         in_run_folder=True,
-        shapes=_FIRST,
+        open={"node_names": "keyed by node id"},
+        shapes=(
+            *_FIRST,
+            ShapeChange(
+                1,
+                2,
+                "No change to the file: `node_names` is keyed by node id, so a saved shape "
+                "no longer lists the nodes one build's tree happened to have.",
+                raises=False,
+                sample_set=_SET_V131,
+            ),
+        ),
     ),
     Format(
         "query_state",
