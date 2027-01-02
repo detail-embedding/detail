@@ -75,8 +75,9 @@ def test_cancel_still_kills(tmp_path, monkeypatch):
     """
     killed = []
     monkeypatch.setattr(local, "_kill_tree", lambda pid, force: killed.append(force))
-    monkeypatch.setattr(local, "_is_our_worker", lambda pid, run_dir: True)
-    monkeypatch.setattr(local, "_alive", lambda pid: True)
+    monkeypatch.setattr(local, "_runs_in", lambda pid, run_dir: True)
+    monkeypatch.setattr(local, "_alive", lambda pid: not killed)
+    monkeypatch.setattr(local, "_still_there", lambda pid: not killed)
     rundir.init_run_dir(tmp_path, _job())
     rundir.set_pid(tmp_path, 424242)
 
@@ -114,6 +115,22 @@ def test_stop_is_a_no_op_on_a_finished_run(tmp_path):
     exp.stop_model("model_001")
 
     assert not rundir.stop_requested(mdir) and not rundir.cancel_requested(mdir)
+
+
+def test_stop_on_a_training_that_waits_in_the_queue_is_refused(tmp_path):
+    """The marker would be there when the training starts: it stopped after one epoch of
+    six, read as complete, and could not be resumed."""
+    from detail.api.experiment import Experiment
+    from tests import queue_files
+
+    exp = Experiment.create("p", tmp_path)
+    mdir = queue_files.job_run(exp, "model", "model_001", status="pending")
+    entry = queue_files.job_entry(exp, "model", "model_001")
+    queue_files.write_queue([queue_files.listed(entry)])
+
+    with pytest.raises(ValueError, match="model_001 waits in the queue"):
+        exp.stop_model("model_001")
+    assert not rundir.stop_requested(mdir)
 
 
 def test_stop_on_a_missing_model_says_so(tmp_path):

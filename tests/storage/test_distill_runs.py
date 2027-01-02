@@ -71,6 +71,22 @@ def test_coordinator_pid_round_trip(tmp_path):
     assert distill_store.read_coordinator_pid(proj, "distill_001") == 4321
 
 
+def test_a_run_queued_again_drops_the_pid_of_its_earlier_coordinator(tmp_path):
+    """A waiting run has no process: it must not carry the pid of an attempt that is
+    gone, or reconcile reads it as a coordinator that died (#285)."""
+    proj = experiment_store.create_experiment(tmp_path, "proj")
+    distill_store.write_run(proj, "distill_001", {"id": "distill_001"})
+    runs_store.set_coordinator_pid(distill_store.run_dir(proj, "distill_001"), 4321)
+    distill_store.clear_coordinator_pid(proj, "distill_001")
+    assert distill_store.read_coordinator_pid(proj, "distill_001") is None
+    assert not (distill_store.run_dir(proj, "distill_001") / "coordinator.pid").exists()
+    # Idempotent, and it makes no folder for a run that has none.
+    distill_store.clear_coordinator_pid(proj, "distill_001")
+    distill_store.clear_coordinator_pid(proj, "distill_009")
+    assert not distill_store.run_dir(proj, "distill_009").exists()
+    assert distill_store.read_run(proj, "distill_001")["id"] == "distill_001"
+
+
 def test_cancel_sentinel(tmp_path):
     proj = experiment_store.create_experiment(tmp_path, "proj")
     assert not distill_store.cancel_requested(proj, "distill_001")

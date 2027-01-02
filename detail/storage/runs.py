@@ -8,7 +8,6 @@ this is only the cross-recording index + status.
 """
 
 import contextlib
-import shutil
 from pathlib import Path
 
 
@@ -18,6 +17,7 @@ from detail.storage import dirscan
 from detail.storage import id_allocator
 from detail.core.errors import StoredFormatError
 from detail.storage import records
+from detail.storage import removal
 
 RUN_FILENAME = "run.yaml"
 CANCEL_FILENAME = "cancel"
@@ -91,9 +91,7 @@ def read_run(experiment_dir: Path | str, run_id: str) -> dict:
 
 def delete_run(experiment_dir: Path | str, run_id: str) -> None:
     """Remove the experiment-level ``runs/<run_id>/`` record directory (idempotent)."""
-    rdir = run_dir(experiment_dir, run_id)
-    if rdir.is_dir():
-        shutil.rmtree(rdir)
+    removal.remove_folder(run_dir(experiment_dir, run_id), f"run {run_id}")
 
 
 def discover_runs(experiment_dir: Path | str) -> list[str]:
@@ -177,13 +175,25 @@ def read_progress(experiment_dir: Path | str, run_id: str) -> dict | None:
 def set_coordinator_pid(coordinator_run_dir: Path | str, pid: int) -> None:
     """Record a detached coordinator's pid in its run folder, a processing run's or a
     distill run's, so reconcile/attach can tell a live coordinator from a dead one and a
-    cancel can kill it. ``local.spawn_coordinator`` writes it right after the start."""
+    cancel can kill it. The coordinator writes its own, once it holds its experiment."""
     rdir = Path(coordinator_run_dir)
     rdir.mkdir(parents=True, exist_ok=True)
     path = rdir / COORDINATOR_PID_FILENAME
     tmp = path.parent / (path.name + ".tmp")
     tmp.write_text(str(pid), encoding="utf-8")
     atomic.replace(tmp, path)
+
+
+def clear_coordinator_pid(experiment_dir: Path | str, run_id: str) -> None:
+    """Remove the run's recorded coordinator pid (idempotent).
+
+    A run that is queued again waits with no process. The pid file of its earlier
+    attempt goes first, so a waiting run never carries the pid of a process that is gone,
+    and reconcile can tell a run that never ran from one whose coordinator died
+    (``DESIGN_PLAN.md`` §6 *Adding work*). The coordinator writes its own pid when the
+    queue starts it.
+    """
+    atomic.unlink(run_dir(experiment_dir, run_id) / COORDINATOR_PID_FILENAME)
 
 
 def read_coordinator_pid(experiment_dir: Path | str, run_id: str) -> int | None:

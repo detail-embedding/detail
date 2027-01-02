@@ -43,7 +43,9 @@ detail/
 │   │                     # removed), TEMPORAL_CLUSTER_METHODS, TOOLS, CHECKS, STREAM_CONSUMERS;
 │   │                     # MODEL_REGISTRIES makes the three model dicts one model-id namespace
 │   ├── errors.py         # UserInputError: an ordinary input mistake, shown by the CLI root
-│   │                     # as one `Error:` line (cli.USER_ERRORS) and by GUI dialogs
+│   │                     # as one `Error:` line (cli.USER_ERRORS) and by GUI dialogs;
+│   │                     # GpuMemoryError: an interactive tool's model ran out of memory on a
+│   │                     # GPU, with the GPU's number; the one type both surfaces catch
 │   ├── records.py        # the record doorway (DESIGN_PLAN §2): read_record / write_record /
 │   │                     # update_record for every YAML and JSON file Detail owns; checks and
 │   │                     # writes the format's number. Reached as storage/records.py
@@ -63,6 +65,17 @@ detail/
 │   │                     # `detail doctor`'s System section; the one NVIDIA driver reader (NVML);
 │   │                     # §6 the library facts: dependency_problems (doctor's Library versions
 │   │                     # check) and libraries_changed (a run's check before each recording)
+│   ├── gpu_state.py      # the one reader of the computer's GPUs (NVML): read_gpus, whose GPU
+│   │                     # numbers are the ones nvidia-smi shows, and in_use_by_others, the one
+│   │                     # rule for a GPU that something other than Detail is using
+│   ├── gpus.py           # the one place that builds and reads a process's given GPUs
+│   │                     # (CUDA_VISIBLE_DEVICES and DETAIL_GPUS): grant_env, given_gpus,
+│   │                     # devices_for (a job's own CUDA device numbers), pin_child; and back,
+│   │                     # recorded_number / shown_device (what a record and a person read).
+│   │                     # GpuMemoryGuard: around an interactive tool's model calls, THE one
+│   │                     # place PyTorch's out-of-memory error is told, by its type, and
+│   │                     # raised as GpuMemoryError with the number nvidia-smi shows.
+│   │                     # pick_free_gpu_among: the free GPU among some, for such a tool
 │   ├── installed.py      # is_importable: the one package probe; re-reads .pth files on a
 │   │                     # miss so an editable install made with the app open is seen;
 │   │                     # torch_reinstall_command: the one PyTorch reinstall, with the
@@ -118,6 +131,10 @@ detail/
 │   ├── stream_csv.py     # the CSV stream importer's config (§3)
 │   ├── stream_select.py  # MED-PC session / BORIS observation+subject selectors (§3)
 │   ├── windows.py        # §23 the window model: where a measure is evaluated
+│   ├── compute.py        # ComputeChoice: the one model of the compute choice (backend, GPUs),
+│   │                     # and the ComputeTarget it names (§5 *Compute targeting*)
+│   ├── queue.py          # QueueSettings: the job queue's one setting, cpu_slots (§6 *The queue's
+│   │                     # settings*); not a module's run config
 │   ├── display.py        # view parameters: what a finished result shows, not what a run computes
 │   ├── describe.py       # renders the generated parameter reference from the models (§7)
 │   ├── baselines.py      # loads named presets from configs/baselines/ (none ship today)
@@ -132,6 +149,13 @@ detail/
 │   │                     # Detail's code runs start from (for_launch, record_in_use, sweep);
 │   │                     # copies_dir (DETAIL_CODE_COPIES_DIR), and copies_summary, which
 │   │                     # `detail doctor`'s Code copies row reads
+│   ├── queue_store.py    # §6 *The job queue*: this computer's queue folder, and what every
+│   │                     # process but the scheduler does with it: read_queue, send_request /
+│   │                     # wait_answer / ask (a request file; never a write of queue.json),
+│   │                     # entry_for_run (THE builder of an entry), write_launch_env, and
+│   │                     # ensure_scheduler (THE one place a scheduler is started from), with
+│   │                     # pick_up_requests and wake; granted_gpus (THE reader of the GPUs a
+│   │                     # piece was given, off the piece: never off a later reading)
 │   ├── example_sets.py   # §26: examples/<id>/examples.yaml + content-hash PNGs; the delete guard
 │   │                     # reads detect.yaml, never a marker
 │   ├── skeleton_library.py  # §26: the machine-wide skeleton library, <model cache>/skeletons/sk_NN/
@@ -208,13 +232,27 @@ detail/
 │   ├── base.py           # Executor protocol, JobStatus
 │   ├── runners.py        # JOB_RUNNERS + ProcessingModule/PROCESSING_MODULES (§6.5) + AnalysisModule/ANALYSIS_MODULES (§16) + job_params
 │   ├── rundir.py         # run-directory + job.json envelope helpers
+│   ├── queue_link.py     # §6 *The job queue*: a coordinator's side of the queue (QueueLink): the
+│   │                     # pieces the queue gave its step, each one's grant as the piece holds
+│   │                     # it, and the requests it sends about them
+│   ├── job_records.py    # §6 *Adding work*: for each kind of single job, how its record's status
+│   │                     # is set when its worker starts (RunnerSpec.set_record_status), and how
+│   │                     # a job a restart cut off runs again as a new run (RunnerSpec.run_again)
 │   ├── worker.py         # subprocess worker entrypoint
 │   ├── coordinator.py    # detached multi-recording coordinator (§15 durable runs)
 │   ├── distill_coordinator.py
 │   ├── local.py          # LocalExecutor (subprocess-based, zero Qt dependency); §6
 │   │                     # start_detached: THE one start of a run's process, whose `code` (the
 │   │                     # run's copy of Detail's code) is required and has no default;
-│   │                     # copy_process_env: the environment of a process started from a copy
+│   │                     # copy_process_env: the environment of a process started from a copy;
+│   │                     # without_secrets: what the job queue keeps of a launch's environment
+│   │                     # (no variable whose name says it holds a secret);
+│   │                     # start_scheduler: the one call that starts the job queue's scheduler
+│   ├── scheduler.py      # §6 *The job queue*: the scheduler process, one per queue folder, and
+│   │                     # THE one writer of queue.json (write_queue_file). Applies requests,
+│   │                     # hands out GPUs, starts each run's first process from the run's
+│   │                     # copy. Imports nothing under pipeline/
+│   ├── detach.py         # the launcher that starts the scheduler as its own root on Windows
 │   └── handles.py        # RunHandle implementations
 ├── pipeline/             # one module per registered stage / analysis module; a module's
 │   │                     # `config_model` lives in configs/, its UI in gui/modules/
@@ -386,7 +424,26 @@ detail/
 │   ├── clip_render.py    # §16: one forward decode pass per video part, cutting every clip it holds
 │   ├── clip_export.py    # one mp4 of one frame range of one recording — the clip a player shows
 │   ├── behavior_clips.py # clips for any §19 behavior artifact — one exporter, every producer
-│   ├── active.py         # runs in flight across every experiment (the Active processes mode)
+│   ├── active.py         # runs in flight across every experiment (the Active processes mode):
+│   │                     # list_active, THE one listing across experiments, with the queue's
+│   │                     # columns on a row the queue lists (ActiveRun.position, gpus,
+│   │                     # status_text, entry_id; queue rows first, in queue order); active_ids
+│   │                     # and waiting_ids (the pending runs of one experiment) for a quit prompt
+│   ├── queue.py          # §15 *The job queue in the API, the CLI and the app*: Queue, this
+│   │                     # computer's job queue from Python. The read side (state, entry, find,
+│   │                     # readers_of, gpu_holder, restart_notice, rebuilt_notice; every method
+│   │                     # reads queue.json and none writes it), with the four dataclasses a
+│   │                     # reader gets; and every change, each one request the scheduler answers
+│   │                     # through the one path Queue._ask (pause, resume, pause_entry,
+│   │                     # resume_entry, start_anyway, move, remove, set_cpu_slots, cancel).
+│   │                     # hello / bye are an interactive tool's two requests. Queue.find is
+│   │                     # what "the queue lists this run" means to reconcile, the attach
+│   │                     # backstops and a handle's `waiting`; readers_of is what every delete
+│   │                     # asks first. THE one place of three sentences both surfaces say:
+│   │                     # gpu_memory_text (the run it names from gpu_memory_holder),
+│   │                     # start_anyway_offer (the question and the GPU it is about) and
+│   │                     # remove_question. listed_runs is the one read of the queue a
+│   │                     # listing of many runs makes
 │   ├── tools.py          # experiment-free Tools API (§27): list_tools / run_tool / list|read|delete_tool_run
 │   ├── skeletons.py      # §26: the skeleton library (presets + sk_NN), dependents by live search
 │   ├── keypoints.py      # §26: example sets (a skeleton copied from the library + the frames
@@ -400,9 +457,17 @@ detail/
 │   └── _runner_modules.py# shared PIPELINE_RUNNERS list (Experiment + Recording use it)
 │                         # (the base modules, then any named in DETAIL_EXTRA_RUNNER_MODULES:
 │                         # the seam the stored samples build registers its stand-in models through)
-├── cli.py                # click-based CLI; entry point `detail` (or `python -m detail`)
+├── cli.py                # click-based CLI; entry point `detail` (or `python -m detail`). The
+│                         # `queue` group (§15) is here: _queue_entry is THE one reader of its
+│                         # ENTRY argument; the root group prints the queue's two notices
+│                         # (_echo_queue_notices) before every command
 ├── cli_paths.py          # UserPath: the one path type for every CLI path option (expands `~`)
 ├── cli_compute.py        # --backend / --device for every command; left out, the stage picks
+├── cli_queue.py          # §15 *The job queue in the API, the CLI and the app*: `--no-wait`, one option
+│                         # and one help text for the commands that queue a run; interactive_tool,
+│                         # the one context manager through which a command that runs a model in
+│                         # its own process says hello and bye to the queue, and prints its one
+│                         # `Error:` line when that model runs out of GPU memory (gpu_memory_line)
 ├── cli_keypoints.py      # §26: the `keypoints` command group, registered on cli.py's root
 │                         # group — its own module so the keypoint work never edits one region of cli.py
 ├── cli_numbers.py        # the finite float option types every float option in cli*.py uses
@@ -411,7 +476,7 @@ detail/
 ├── __main__.py           # `python -m detail` dispatcher
 └── gui/                  # PyQt6 GUI (docs/gui_design.md): app.py is the shell (mode banner,
     │                     # both rails, navigation); pages.py the content-area pages + `_table`;
-    │                     # launch.py the one launch dialog; preview.py (prompt-test /
+    │                     # launch.py the one launch window; preview.py (prompt-test /
     │                     # render-preview); arena.py (scene geometry); streams.py (add-stream);
     │                     # run_preview.py (detection/tracking viewers, input-image scrubber,
     │                     # embedding PCA); readiness_guide.py + cuda_doctor.py (§1 onboarding);
@@ -470,19 +535,41 @@ detail/
     ├── sections.py       # EXPERIMENT_SECTIONS — the rail's one declaration
     ├── start_from.py     # defaults / a shipped baseline / a previous run
     ├── model_availability.py  # apply_availability + selected_model_id
-    ├── compute_target.py # ComputeTargetRow
+    ├── compute_target.py # ComputeTargetRow: the Backend row and the GPUs row (GpuChoice: Any
+    │                     # free GPU, or a tick box per GPU of the reading, but those it is
+    │                     # told to leave out); share_gpu_reading: one reading of the
+    │                     # computer's GPUs per window, off the UI thread
     ├── grip_splitter.py  # GripSplitter: visible painted grips, remembered splits (no QSS)
     ├── keypoint_run_preview.py  # §26: KeypointDetectRunPreview — the detection viewer with every pose
     │                     # drawn; KeypointTrackRunPreview — the tracking viewer with each subject's
     │                     # points, the assignment counts, loss rows and alerts
     │
     │  # feature surfaces:
-    ├── active_processes.py  # the Active processes banner mode: everything in flight, every experiment
+    ├── active_processes.py  # the Active processes banner mode: everything in flight, every experiment.
+    │                     # Its Runs section is the job queue's screen (§15 *In the app*): QueueBar
+    │                     # (the queue's line and buttons), row_buttons (what the buttons under the
+    │                     # table offer for a row), QueueSettingsDialog
+    ├── run_queue.py      # QueueRunRow: the queue's line on a run's page while the run waits (why,
+    │                     # and its place), with Remove from queue and Pause; it hides the page's
+    │                     # own cancel button until the run starts (hide_until_started)
+    ├── queue_listener.py  # QueueListener: how a place follows the job queue, and THE one place that
+    │                     # reads it on a timer. Active processes, a run's page and the strip under
+    │                     # the top buttons have one each. QUEUE_POLL_S
+    ├── gpu_memory.py     # GpuMemoryDialog: an interactive tool ran out of GPU memory; which run
+    │                     # of the queue is using that GPU, Pause queue, a list of the others.
+    │                     # offer: what the prompt test, the keypoint test and Quick segment
+    │                     # call with the tool's GpuMemoryError; it reads off the UI thread
+    ├── launch.py         # LaunchWindow: THE one launch window (LaunchRunDialog and
+    │                     # LaunchAnalysisDialog state only what differs by family);
+    │                     # launch_in_background, how every window that closes on its run starts it
+    ├── launch_body.py    # LaunchBody: Start from and one module's form, shared by every launch
+    │                     # window; it holds no recording list and no buttons
     ├── version_history.py   # Version History: which build is running, whether it is current, what changed
     ├── help_ui.py        # the in-app help popover + the ? button that opens it
     ├── import_queue.py   # the app-level, non-blocking recording-import queue
     ├── status_notice.py  # StatusNotice: one line of news about the app, under the main window's top buttons
-    │                     # (§15: Detail was updated under the open window)
+    │                     # (§15: Detail was updated under the open window; the job queue's notice,
+    │                     # with its button to Active processes)
     ├── run_activity.py   # LiveRunPanel: a bar, a status line, and a row per unit of the run
     ├── run_units.py, unit_rows.py  # what a run is made of, one row per unit; the rows themselves
     ├── fit.py            # §12 launch dialogs: generate a dataset, train a model

@@ -275,11 +275,6 @@ LITERAL_RANGES: dict[tuple[str, str], str] = {
         "A display cap: any positive length is a valid calibration, and "
         "`spatial.set_distance_calibration` refuses 0 or less itself."
     ),
-    ("compute_target.py", "self.device"): (
-        "The real bound is the machine's GPU count, which "
-        "`core.utils.check_cuda_indices` checks at launch; `_MAX_DEVICE_INDEX` only "
-        "sizes the box."
-    ),
     ("export.py", "self._kp_cutoff"): (
         "-1 is the box's 'the method's default' value and is never sent. The real range "
         "is each keypoint method's own score scale; past either end every point shows "

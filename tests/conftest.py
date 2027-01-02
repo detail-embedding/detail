@@ -193,6 +193,35 @@ def _machine_state_floor(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _no_real_gpus(tmp_path_factory):
+    """No test reads this computer's GPUs: every test, and every process it starts, reads
+    a computer with no NVIDIA driver (#283).
+
+    ``gpu_state.read_gpus`` returns the reading in the file ``DETAIL_GPU_STATE_FILE`` names
+    and asks NVML nothing. Set for the whole session, like the folders above, so the
+    suite gives the same result on a computer with GPUs and on CI, which has none, and a
+    thread or a child that outlives its test still reads the stand-in. A test that needs
+    GPUs points the variable at a reading of its own (``tests/gpu_readings.py::use``).
+    ``tests/test_machine_state_isolation.py`` is the guard.
+    """
+    from detail.core import gpu_state
+    from tests import gpu_readings
+
+    reading = gpu_readings.write(
+        tmp_path_factory.mktemp("gpu_state_floor") / "no_nvidia_driver.json",
+        state=gpu_readings.NO_NVIDIA_DRIVER["state"],
+        error=gpu_readings.NO_NVIDIA_DRIVER["error"],
+    )
+    previous = os.environ.get(gpu_state.STATE_FILE_ENV)
+    os.environ[gpu_state.STATE_FILE_ENV] = str(reading)
+    yield
+    if previous is None:
+        os.environ.pop(gpu_state.STATE_FILE_ENV, None)
+    else:
+        os.environ[gpu_state.STATE_FILE_ENV] = previous
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _session_code_copy(_machine_state_floor):
     """This test process's copy of Detail's code, held for the whole session (§6 *A run
     keeps its code*).
@@ -443,6 +472,36 @@ def _isolate_machine_storage(tmp_path_factory, monkeypatch):
     _point_machine_storage_at(
         monkeypatch, _isolation_dir(tmp_path_factory, "machine_config")
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_scheduler_outlives_its_test(_isolate_machine_storage, monkeypatch):
+    """No test leaves a job queue's scheduler running (``DESIGN_PLAN.md`` §6 *The job
+    queue*, *The scheduler in tests*).
+
+    A request sent to the queue starts a scheduler, a process that outlives whoever
+    started it and exits only once its queue has been empty for a while. Each test has
+    its own machine folder (the fixture above), so its own queue folder. Here the wait
+    before an idle scheduler exits is made one second, and at the test's end a scheduler
+    of the test's queue folder that is still alive is stopped, with every process its
+    ``queue.json`` says it started, each as a tree, and waited for. A test that starts a
+    scheduler still stops what it started; this is what is left when it could not.
+    ``tests/test_machine_state_isolation.py`` is the guard.
+    """
+    from detail.storage import locations
+
+    monkeypatch.setenv("DETAIL_SCHEDULER_IDLE_EXIT_S", "1")
+    # Four cores, so two runs that need no GPU at once: the queue's default goes by the
+    # computer's cores, and which run waits must not differ from one computer to the next.
+    monkeypatch.setenv("DETAIL_CPU_CORES", "4")
+    yield
+    queues = locations.CONFIG_DIR / "queue"
+    if not queues.is_dir():
+        return
+    from tests import queue_stand_in
+
+    for folder in sorted(queues.iterdir()):
+        queue_stand_in.stop_left_running(folder)
 
 
 def _point_machine_storage_at(monkeypatch, config_dir: Path) -> None:
@@ -1258,6 +1317,24 @@ def _temporal_fit_template(tmp_path_factory):
     return experiment_dir, run.id
 
 
+def _not_copied(_folder: str, names: list[str]) -> list[str]:
+    """What a copy of a template experiment leaves behind: the holder files of the
+    template's own processes, and a file still being written.
+
+    A template is copied right after its run ended, while the run's last process (its
+    worker, or the job queue's scheduler, which holds the experiment until the run's
+    entry has left) may still be letting go: its holder file was there when the folder
+    was listed and gone when it was copied, and the copy failed. The copy is another
+    experiment, which nobody holds.
+    """
+    return [
+        name
+        for name in names
+        if (name.startswith("holder_") and name.endswith(".yaml"))
+        or name.endswith(".tmp")
+    ]
+
+
 @pytest.fixture
 def fitted_temporal(experiment_dir, recording_dir, _temporal_fit_template):
     """A private copy of the session's temporal fit, as ``(experiment, run_id)``."""
@@ -1266,7 +1343,7 @@ def fitted_temporal(experiment_dir, recording_dir, _temporal_fit_template):
     from detail.api.experiment import Experiment
 
     template, run_id = _temporal_fit_template
-    shutil.copytree(template, experiment_dir, dirs_exist_ok=True)
+    shutil.copytree(template, experiment_dir, dirs_exist_ok=True, ignore=_not_copied)
     # Opened, not bare: the app holds an experiment before it builds any page, and a page
     # that settles a run's record on opening (reconcile) only does so where it is held (§6).
     return Experiment.open(experiment_dir), run_id
@@ -1329,7 +1406,7 @@ def session_lengths(tmp_path, _session_lengths_template):
 
     template, run_id, layout = _session_lengths_template
     experiment_dir = tmp_path / "experiment"
-    shutil.copytree(template, experiment_dir)
+    shutil.copytree(template, experiment_dir, ignore=_not_copied)
     return Experiment(experiment_dir), run_id, layout
 
 
@@ -1386,7 +1463,7 @@ def fitted_codebook(experiment_dir, recording_dir, _codebook_fit_template):
     from detail.api.experiment import Experiment
 
     template, run_id = _codebook_fit_template
-    shutil.copytree(template, experiment_dir, dirs_exist_ok=True)
+    shutil.copytree(template, experiment_dir, dirs_exist_ok=True, ignore=_not_copied)
     return Experiment(experiment_dir), run_id
 
 
@@ -1410,6 +1487,6 @@ def fitted_clustering(
     template, run_id = (
         _codebook_fit_template if request.param == "frames" else _temporal_fit_template
     )
-    shutil.copytree(template, experiment_dir, dirs_exist_ok=True)
+    shutil.copytree(template, experiment_dir, dirs_exist_ok=True, ignore=_not_copied)
     proj = Experiment(experiment_dir)
     return proj, proj.authored_run(run_id)

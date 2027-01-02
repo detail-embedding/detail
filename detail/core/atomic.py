@@ -30,6 +30,14 @@ The two sides tell that window from a real missing file differently:
   on a prompt ``FileNotFoundError`` for the second. So :func:`retry_on_lock` retries ENOENT
   only for a ``path`` on a mount where a name can vanish during a replace
   (:func:`name_can_vanish_during_replace`); everywhere else a missing file raises at once.
+
+**An ordinary Windows disk shows it too, rarely.** On NTFS a name can be missing for a few
+milliseconds while ``os.replace`` swaps the file: 7 of 6.8 million reads with 24 files
+swapped at once, the name back after 7 to 9 ms; none in 940,000 with one file. That is too
+rare to make every read of an absent file wait, and it matters where "no file" is itself an
+answer that is acted on: no ``queue.json`` is an empty queue, and a waiting run is then
+failed. The reads of those two files, ``queue.json`` and ``job.json``, go through
+:func:`look_again_when_missing`.
 """
 
 import contextlib
@@ -43,10 +51,18 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TextIO
+from typing import TypeVar
 
 RETRY_ATTEMPTS = 20
 RETRY_DELAY_S = 0.01
 _LOCK_POLL_S = 0.005
+
+#: Whether this system's own disks can show no file for a moment while one is replaced, and
+#: how often :func:`look_again_when_missing` then looks again, ``RETRY_DELAY_S`` apart.
+_NAME_CAN_BLINK = os.name == "nt"
+_LOOKS_AGAIN = 5
+
+_Read = TypeVar("_Read")
 
 
 def retry_on_lock(operation, *, path: Path | str):
@@ -194,6 +210,24 @@ def read_text(path: Path | str) -> str:
     return retry_on_lock(lambda: Path(path).read_text(encoding="utf-8-sig"), path=path)
 
 
+def look_again_when_missing(read: Callable[[], _Read], path: Path | str) -> _Read:
+    """``read()``, a read of ``path`` whose ``FileNotFoundError`` the caller takes as an
+    answer; on Windows it is believed only once the file stayed away for about 50 ms.
+
+    For a file another process replaces while this one reads it, where "no file" makes the
+    caller act (module docstring). Where ``path``'s folder is missing too, nothing was ever
+    written there, and the error is raised at once.
+    """
+    for _ in range(_LOOKS_AGAIN if _NAME_CAN_BLINK else 0):
+        try:
+            return read()
+        except FileNotFoundError:
+            if not os.path.isdir(os.path.dirname(path)):
+                raise
+            time.sleep(RETRY_DELAY_S)
+    return read()
+
+
 def open_text(path: Path | str) -> TextIO:
     """Open a concurrently-rewritten table for reading, with the Windows retry: the twin of
     :func:`read_text` for a CSV, which ``csv`` reads row by row from a handle.
@@ -329,6 +363,13 @@ else:
 
 #: How often a lock taken with ``waiting`` tries again, and so how often ``waiting`` is called.
 WAIT_POLL_S = 0.25
+
+
+def try_lock(fd: int) -> bool:
+    """Take an exclusive lock on the open file ``fd`` without waiting; whether it was taken.
+    For a holder that keeps the lock past one block; closing ``fd`` lets go of it, and so
+    does the process ending."""
+    return _try_lock(fd)
 
 
 @contextlib.contextmanager

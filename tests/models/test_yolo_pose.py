@@ -19,6 +19,7 @@ import pytest
 from detail.core.keypoints import InstanceFrame
 from detail.core.skeleton import Skeleton
 from detail.models import yolo_pose
+from detail.models._ultralytics import OLDEST_VERSION
 from detail.models.yolo_pose import TrainedYoloPose
 
 SK = Skeleton(
@@ -252,6 +253,7 @@ def test_introspect_reads_k_and_flip_idx_and_refuses_a_non_pose_checkpoint(
             self.model = _Inner()
 
     fake = types.ModuleType("ultralytics")
+    fake.__version__ = OLDEST_VERSION
     fake.YOLO = _Yolo
     monkeypatch.setitem(sys.modules, "ultralytics", fake)
     for name in ("pose.pt", "seg.pt"):

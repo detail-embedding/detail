@@ -60,9 +60,11 @@ the change an experiment feature (step 3).
 1. add a row to `EXPERIMENT_FEATURES` (`core/formats.py`): `id`, `label`, `stored`, `why` with the
    `file:line` of what the old copy does, `owner`, `raised_by`, `detector`;
 2. add its case to `core/stored_features.py::job_features`;
-3. call `storage/experiment.py::require_number(experiment_dir, 2, "<id>")` on every launch path
-   that can write the feature, after the launch's full check passes and before the first file
-   holding it is written;
+3. make sure every launch that can store it passes the body that holds it to
+   `storage/experiment.py::require_features(experiment_dir, *bodies)`, which every launch
+   already calls as the first statement of its `with code_copies.for_launch(...)` block
+   (it raises the number for each feature `job_features` finds; a guard holds the call's
+   place). Never raise the number before the copy is taken: it writes `config.yaml`;
 4. add its test to `tests/api/test_experiment_number.py`: write the feature through every launch
    path and find `config.yaml` at 2.
 

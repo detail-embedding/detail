@@ -105,6 +105,13 @@ Compute is selected per run: `cpu`, `mps` (Apple Silicon), or `cuda`. SAM 3 requ
 GPU and CUDA. All other models (DINOv3 and YOLO) can run on Apple Silicon GPUs, CUDA, or a CPU
 (not recommended). Detection and embedding also run in parallel on multi-GPU machines.
 
+Every run joins a job queue and starts when a GPU is free. There is one queue per user
+account on each computer. One GPU job runs on each GPU at a time, in the order the runs were
+added; work that needs no GPU runs beside it. On `cuda` a run uses any free GPU unless you
+name the GPUs it may use, by the numbers `nvidia-smi` shows. On a Mac the GPU runs one piece
+of work at a time. The queue keeps going with Detail closed. The steps are on [Manage the
+queue](how-to/detect-and-track.md#manage-the-queue).
+
 ## Create an experiment
 
 The steps are on [Create an experiment](how-to/build-an-experiment.md).

@@ -102,6 +102,25 @@ FILE_TIER = {
     "tests/scripts/test_run_python.py": "slow",
     # A Quick tools run and an import in a fresh interpreter each, killed outright: ~4s.
     "tests/api/test_killed_owner.py": "slow",
+    # Each launches through a real scheduler, which starts real processes of stand-in
+    # jobs: the launch order of every launch method, and one recording's queued run.
+    "tests/api/test_queue_launch.py": "slow",
+    "tests/api/test_recording_run_queued.py": "slow",
+    # Every change of the queue through a real scheduler, which starts stand-in jobs as
+    # real worker processes; two of its tests kill them all, as a restart does. ~32s.
+    "tests/api/test_queue_actions.py": "slow",
+    # The queue's screen beside a real scheduler: the page's own buttons send their
+    # requests to it, and it runs stand-in jobs as real worker processes.
+    "tests/gui/test_queue_screen.py": "slow",
+    # A waiting run's page in the app, its buttons sending their requests to a real
+    # scheduler. The queue is paused first, so no worker is started.
+    "tests/gui/test_run_queue_scheduler.py": "slow",
+    # The `detail queue` commands: six of its tests let a real scheduler answer, and
+    # three of those start stand-in jobs as real worker processes. ~12s of tests.
+    "tests/test_cli_queue.py": "slow",
+    # The one-recording commands, each run in a process of its own against a real
+    # scheduler, a real coordinator and a real worker of a stand-in stage.
+    "tests/test_cli_one_recording.py": "slow",
     # Real second processes: computers racing for one experiment, a killed holder, and a
     # holder taken by force (#189): ~40s.
     "tests/storage/test_experiment_lock_processes.py": "slow",
@@ -176,6 +195,7 @@ FILE_TIER = {
     "tests/test_docs_access.py": "slow",
     # --- lives under tests/gui but never builds a widget ---------------------------- #
     "tests/gui/test_ui_thread_blocking.py": "unit",
+    "tests/gui/test_queue_timers.py": "unit",
     "tests/gui/test_launch_refusals.py": "unit",
     "tests/gui/test_advanced_rebuild.py": "unit",
     "tests/gui/test_cuda_doctor.py": "unit",
@@ -183,15 +203,10 @@ FILE_TIER = {
     "tests/gui/test_readiness_guide.py": "unit",
     "tests/gui/test_import_cycles.py": "unit",
     "tests/gui/test_table_width.py": "unit",
-    # --- lives under tests/executor but never spawns -------------------------------- #
-    # `test_liveness_guard` monkeypatches `subprocess.run` and never lets one start; it is
-    # the identity guard's decision table, which costs a millisecond and guards a re-submit
-    # stacking onto a live process, so it belongs where it runs at every stage.
+    # --- lives under tests/executor but runs no job --------------------------------- #
+    # `test_liveness_guard` says which process Detail may stop: see its UNIT_EXEMPTIONS
+    # entry for the stand-ins it starts.
     "tests/executor/test_liveness_guard.py": "unit",
-    # `test_coordinator_reap` drives `reap_coordinator` over stand-in exited handles from two
-    # threads held at a barrier — no process is spawned; the race it pins is deterministic
-    # and costs milliseconds, and it guards a GUI abort, so it runs at every stage.
-    "tests/executor/test_coordinator_reap.py": "unit",
     # `test_process_liveness` does spawn — see its UNIT_EXEMPTIONS entry for why and what it costs.
     "tests/executor/test_process_liveness.py": "unit",
     "tests/executor/test_base.py": "unit",
@@ -203,6 +218,12 @@ FILE_TIER = {
     "tests/executor/test_batch_module.py": "unit",
     # A source scan of `detail/executor/` and four signatures: it starts no process.
     "tests/executor/test_spawn_seam.py": "unit",
+    # Two source scans, and two fresh interpreters that only import: see its
+    # UNIT_EXEMPTIONS entry.
+    "tests/executor/test_scheduler_seam.py": "unit",
+    # Two source scans of `detail/`, and a function of the queue's store called on dicts
+    # the test writes: it starts no process and no scheduler.
+    "tests/executor/test_piece_gpus.py": "unit",
     # Lives under tests/gui because the package it scans is `detail/gui`, but it parses
     # source and builds no widget — so it belongs in the tier that runs on every PR, not
     # the one a GUI-only paths filter skips.
@@ -237,6 +258,15 @@ GUARD_FILES = frozenset(
         # No typed reader drops or stops on a setting it does not know; every module
         # names its stored settings.
         "tests/core/test_unknown_settings.py",
+        # Every registered job class has a `compute` field, so the queue can read a job's
+        # need for a GPU from one place (#283).
+        "tests/core/test_job_fields.py",
+        # Every GPU list goes through the one reading of the computer's GPUs, and only
+        # core/gpus.py writes CUDA_VISIBLE_DEVICES (#283).
+        "tests/core/test_gpu_numbering.py",
+        # An interactive tool's out-of-GPU-memory failure is told by the library's error
+        # type, never by words in a message, and names the GPU as nvidia-smi does.
+        "tests/core/test_gpu_memory.py",
         # No module reads a recording's run lists or streams past the per-entry check.
         "tests/storage/test_run_list_readers.py",
         # The Release notes page opens with Detail's version number, and the number's three
@@ -342,6 +372,8 @@ GUARD_FILES = frozenset(
         # catches `LAUNCH_REFUSALS` and shows them through `show_refusal` (#192).
         "tests/gui/test_launch_refusals.py",
         "tests/gui/test_ui_thread_blocking.py",
+        # The app reads the job queue on a timer through `QueueListener` alone.
+        "tests/gui/test_queue_timers.py",
         "tests/gui/test_advanced_rebuild.py",
         "tests/gui/test_frame_panes.py",
         "tests/gui/test_nav_dispatch.py",
@@ -420,6 +452,9 @@ GUARD_FILES = frozenset(
         # A run's label writes outlive the page that queued them; quitting asks (#24).
         "tests/gui/test_run_writes.py",
         "tests/gui/test_form_help_coverage.py",
+        # Every module form announces a change of any of its inputs, so a launch window's
+        # Run follows what the form says of itself (#287).
+        "tests/gui/test_config_changed.py",
         "tests/gui/test_frame_source.py",
         "tests/gui/test_failed_run_surface.py",
         "tests/gui/test_model_availability.py",
@@ -433,11 +468,17 @@ GUARD_FILES = frozenset(
         "tests/gui/test_empty_states.py",
         "tests/gui/test_pydantic_form_defaults.py",
         "tests/executor/test_liveness_guard.py",
-        "tests/executor/test_coordinator_reap.py",
         "tests/executor/test_process_liveness.py",
         # Every process of a run is started by `start_detached` from the run's copy of
         # the code, and asks first whether the copy is what it runs.
         "tests/executor/test_spawn_seam.py",
+        # Only the scheduler writes queue.json, and the scheduler imports no pipeline
+        # module: neither has a behaviour that fails when it is broken.
+        "tests/executor/test_scheduler_seam.py",
+        # A piece's GPUs and their identity are written in one place and a grant is
+        # read off the piece in one place: a start that looks the GPUs up again works
+        # for as long as the driver answers, which is every test.
+        "tests/executor/test_piece_gpus.py",
         "tests/gui/test_scroll.py",
         "tests/gui/test_dialog_close_scan.py",
         "tests/gui/test_menu_once_scan.py",
@@ -572,15 +613,30 @@ UNIT_EXEMPTIONS = {
     "tests/api/test_export_estimates.py": "cv2.VideoWriter writes one 30-frame 64x64 stub "
     "clip so the video estimate times real frames — 6.3 s for the 34-test file on the macOS "
     "box, the rest of which is no-video estimates",
+    "tests/core/test_gpu_memory.py": "imports torch for one thing: the class PyTorch raises "
+    "when a CUDA device is out of memory. The code under test tells that failure by its "
+    "type, so a look-alike class would test nothing. No model, no tensor and no device; "
+    "about 3 s for the import, once for a process, which the unit tier already pays "
+    "wherever a test asks whether CUDA is available",
+    "tests/core/test_utils.py": "one `python -c` stand-in that runs the check of a listed "
+    "GPU and proves it imports no torch, which only a fresh interpreter can (#283); no "
+    "workload, 0.3 s for that test and about 1 s for the file",
     "tests/core/test_processes.py": "a `python -c pass` stand-in that has exited: the only "
     "way to have a zombie, and a pid that is certainly gone; no workload, ~0.1 s",
     "tests/core/test_resource_peaks.py": "two `python -c` stand-ins: one holds a 200 MB block "
     "so the sampler must count a child's memory, one proves nothing imports torch — no "
     "workload, ~1 s for the file",
+    "tests/executor/test_liveness_guard.py": "a sleeping `python -c` stand-in for each test "
+    "that a cancel really stops the worker: only a real process can show that it is gone. No "
+    "workload; about 11 s for the file on Windows, and a cancel that stops another program, or "
+    "nothing, has to be caught at every stage",
     "tests/executor/test_process_liveness.py": "a `python -c sleep` stand-in per test — "
     "the liveness probe is only wrong against a real process, so nothing smaller tests it; "
-    "no workload. 4.7 s for the file on Windows (three PowerShell CIM lookups ~0.6 s each, "
-    "two repo-wide AST scans ~1 s each)",
+    "no workload. Most of its time is two repo-wide AST scans, ~1 s each on Windows",
+    "tests/executor/test_scheduler_seam.py": "two `python -c` stand-ins that import a "
+    "module and print what was loaded: only a fresh interpreter can show that importing "
+    "the scheduler loads no pipeline module (#284). No workload; about 1 s for the file "
+    "on Linux",
     "tests/api/test_authored_run_concurrency.py": "one spawned interpreter holds a run's "
     "edit lock and does nothing else: a lock of the process passes every test made of "
     "threads, so the app beside a command needs a second process. 0.4 s for that test, "
@@ -588,7 +644,8 @@ UNIT_EXEMPTIONS = {
     "tests/api/test_experiment_number.py": "two spawned interpreters write config.yaml at "
     "once, no workload: a lost update needs two processes, and the guard of the "
     "experiment's number belongs where it runs at every stage. 0.7 s for that test, 1.4 s "
-    "for the file on Windows",
+    "for the file on Windows. The launch tests of #283 start no process (the executor and "
+    "the coordinator are stood in) and add 1.2 s; 4 s for the file on Linux",
     "tests/api/test_recording_identity.py": "cv2.VideoWriter writes 16x16 stub clips so a "
     "recording has a video part at all — 0.4 s for the file, no decode, no pipeline",
     "tests/models/test_dinov3.py": "torch is imported to build tiny fake tensors for the "

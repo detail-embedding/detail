@@ -10,7 +10,6 @@ model keep their own ``datasets/<id>/`` / ``models/<id>/`` records; this only in
 sequences the run.
 """
 
-import shutil
 from pathlib import Path
 
 from detail.core import atomic
@@ -18,6 +17,7 @@ from detail.core.errors import StoredFormatError
 from detail.storage import dirscan
 from detail.storage import id_allocator
 from detail.storage import records
+from detail.storage import removal
 
 DISTILL_FILENAME = "distill.yaml"
 CANCEL_FILENAME = "cancel"
@@ -69,9 +69,7 @@ def delete_run(experiment_dir: Path | str, run_id: str) -> None:
 
     Prunes only the index — never the produced dataset, trained model, or a promoted
     global model."""
-    rdir = run_dir(experiment_dir, run_id)
-    if rdir.is_dir():
-        shutil.rmtree(rdir)
+    removal.remove_folder(run_dir(experiment_dir, run_id), f"distill run {run_id}")
 
 
 def discover_runs(experiment_dir: Path | str) -> list[str]:
@@ -140,6 +138,19 @@ def read_progress(experiment_dir: Path | str, run_id: str) -> dict | None:
         return records.read_record(path, "run_progress")
     except (FileNotFoundError, StoredFormatError):
         return None
+
+
+def clear_coordinator_pid(experiment_dir: Path | str, run_id: str) -> None:
+    """Remove the run's recorded coordinator pid (idempotent).
+
+    A run that is queued again waits with no process. The pid file of its earlier
+    attempt goes first, so a waiting run never carries the pid of a process that is gone,
+    and reconcile can tell a run that never ran from one whose coordinator died
+    (``DESIGN_PLAN.md`` §6 *Adding work*). The coordinator writes its own pid when the
+    queue starts it (``runs_store.set_coordinator_pid``, one function for both kinds of
+    run).
+    """
+    atomic.unlink(run_dir(experiment_dir, run_id) / COORDINATOR_PID_FILENAME)
 
 
 def read_coordinator_pid(experiment_dir: Path | str, run_id: str) -> int | None:

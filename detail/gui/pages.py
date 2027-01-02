@@ -73,7 +73,9 @@ from PyQt6.QtWidgets import (
 
 from detail import docs_access
 from detail import surfaces
+from detail.configs.compute import ComputeChoice
 from detail.gui import sizing
+from detail.gui._pydantic_form import field_meta
 from detail.gui.dialog import Dialog
 from detail.gui.refusals import show_refusal
 from detail.gui.full_frame import EnlargeableThumb
@@ -103,6 +105,7 @@ from detail.gui.tables import SortCell, num_cell
 from detail.gui.tables import MIN_VISIBLE_ROWS
 from detail.gui import requirements
 from detail.api import models as api_models
+from detail.api import queue as api_queue
 from detail.api import skeletons as api_skeletons
 from detail.api.spatial_categories import CATEGORIES_BY_KEY, SPATIAL_CATEGORIES
 from detail.gui.arena import SPATIAL_KINDS
@@ -127,7 +130,10 @@ from detail.core.dataclasses import (
     CheckStatus,
 )
 from detail.core.errors import CodeChangedError
+from detail.core.errors import GpuMemoryError
 from detail.gui import cuda_doctor
+from detail.gui import gpu_memory
+from detail.gui.compute_target import ComputeTargetRow
 from detail.gui import modules as _gui_modules  # noqa: F401 — registers module UIs
 from detail.gui import preview_jobs
 from detail.gui import readiness_guide
@@ -135,6 +141,8 @@ from detail.gui.modules.registry import ANALYSIS_GUI_MODULES, GUI_MODULES
 from detail.gui.result_views import ResultView, result_views
 from detail.gui.notes import NotesBox, place_notes
 from detail.gui.run_activity import LiveRunPanel
+from detail.gui.run_queue import QueueRunRow
+from detail.gui.run_queue import run_row
 from detail.gui.scroll import PageScroll
 from detail.gui.tools.registry import TOOL_GUIS, import_tool_uis
 from detail.gui import sections as gui_sections
@@ -935,6 +943,32 @@ class IndexTable(QWidget):
         self._view.setVisible(bool(rows))
         self._notice.setVisible(not rows)
 
+    def update_row(self, key, row: tuple) -> bool:
+        """Replace the cells of the row stamped ``key``, where it is; ``False`` when no
+        row carries that key.
+
+        For a page that reads again every few seconds (Active processes, while the queue
+        works): no row is removed, so the selection, the place the list was scrolled to
+        and the column widths someone dragged all stay, which a :meth:`set_rows` every
+        two seconds would undo each time. A table with a sort chosen is sorted again,
+        since a changed cell may belong elsewhere.
+        """
+        model = self._view.model()
+        for r in range(model.rowCount()):
+            if row_id(model.index(r, 0)) != key:
+                continue
+            for c, value in enumerate(row):
+                item = _cell(value)
+                item.setFont(MONO)
+                if c == 0:
+                    stamp_row_id(item, key)
+                model.setItem(r, c, item)
+            if self._view.isSortingEnabled():
+                header = self._view.horizontalHeader()
+                model.sort(header.sortIndicatorSection(), header.sortIndicatorOrder())
+            return True
+        return False
+
 
 #: The label and count columns of an overview row, wide enough for the longest of each
 #: ("Recording information", "6 columns · 2 rows") so the buttons line up down the page.
@@ -997,6 +1031,45 @@ def _index_caption(summary: str, *, rows: int | None = None) -> QLabel:
     exist, and it is composed here, before the table is even built.
     """
     return _instructions(_caption_text(summary, rows=rows))
+
+
+#: What each kind of run's cancel asks first: the question's title, and its text with
+#: the run's id as ``{id}``. Keyed by the kind in ``api.active.RUN_KINDS``. One table,
+#: because a run is cancelled from two places, its own page and Active processes, and
+#: both ask the same question (``tests/gui/test_active_processes.py`` holds the table to
+#: ``RUN_KINDS`` and every ``_confirm_and_cancel`` in the package to the table).
+CANCEL_QUESTIONS: dict[str, tuple[str, str]] = {
+    "run": ("Cancel run", "Cancel run {id}? Its in-flight workers will be stopped."),
+    "dataset": ("Cancel dataset", "Cancel dataset {id}? Its worker will be stopped."),
+    "export": (
+        "Cancel export",
+        "Cancel export {id}? Whatever it has already written is kept.",
+    ),
+    "model": (
+        "Cancel model",
+        "Cancel model {id}? Its training worker will be stopped and this run "
+        "discarded. To keep the weights it has reached, use Stop and keep.",
+    ),
+    "distill": (
+        "Cancel distill",
+        "Cancel distill run {id}? Its coordinator and stage worker will be stopped.",
+    ),
+    "analysis_run": (
+        "Cancel analysis",
+        "Cancel analysis {id}? Its worker will be stopped.",
+    ),
+}
+
+
+def cancel_question(kind: str, run_id: str) -> tuple[str, str]:
+    """The title and the text of the question asked before a run of ``kind`` is
+    cancelled (:data:`CANCEL_QUESTIONS`), for :func:`_confirm_and_cancel`.
+
+    Raises:
+        KeyError: ``kind`` has no cancel question.
+    """
+    title, text = CANCEL_QUESTIONS[kind]
+    return title, text.format(id=run_id)
 
 
 def _confirm_and_cancel(widget, title: str, message: str, fn, on_done) -> None:
@@ -1276,6 +1349,15 @@ class GpuCudaPage(QWidget):
                 "not function. And other models will run too slow to be practical."
             )
         )
+        # The computer's GPUs, by the numbers a launch window's GPUs control ticks and
+        # `nvidia-smi` shows. Its own block, outside the doctor panel: that panel is greyed
+        # on a computer with no NVIDIA driver, which is where this block says why no GPU
+        # is listed. Hidden until the probe lands, and on a Mac.
+        self._gpus = QWidget()
+        self._gpus_box = QVBoxLayout(self._gpus)
+        self._gpus_box.setContentsMargins(0, 0, 0, 0)
+        self._gpus.setVisible(False)
+        layout.addWidget(self._gpus)
         self._doctor = QFrame()
         self._doctor.setFrameShape(QFrame.Shape.StyledPanel)
         self._doctor.setFrameShadow(QFrame.Shadow.Plain)
@@ -1305,6 +1387,7 @@ class GpuCudaPage(QWidget):
         diag = cuda_doctor.diagnose(result)
         self._status.setText(diag.headline)
         set_label_color(self._status, _LEVEL_COLORS[diag.level])
+        self._render_gpus(cuda_doctor.gpu_list(result))
         while self._doctor_box.count():
             item = self._doctor_box.takeAt(0)
             discard(item.widget())
@@ -1333,6 +1416,23 @@ class GpuCudaPage(QWidget):
         # even though that machine isn't "CUDA-compatible".
         self._doctor.setEnabled(diag.compatible or diag.fix_command is not None)
         _make_selectable(self._doctor)  # rows were built after MainWindow._show ran
+
+    def _render_gpus(self, lines: list[str]) -> None:
+        """The list of GPUs: ``GPU 0: NVIDIA RTX A6000 (48 GB)``, one line for each, or
+        the reason none is listed by number; then whether PyTorch can use CUDA."""
+        while self._gpus_box.count():
+            item = self._gpus_box.takeAt(0)
+            discard(item.widget())
+        if lines:
+            # The label of the launch windows' GPUs control, whose numbers these are.
+            heading = field_meta(ComputeChoice, "gpus")["label"]
+            self._gpus_box.addWidget(_heading(heading))
+        for line in lines:
+            label = QLabel(line)
+            label.setWordWrap(True)
+            self._gpus_box.addWidget(label)
+        self._gpus.setVisible(bool(lines))
+        _make_selectable(self._gpus)  # built after MainWindow._show ran
 
     def _fix_row(self, command: str) -> QWidget:
         return _command_row(command)
@@ -1671,6 +1771,7 @@ class ToolRunPage(QWidget):
         self._on_launched = on_launched
         self._on_open_run = on_open_run
         self._worker = None
+        self._started_with: dict = {}  # the config of the last run started
         info = next(t for t in api_tools.list_tools() if t.tool_id == tool_id)
         layout = QVBoxLayout(self)
         layout.addWidget(_heading(info.label))
@@ -1734,7 +1835,11 @@ class ToolRunPage(QWidget):
             confirm = QMessageBox.question(self, "Long video", over)
             if confirm != QMessageBox.StandardButton.Yes:
                 return
-        config = self._config.config()
+        self._run_tool(self._config.config())
+
+    def _run_tool(self, config: dict) -> None:
+        """Run the tool on ``config``, off the UI thread, with its bar and Stop."""
+        self._started_with = config
         self._run_btn.setEnabled(False)
         self._stop_btn.setVisible(True)
         self._stop_btn.setEnabled(True)
@@ -1778,7 +1883,19 @@ class ToolRunPage(QWidget):
 
     def _on_failed(self, exc) -> None:
         self._reset_controls()
+        if isinstance(exc, GpuMemoryError):
+            # Told by the error's type, never by its text: say which run of the queue
+            # is using that GPU, and run again on the GPU chosen there.
+            gpu_memory.offer(self, exc, self._run_on_gpu)
+            return
         QMessageBox.critical(self, "Run failed", str(exc))
+
+    def _run_on_gpu(self, gpu: int) -> None:
+        """Run what just ran out of GPU memory again, on another GPU. The form's GPUs
+        row is ticked to match, so the form shows where the tool runs now."""
+        for row in self._config.findChildren(ComputeTargetRow):
+            row.choose_gpu(gpu)
+        self._run_tool({**self._started_with, "compute": gpu_memory.on_gpu(gpu)})
 
 
 class ToolRunDetailPage(QWidget):
@@ -3120,8 +3237,19 @@ class ModelManagerPage(QWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        api_models.remove_imported_model(model.id)
-        self.refresh()
+        if _remove_catalog_model(self, "Delete model", model.id):
+            self.refresh()
+
+
+def _remove_catalog_model(widget: QWidget, title: str, model_id: str) -> bool:
+    """Delete a model of the catalog, for each page that offers it. A refusal (queued
+    work will use the model) is shown, and the answer is whether the model went."""
+    try:
+        api_models.remove_imported_model(model_id)
+    except (ValueError, FileNotFoundError) as exc:
+        QMessageBox.critical(widget, title, str(exc))
+        return False
+    return True
 
 
 def _export_model_dialog(widget: QWidget, model_id: str) -> None:
@@ -3645,7 +3773,8 @@ class GlobalModelDetailPage(QWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        api_models.remove_imported_model(self._model_id)
+        if not _remove_catalog_model(self, "Delete model", self._model_id):
+            return
         if self._on_deleted is not None:
             self._on_deleted()
 
@@ -4437,8 +4566,8 @@ class GlobalModelsPage(QWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        api_models.remove_imported_model(row.id)
-        self._rebuild_table()
+        if _remove_catalog_model(self, "Remove model", row.id):
+            self._rebuild_table()
 
 
 class _ImportSpatialDialog(Dialog):
@@ -6367,6 +6496,9 @@ class RunDetailPage(QWidget):
         self._on_run_launched = on_run_launched
         self._layout = QVBoxLayout(self)
         self._layout.addWidget(_heading(f"Run: {run_id}"))
+        # The job queue's line for this run, shown while the queue lists it.
+        self._queue_row = run_row(self, experiment, "run", run_id)
+        self._layout.addWidget(self._queue_row)
         from detail.storage import runs as runs_store
 
         self._panel = LiveRunPanel()
@@ -6398,7 +6530,11 @@ class RunDetailPage(QWidget):
         copies drifted: Retry never connected `progress`, so a retried run's per-recording rows
         sat still under a moving bar.
         """
-        self._worker = RunProgressWorker(handle, receiver=self)
+        self._worker = RunProgressWorker(
+            handle,
+            receiver=self,
+            record_dir=api_queue.run_folder(self._experiment.dir, "run", self._run_id),
+        )
         self._worker.tick.connect(self._on_tick)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_run.connect(self._on_done)
@@ -6513,6 +6649,7 @@ class RunDetailPage(QWidget):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel run")
             cancel.clicked.connect(self._cancel)
+            self._queue_row.hide_until_started(cancel)
             self._add(cancel)
         else:
             # Every recording that isn't complete — failed, cancelled, or never launched
@@ -6582,8 +6719,7 @@ class RunDetailPage(QWidget):
     def _cancel(self) -> None:
         _confirm_and_cancel(
             self,
-            "Cancel run",
-            f"Cancel run {self._run_id}? Its in-flight workers will be stopped.",
+            *cancel_question("run", self._run_id),
             lambda: self._experiment.cancel_run(self._run_id),
             self._build,
         )
@@ -6611,9 +6747,10 @@ class RunDetailPage(QWidget):
             if spec is not None:
                 seed["upstream_specs"] = {module_id: spec}
         dialog = LaunchRunDialog(self._experiment, parent=self, seed=seed)
+        # Accepted with no handle is a run that was added while the queue did not answer:
+        # the shell refreshes its lists and opens no run page for it.
         if (
             dialog.exec() == QDialog.DialogCode.Accepted
-            and dialog.run_handle is not None
             and self._on_run_launched is not None
         ):
             self._on_run_launched(dialog.run_handle)
@@ -7063,6 +7200,12 @@ class _FitDetailPage(QWidget):
         super().__init__()
         self._layout = QVBoxLayout(self._content_widget())
         self._layout.addWidget(_heading(title))
+        # The job queue's line for this run, shown while the queue lists it.
+        self._queue_row: QueueRunRow | None = None
+        queued_as = self._queue_run()
+        if queued_as is not None:
+            self._queue_row = run_row(self, self._experiment, *queued_as)
+            self._layout.addWidget(self._queue_row)
         self._panel = LiveRunPanel()
         self._panel.set_live(live is not None)
         self._layout.addWidget(self._panel)
@@ -7098,7 +7241,12 @@ class _FitDetailPage(QWidget):
         # A new attempt (Resume) counts epochs afresh; the last one seen belongs to the old run
         # and would swallow the first redraw of this one if it happened to match.
         self._curve_epoch_key = None
-        self._worker = FitProgressWorker(handle, receiver=self)
+        run = self._queue_run()
+        self._worker = FitProgressWorker(
+            handle,
+            receiver=self,
+            record_dir=run and api_queue.run_folder(self._experiment.dir, *run),
+        )
         self._worker.tick.connect(self._on_tick)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_run.connect(self._on_done)
@@ -7234,6 +7382,21 @@ class _FitDetailPage(QWidget):
     def _render(self, record: dict) -> None:
         raise NotImplementedError
 
+    def _queue_run(self) -> tuple[str, str] | None:
+        """The run this page shows, as the job queue names it: its kind in
+        ``api/active.py::RUN_KINDS`` and its id. ``None`` for a page that shows no run
+        of an experiment. No default: a page that did not say would get no queue line,
+        and nothing would fail."""
+        raise NotImplementedError
+
+    def _once_started(self, button: QPushButton) -> QPushButton:
+        """Hand a button that acts on a run that goes (Cancel, Stop and keep) to the
+        queue's line, which hides it while the run only waits
+        (``QueueRunRow.hide_until_started``)."""
+        if self._queue_row is not None:
+            self._queue_row.hide_until_started(button)
+        return button
+
     def _add_notes(self, kind: str, entry_id: str) -> None:
         """The entry's Notes box, below its details and above its results (`gui/notes.py`).
 
@@ -7263,6 +7426,9 @@ class DatasetDetailPage(_FitDetailPage):
     def _record(self) -> dict:
         return self._experiment.dataset_record(self._dataset_id)
 
+    def _queue_run(self) -> tuple[str, str]:
+        return "dataset", self._dataset_id
+
     def _render(self, record: dict) -> None:
         holder = QWidget()
         form = QFormLayout(holder)
@@ -7288,7 +7454,7 @@ class DatasetDetailPage(_FitDetailPage):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel dataset")
             cancel.clicked.connect(self._cancel)
-            self._add(cancel)
+            self._add(self._once_started(cancel))
         else:
             delete = QPushButton("Delete dataset")
             delete.clicked.connect(self._delete)
@@ -7297,8 +7463,7 @@ class DatasetDetailPage(_FitDetailPage):
     def _cancel(self) -> None:
         _confirm_and_cancel(
             self,
-            "Cancel dataset",
-            f"Cancel dataset {self._dataset_id}? Its worker will be stopped.",
+            *cancel_question("dataset", self._dataset_id),
             lambda: self._experiment.cancel_dataset(self._dataset_id),
             self._build,
         )
@@ -7353,10 +7518,26 @@ class ExportRunDetailPage(_FitDetailPage):
         self._experiment = experiment
         self._run_id = run_id
         self._on_deleted = on_deleted
+        #: The page shows an export that waits in the job queue.
+        self._drawn_waiting = False
         super().__init__(f"Export: {run_id}", live=live)
 
     def _record(self) -> dict:
         return self._experiment.export_record(self._run_id)
+
+    def _queue_run(self) -> tuple[str, str]:
+        return "export", self._run_id
+
+    def _on_progress(self, event) -> None:
+        """Draw the page again at the first event of an export that was drawn waiting.
+
+        The queue's line has the page read its record when the export starts, a moment
+        before the export's own process writes ``running`` there. Its first progress
+        comes after that. Once: later events move the bar alone.
+        """
+        if self._drawn_waiting:
+            self._build()
+            self._drawn_waiting = False
 
     def _render(self, record: dict) -> None:
         holder = QWidget()
@@ -7384,14 +7565,16 @@ class ExportRunDetailPage(_FitDetailPage):
         destination = exporters.destination_of(record)
         # Tense follows the status. "Wrote to" over a running export is a claim about work that
         # has not happened — the same shape as a status written before the thing that justifies
-        # it, in one word.
-        running = record.get("status") in ACTIVE_STATUSES
+        # it, in one word. An export that waits in the job queue has written nothing.
+        status = record.get("status")
+        self._drawn_waiting = status == "pending"
+        tense = {"pending": "Will write to", "running": "Writing to"}
         # One row per target, which is what makes a multi-target export legible while it runs —
         # the aggregate bar gives every target an equal share, so the rows are where the truth
         # is. `heading=` is a parameter on `set_units` for exactly this: an export's units are
         # targets, not recordings.
         self._panel.set_units(run_units.export_units(record), heading="targets")
-        self._add(_heading("Writing to" if running else "Wrote to"))
+        self._add(_heading(tense.get(status, "Wrote to")))
         where = QLabel(str(destination or record.get("folder", "—")))
         where.setFont(mono_font())
         where.setWordWrap(True)
@@ -7427,7 +7610,7 @@ class ExportRunDetailPage(_FitDetailPage):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel export")
             cancel.clicked.connect(self._cancel)
-            self._add(cancel)
+            self._add(self._once_started(cancel))
         else:
             delete = QPushButton("Delete export record")
             delete.clicked.connect(self._delete)
@@ -7436,8 +7619,7 @@ class ExportRunDetailPage(_FitDetailPage):
     def _cancel(self) -> None:
         _confirm_and_cancel(
             self,
-            "Cancel export",
-            f"Cancel export {self._run_id}? Whatever it has already written is kept.",
+            *cancel_question("export", self._run_id),
             lambda: self._experiment.cancel_export(self._run_id),
             self._build,
         )
@@ -7475,6 +7657,9 @@ class ModelDetailPage(_FitDetailPage):
 
     def _record(self) -> dict:
         return self._experiment.model_record(self._model_id)
+
+    def _queue_run(self) -> tuple[str, str]:
+        return "model", self._model_id
 
     def _render(self, record: dict) -> None:
         holder = QWidget()
@@ -7527,11 +7712,11 @@ class ModelDetailPage(_FitDetailPage):
                 "The run may take a few minutes to reach that point."
             )
             stop.clicked.connect(self._stop)
-            self._add(stop)
+            self._add(self._once_started(stop))
             cancel = QPushButton("Cancel model")
             cancel.setToolTip("Stop now and discard this training run.")
             cancel.clicked.connect(self._cancel)
-            self._add(cancel)
+            self._add(self._once_started(cancel))
         else:
             if record.get("status") in RESUMABLE_TRAINING_STATUSES:
                 self._resume_btn = QPushButton("Resume training")
@@ -7548,9 +7733,7 @@ class ModelDetailPage(_FitDetailPage):
     def _cancel(self) -> None:
         _confirm_and_cancel(
             self,
-            "Cancel model",
-            f"Cancel model {self._model_id}? Its training worker will be stopped and this "
-            "run discarded. To keep the weights it has reached, use Stop and keep.",
+            *cancel_question("model", self._model_id),
             lambda: self._experiment.cancel_model(self._model_id),
             self._build,
         )
@@ -7664,6 +7847,9 @@ class DistillRunDetail(_FitDetailPage):
 
     def _record(self) -> dict:
         return self._experiment.distill_run_record(self._run_id)
+
+    def _queue_run(self) -> tuple[str, str]:
+        return "distill", self._run_id
 
     def _on_tick(self, permille: int, status: str) -> None:
         """Track the stage rows to the run, not to the moment the page opened.
@@ -7802,7 +7988,7 @@ class DistillRunDetail(_FitDetailPage):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel distill")
             cancel.clicked.connect(self._cancel)
-            self._add(cancel)
+            self._add(self._once_started(cancel))
         else:
             if record.get("status") in ("failed", "cancelled"):
                 self._resume_btn = QPushButton("Resume distill")
@@ -7855,9 +8041,7 @@ class DistillRunDetail(_FitDetailPage):
     def _cancel(self) -> None:
         _confirm_and_cancel(
             self,
-            "Cancel distill",
-            f"Cancel distill run {self._run_id}? Its coordinator and stage worker "
-            "will be stopped.",
+            *cancel_question("distill", self._run_id),
             lambda: self._experiment.cancel_distill(self._run_id),
             self._build,
         )
@@ -8250,6 +8434,9 @@ class AnalysisRunDetailPage(_FitDetailPage):
         self._stack.addWidget(self._view_host)
         return self._landing
 
+    def _queue_run(self) -> tuple[str, str]:
+        return "analysis_run", self._run_id
+
     def _record(self) -> dict:
         # One `job.json` read before the record is believed. The experiment-wide sweep runs
         # when the experiment is opened, which is too early for a run that fails *during* the
@@ -8516,7 +8703,8 @@ class AnalysisRunDetailPage(_FitDetailPage):
         if record.get("status") in ACTIVE_STATUSES:
             cancel = QPushButton("Cancel analysis")
             cancel.clicked.connect(self._cancel)
-            self._add(self._live_only(cancel))
+            # After `_live_only`: a button greyed for a snapshot stays greyed for it.
+            self._add(self._once_started(self._live_only(cancel)))
         else:
             delete = QPushButton("Delete analysis")
             delete.clicked.connect(self._delete)
@@ -8819,8 +9007,7 @@ class AnalysisRunDetailPage(_FitDetailPage):
     def _cancel(self) -> None:
         _confirm_and_cancel(
             self,
-            "Cancel analysis",
-            f"Cancel analysis {self._run_id}? Its worker will be stopped.",
+            *cancel_question("analysis_run", self._run_id),
             lambda: self._experiment.cancel_analysis(self._run_id),
             self._build,
         )

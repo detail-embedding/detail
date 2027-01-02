@@ -34,6 +34,7 @@ from detail.core.keypoints import ScoreSpec
 from detail.core.protocols import KeypointModel
 from detail.core.registries import KEYPOINT_MODELS
 from detail.core.skeleton import Skeleton
+from detail.models._ultralytics import OLDEST_VERSION
 from detail.pipeline import keypoint_detect
 from detail.storage import recording as recording_store
 from detail.storage.keypoint_runs import (
@@ -677,6 +678,7 @@ def fake_ultralytics(monkeypatch):
             return self._model.predict(frames, **self._kwargs)
 
     fake = types.ModuleType("ultralytics")
+    fake.__version__ = OLDEST_VERSION
     fake.YOLO = _Yolo
     monkeypatch.setitem(sys.modules, "ultralytics", fake)
     monkeypatch.setattr(yolo_pose, "import_ultralytics", lambda: None)

@@ -15,7 +15,6 @@ reads it, so a plain truncating write would let a reader see a torn/empty file
 datasets/models stores predate the rule and are borderline, not a template here).
 """
 
-import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,7 @@ from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
 from detail.storage import records
+from detail.storage import removal
 
 ANALYSIS_FILENAME = "analysis.yaml"
 
@@ -112,8 +112,15 @@ def _update_analysis_yaml(run_dir: Path | str, change: Callable[[dict], Any]) ->
     An authored run stays editable after its job ends, so an edit in the app marking the
     results stale and a command finishing the same run can both be here; without the lock
     one writes back the status, or the mark, the other had just changed.
+
+    Raises:
+        FileNotFoundError: ``run_dir`` holds no ``analysis.yaml``. Asked before the lock
+            is taken, so a run folder with no record (one built by hand, which a worker
+            skips) is left as it was, with no lock file in it.
     """
     path = Path(run_dir) / ANALYSIS_FILENAME
+    if not path.is_file():
+        raise FileNotFoundError(f"no {ANALYSIS_FILENAME} in {run_dir}")
     with atomic.file_lock(path.with_name(ANALYSIS_FILENAME + ".lock")):
         records.update_record(path, "analysis_run", change)
 
@@ -205,4 +212,6 @@ def set_artifact_stale(run_dir: Path | str, stale: bool) -> None:
 def delete_analysis(experiment_dir: Path | str, run_id: str) -> None:
     """Remove an analysis run's directory and everything it owns. Idempotent — a
     missing directory is a no-op (the store owns its dir ops, like runs)."""
-    shutil.rmtree(analysis_dir(experiment_dir, run_id), ignore_errors=True)
+    removal.remove_folder(
+        analysis_dir(experiment_dir, run_id), f"analysis run {run_id}"
+    )

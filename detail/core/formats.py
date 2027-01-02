@@ -153,11 +153,26 @@ class ExperimentFeature:
     detector: str  # "module:function": does a stored body hold it? (for the file check)
 
 
-#: The features that raise the experiment's number. No row as of ``v1.1.0``: each feature
-#: that stores something an older copy would misread adds its row, its case in
-#: ``core/stored_features.job_features``, and its call to
-#: ``storage/experiment.require_number``, in the change that adds the feature.
-EXPERIMENT_FEATURES: dict[str, ExperimentFeature] = {}
+#: The features that raise the experiment's number. Each feature that stores something an
+#: older copy would misread adds its row and its case in
+#: ``core/stored_features.job_features``, in the change that adds the feature. Every launch
+#: already passes what it is about to write to ``storage/experiment.require_features``,
+#: which raises the number for each feature the detector finds.
+EXPERIMENT_FEATURES: dict[str, ExperimentFeature] = {
+    "compute_field": ExperimentFeature(
+        id="compute_field",
+        label='the GPU choice "any free GPU"',
+        stored="a compute block that holds `any_free_gpu`, in any record that stores one",
+        why=(
+            "a copy older than v1.1.0 builds a ComputeTarget with `cls(**d)` and stops "
+            "with a TypeError on the key (detail/core/dataclasses.py:339 at 5f632dc, the "
+            "last change before v1.1.0)"
+        ),
+        owner="#281",
+        raised_by="detail.storage.experiment:require_features",
+        detector="detail.core.stored_features:job_features",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -310,6 +325,122 @@ _CODE_FIRST = (
 )
 
 
+#: The job queue's files (§6 *The job queue*), all in this computer's config folder and
+#: none in an experiment. ``queue.json`` and a request file pass between processes that
+#: run different copies of Detail: each run starts from its own copy, and the scheduler
+#: from the copy of the run that started it. So they change only by adding, every part of
+#: them is open, and their number never goes up for an addition. The level under the top
+#: is named too (``.*`` is how a value of an open top level is spelled): its keys are
+#: request ids under ``answers``, and a request's ``body`` differs with its kind. With
+#: every part open a saved shape lists no member by name, so no member's type can be
+#: stated on these lines (``column_types``).
+_QUEUE_DIR = "queue/{computer}"
+_QUEUE_OPEN = (
+    "passed between processes that run different copies of Detail; the file changes "
+    "only by adding, and a key a reader does not know is ignored and kept, at every level"
+)
+#: The first set that holds the job queue's files (#281).
+_SET_V140 = "v1.4.0"
+_QUEUE_FIRST = (
+    ShapeChange(
+        1,
+        1,
+        "The shape when the job queue was added.",
+        raises=False,
+        sample_set=_SET_V140,
+    ),
+)
+#: What sending every launch through the queue changed in files that sets already held
+#: (#285). None raises its number.
+#:
+#: A worker writes the GPUs it was given into its ``job.json`` when it starts. An older
+#: Detail reads past the key: nothing it computes depends on it.
+#:
+#: The same revision holds ``started_on``, which only the new run of a job that a restart
+#: cut off has: the folder that run's worker was started on, as a POSIX path from the
+#: experiment's folder (``executor/rundir.py::set_started_on``). It is how a cancel of the
+#: new run knows its worker's process. An older Detail reads past it too, and none runs
+#: a job again as a new run, so the number stays. It is no revision of its own: a
+#: revision is what changed between two sets. No sample build runs a job again after a
+#: restart, so the saved shape, written from a build, does not list it.
+_JOB_UNDER_THE_QUEUE = ShapeChange(
+    1,
+    3,
+    "A run's worker records the GPUs it was given in `gpus` when it starts: a list, "
+    "empty for work on the CPU. The new run of a job that a restart cut off also "
+    "records the folder its worker was started on, in `started_on`: a path from the "
+    "experiment's folder.",
+    raises=False,
+    old_meaning="no `gpus`: made before the job queue; its GPU was what "
+    "`compute.device_indices` named, null meaning GPU 0. No `started_on`: not the "
+    "new run of a job run again",
+    sample_set=_SET_V140,
+)
+#: A run of one recording is a processing run like any other, so it has a ``run.yaml``
+#: where it had none. Its ``config`` is the one-recording form of the module's settings,
+#: which names the run it reads by id where a run of several recordings names a spec.
+#: None of it is new to what Detail writes here: every Detail since the first release
+#: stores the settings ``run_processing`` was given as they came, an id in place of a
+#: spec included, and reads them back the same way. So an older Detail lists, retries
+#: and starts from such a run as it does from its own, and the number stays.
+#:
+#: The same revision holds ``upstream_runs``. A run over several recordings names what it
+#: reads by its settings, and its launch looks up each recording's own run with them. The
+#: record keeps what was found, so a run that waited in the queue, a retry and a
+#: recording that runs again after a restart read the run that was launched with (§6
+#: *What a waiting run reads is decided at its launch*). An older Detail reads past it:
+#: its retry looks the runs up again, as it does for its own runs, and each stage run's
+#: own entry names the run it read.
+_RUN_UNDER_THE_QUEUE = ShapeChange(
+    1,
+    2,
+    "A run of one recording has a run.yaml too. Its `config` names the runs it reads "
+    "by id (`detection_run_id`, `detect_run_id`, `tracking_run_id`, `keypoint_run_id`) "
+    "where a run of several recordings names a spec, and it holds `renderer_spec`. A "
+    "run whose `config` names a spec says which run each recording was launched with: "
+    "`upstream_runs`, by recording id, then by the setting that names the run.",
+    raises=False,
+    old_meaning="before the job queue only a run started over a selection of "
+    "recordings had a run.yaml; a run of one recording had none. No `upstream_runs`: "
+    "the run was made before its record kept them, or its `config` names the runs by "
+    "id",
+    sample_set=_SET_V140,
+)
+#: Every run of a recording is part of a processing run now, one of a single recording
+#: included, so its entry in ``recording.yaml`` always says which. The member itself is
+#: as old as the file, so an older Detail reads it as it always has.
+_EVERY_RUN_IN_A_RUN = ShapeChange(
+    1,
+    2,
+    "Every run entry holds `processing_run_id`, that of a run of one recording "
+    "included.",
+    raises=False,
+    old_meaning="an entry with no `processing_run_id` is a run of one recording made "
+    "before the job queue",
+    sample_set=_SET_V140,
+)
+
+
+#: A run's libraries reference says which queue its run waits in and what the run will
+#: read (#285; §6 *Two accounts on one computer*). A queue belongs to one user account,
+#: and another account of the same computer cannot read it, so it reads this instead.
+#: An older Detail reads past the three members: it compares ``python`` and
+#: ``libraries`` only, so nothing it computes changes, and the number stays. What it
+#: does not do is leave another account's waiting run alone, which no Detail did before
+#: this.
+_WAITS_IN_A_QUEUE = ShapeChange(
+    1,
+    2,
+    "A run's libraries reference says where the run waits: this computer's id "
+    "(`computer_id`), the id of the job queue the run was added to (`queue`), and "
+    "what the run will read (`reads`: its `inputs` and the `recordings` it is on).",
+    raises=False,
+    old_meaning="none of the three: written before a reference said where its run "
+    "waits; the run is read as waiting in the reader's own queue",
+    sample_set=_SET_V140,
+)
+
+
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
     """Places under an experiment."""
     return tuple(("experiment", pattern) for pattern in patterns)
@@ -341,6 +472,7 @@ _ROWS: tuple[Format, ...] = (
                 "(EXPERIMENT_FEATURES). The file's own shape is the same as at 1.",
                 raises=True,
                 old_meaning="1: no such feature is stored anywhere in the experiment",
+                sample_set=_SET_V140,
             ),
         ),
         pre_release=(
@@ -434,7 +566,13 @@ _ROWS: tuple[Format, ...] = (
         + _at("workspace", "**/*.lock", "tools/{tool}/{run}/tool.pid")
         + _at("model_cache", "**/*.lock")
         + _at("preview_cache", "**/*.lock")
-        + _at("code_copies", "code.lock"),
+        + _at("code_copies", "code.lock")
+        + _at(
+            "config_dir",
+            _QUEUE_DIR + "/scheduler.lock",
+            _QUEUE_DIR + "/start.lock",
+            _QUEUE_DIR + "/remove.lock",
+        ),
         spec="6",
     ),
     Format(
@@ -527,9 +665,81 @@ _ROWS: tuple[Format, ...] = (
         "log",
         "text",
         _x("**/worker.log", "**/coordinator.log")
-        + _at("workspace", "**/worker.log", "**/coordinator.log"),
+        + _at("workspace", "**/worker.log", "**/coordinator.log")
+        # The job queue's scheduler: its log, and the one before it.
+        + _at(
+            "config_dir", _QUEUE_DIR + "/scheduler.log", _QUEUE_DIR + "/scheduler.log.1"
+        ),
         spec="6",
         in_run_folder=True,
+    ),
+    # A new value of a member that says what the scheduler must do (`executor/scheduler.py`,
+    # `_ENTRY_KINDS` and the lists after it) raises this number: an older scheduler is kept
+    # off the file by nothing else.
+    Format(
+        "queue_file",
+        "this computer's job queue",
+        "queue",
+        "json",
+        _at("config_dir", _QUEUE_DIR + "/queue.json", _QUEUE_DIR + "/queue.prev.json"),
+        writer="detail.executor.scheduler:write_queue_file",
+        readers=("detail.storage.queue_store:read_queue",),
+        spec="6",
+        rewritten=True,
+        open={"": _QUEUE_OPEN, ".*": _QUEUE_OPEN},
+        shapes=_QUEUE_FIRST,
+    ),
+    Format(
+        "queue_request",
+        "a request to this computer's job queue",
+        "queue request",
+        "json",
+        _at("config_dir", _QUEUE_DIR + "/requests/{name}.json"),
+        writer="detail.storage.queue_store:send_request",
+        readers=("detail.storage.queue_store:read_request",),
+        spec="6",
+        open={"": _QUEUE_OPEN, ".*": _QUEUE_OPEN},
+        shapes=_QUEUE_FIRST,
+    ),
+    Format(
+        "queue_env",
+        "the environment a queued run was launched from",
+        "environment file",
+        "json",
+        _at("config_dir", _QUEUE_DIR + "/env/{entry}.json"),
+        writer="detail.storage.queue_store:write_launch_env",
+        readers=("detail.storage.queue_store:read_launch_env",),
+        spec="6",
+        open={
+            "": _QUEUE_OPEN,
+            ".*": "the names of the variables are the user's own",
+        },
+        # It is a user's own environment (private paths and names), so no sample set
+        # holds one: the change names no set.
+        shapes=(
+            ShapeChange(1, 1, "The shape when the job queue was added.", raises=False),
+        ),
+    ),
+    Format(
+        "queue_id",
+        "the id of this computer's job queue",
+        "queue id",
+        "yaml",
+        _at("config_dir", _QUEUE_DIR + "/queue_id.yaml"),
+        writer="detail.storage.queue_store:queue_id",
+        readers=("detail.storage.queue_store:queue_id",),
+        spec="6",
+        # Made once with the queue's folder and never rewritten. A random token, and no
+        # name of a person or an account.
+        shapes=_QUEUE_FIRST,
+    ),
+    Format(
+        "queue_set_aside",
+        "a job queue file that could not be read, set aside",
+        "file",
+        "external",
+        _at("config_dir", _QUEUE_DIR + "/queue.unreadable-*.json"),
+        spec="6",
     ),
     Format(
         "example_set",
@@ -567,7 +777,7 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         open={"streams[].metadata": "an importer's own"},
         entry_lists=_RECORDING_ENTRY_LISTS,
-        shapes=_FIRST,
+        shapes=(*_FIRST, _EVERY_RUN_IN_A_RUN),
         pre_release=(
             _old(
                 _DOWNSAMPLED,
@@ -671,6 +881,7 @@ _ROWS: tuple[Format, ...] = (
                 "recorded",
                 sample_set=_SET_V111,
             ),
+            _JOB_UNDER_THE_QUEUE,
         ),
         pre_release=(
             _old(_DOWNSAMPLED, _C("job", "set", "downsampling_run_id")),
@@ -729,9 +940,14 @@ _ROWS: tuple[Format, ...] = (
         spec="6",
         in_run_folder=True,
         open={"libraries": "the names of installed packages"},
-        # The queue entry the reference belongs to; null in everything written today.
-        column_types={"entry": "null|str"},
-        shapes=_CODE_FIRST,
+        column_types={
+            # The queue entry the reference belongs to; null for a run no entry names.
+            "entry": "null|str",
+            # What the run reads: a run on a recording, or something of the experiment
+            # as a whole (a model, a dataset, an example set), which names none.
+            "reads.inputs[].recording_id": "null|str",
+        },
+        shapes=_CODE_FIRST + (_WAITS_IN_A_QUEUE,),
     ),
     Format(
         "run_machine",
@@ -1037,8 +1253,11 @@ _ROWS: tuple[Format, ...] = (
         spec="15",
         rewritten=True,
         in_run_folder=True,
-        open={"per_recording": "keyed by recording id"},
-        shapes=_FIRST,
+        open={
+            "per_recording": "keyed by recording id",
+            "upstream_runs": "keyed by recording id",
+        },
+        shapes=(*_FIRST, _RUN_UNDER_THE_QUEUE),
     ),
     Format(
         "run_progress",
@@ -1714,16 +1933,24 @@ _ROWS: tuple[Format, ...] = (
 
 FORMATS: dict[str, Format] = {row.name: row for row in _ROWS}
 
+#: A single job's record, and a distill run's: `pending` at the add to the job queue,
+#: `running` when its worker (a distill's first stage) starts, the outcome after.
 _STATUS = "status adopted by a reconcile"
 
 #: Every file Detail writes into a run folder after the run's own outputs.
 MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
     MayWrite("notes.md", "any", "the user's note"),
+    # The job queue (DESIGN_PLAN.md section 6, *The job queue*, *Stored formats*): a run
+    # waits `pending` from its add; its worker writes its own `pid` and the `gpus` it was
+    # given when it starts; reconcile fails a `pending` run no queue lists; and a run's
+    # coordinator, started again after a restart, settles each recording that was cut
+    # off, which resets the recording's entry as a retry does.
     MayWrite(
         "job.json",
         "keys",
-        "status adopted by a reconcile, a stop or a cancel",
-        ("status", "error", "progress", "pid"),
+        "status adopted by a reconcile, a stop or a cancel; a worker's own pid and the"
+        " GPUs it was given, written at its start",
+        ("status", "error", "progress", "pid", "gpus"),
     ),
     MayWrite(
         "run.yaml",
@@ -1735,8 +1962,10 @@ MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
         "run.yaml",
         "at start: keys",
         "a retry or a resume sets the status back and resets each rerun"
-        " recording's entry",
-        ("status", "per_recording.*"),
+        " recording's entry; so does a run's coordinator, started again after a"
+        " restart, for each recording the restart cut off; a retry of a record that"
+        " does not say which runs it reads adds them",
+        ("status", "per_recording.*", "upstream_runs"),
     ),
     MayWrite(
         "libraries.yaml",
@@ -1772,6 +2001,8 @@ MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
     MayWrite(".ids.lock", "any", "a lock"),
     MayWrite("cancel", "any", "a request to cancel"),
     MayWrite("stop", "any", "a request to stop"),
+    # Written by the run's coordinator once it holds its experiment, and removed when
+    # the run is queued again.
     MayWrite("coordinator.pid", "any", "live process state"),
     MayWrite("tool.pid", "any", "live process state"),
     MayWrite("progress.json", "any", "live progress"),

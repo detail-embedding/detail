@@ -25,6 +25,7 @@ from detail.api.experiment import Experiment
 from detail.storage import experiment_lock as el
 from detail.storage import export as export_store
 from tests.file_handles import delete_refused_for
+from tests.module_clock import patch_module_time
 
 HERE = "aaaaaaaaaaaa"
 OTHER = "bbbbbbbbbbbb"
@@ -39,6 +40,7 @@ def _one_computer(monkeypatch):
     yield
     with el._state_lock:
         el._holds.clear()
+    el._moved_seen.clear()
     el.set_process_kind("script")
     el.on_hold_lost(None)
 
@@ -288,6 +290,107 @@ def test_a_renamed_lock_left_by_a_taker_that_died_is_cleared(exp, monkeypatch):
     assert not moved.exists()
 
 
+# --- a caller that must not stand still: hold(wait=False) -------------------- #
+# The job queue's scheduler asks at every tick, and a tick that waits answers nobody:
+# five seconds for each experiment whose lock file was empty, at every tick. For such a
+# caller its own next call is the second look, so nothing is read again inside one.
+def _own_clock(monkeypatch) -> tuple[list[float], list[float]]:
+    """The module's own clock, which only the test moves, and every sleep it asks for."""
+    now, slept = [50.0], []
+    patch_module_time(monkeypatch, el, monotonic=lambda: now[0], sleep=slept.append)
+    return now, slept
+
+
+def test_a_hold_that_does_not_wait_refuses_an_empty_lock_file_at_once(exp, monkeypatch):
+    el.lock_dir(exp).mkdir()
+    el._lock_path(exp).write_bytes(b"")
+    _now, slept = _own_clock(monkeypatch)
+    with pytest.raises(
+        el.ExperimentInUseError, match="being opened on another computer"
+    ) as refused:
+        el.hold(exp, wait=False)
+    assert slept == [] and refused.value.holder.state == "unreadable"
+    assert el._lock_path(exp).read_bytes() == b""
+    # The next call is the second look: the file has its bytes by then, or is gone.
+    el._lock_path(exp).unlink()
+    el.hold(exp, wait=False)
+    assert _lock(exp)["computer_id"] == HERE and el.held_here(exp) and slept == []
+
+
+def test_a_hold_that_does_not_wait_counts_the_wait_for_a_renamed_lock_over_its_calls(
+    exp, monkeypatch
+):
+    """A renamed lock is a take-over between its steps, and not a free experiment, for
+    this caller too. Left by a taker that died, it is cleared once this caller has met
+    it for as long as a waiting call waits, and the experiment is taken in that call."""
+    el.lock_dir(exp).mkdir()
+    moved = el.lock_dir(exp) / "lock.yaml.old-1a2b3c4d"
+    moved.write_text("schema_version: 1\ncomputer_id: x\ntoken: t\n", encoding="utf-8")
+    now, slept = _own_clock(monkeypatch)
+    for later in (0.0, el.UNREADABLE_WAIT_S - 0.1):
+        now[0] = 50.0 + later
+        with pytest.raises(el.ExperimentInUseError, match="being opened") as refused:
+            el.hold(exp, wait=False)
+        assert refused.value.holder is None and moved.exists()
+        assert not el._lock_path(exp).exists()
+    now[0] = 50.0 + el.UNREADABLE_WAIT_S
+    el.hold(exp, wait=False)
+    assert _lock(exp)["computer_id"] == HERE and not moved.exists()
+    assert slept == [] and el._moved_seen == {}
+
+
+def test_a_renamed_lock_that_cannot_be_deleted_is_refused_and_not_asked_about_for_ever(
+    exp, monkeypatch
+):
+    """The delete of a dead taker's file can fail (a program has it open). A caller
+    that does not wait is refused once more, and the count starts again: it never
+    stands in the call trying."""
+    el.lock_dir(exp).mkdir()
+    moved = el.lock_dir(exp) / "lock.yaml.old-1a2b3c4d"
+    moved.write_text("schema_version: 1\ncomputer_id: x\ntoken: t\n", encoding="utf-8")
+    now, slept = _own_clock(monkeypatch)
+    with pytest.raises(el.ExperimentInUseError, match="being opened"):
+        el.hold(exp, wait=False)
+    now[0] += el.UNREADABLE_WAIT_S
+
+    def refused(path):
+        raise PermissionError(13, "in use", str(path))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(el.atomic, "unlink", refused)
+        with pytest.raises(el.ExperimentInUseError, match="being opened"):
+            el.hold(exp, wait=False)
+    assert moved.exists() and slept == [] and list(el._moved_seen) == [moved]
+    assert el._moved_seen[moved] == now[0]  # counted again from that call
+    now[0] += el.UNREADABLE_WAIT_S
+    el.hold(exp, wait=False)
+    assert _lock(exp)["computer_id"] == HERE and not moved.exists()
+
+
+def test_a_renamed_lock_whose_take_over_was_finished_is_forgotten(exp, monkeypatch):
+    """Else a later take-over's renamed file of the same name would be cleared at
+    once, as one met long ago."""
+    el.lock_dir(exp).mkdir()
+    moved = el.lock_dir(exp) / "lock.yaml.old-1a2b3c4d"
+    moved.write_text("schema_version: 1\ncomputer_id: x\ntoken: t\n", encoding="utf-8")
+    now, _slept = _own_clock(monkeypatch)
+    with pytest.raises(el.ExperimentInUseError, match="being opened"):
+        el.hold(exp, wait=False)
+    assert list(el._moved_seen) == [moved]
+    el._create_lock(exp, OTHER, "other-pc")  # the take-over's last two steps
+    moved.unlink()
+    now[0] += 3600
+    with pytest.raises(el.ExperimentInUseError, match="in use on other-pc"):
+        el.hold(exp, wait=False)
+    assert el._moved_seen == {}
+
+
+def test_a_forced_take_over_cannot_be_asked_not_to_wait(exp):
+    with pytest.raises(ValueError, match="cannot be asked with wait=False"):
+        el.hold(exp, take_over=True, force=True, wait=False)
+    assert not el.lock_dir(exp).exists()
+
+
 # --- the two ways of judging age -------------------------------------------- #
 def test_a_reader_judges_by_its_own_clock_with_the_margin(exp):
     limit = el.LOCK_STALE_AFTER_S + el.LOCK_CLOCK_MARGIN_S
@@ -484,6 +587,57 @@ def test_the_keeper_refreshes_prunes_and_clears_a_release(exp):
     assert _lock(exp)["released"] is False
 
 
+def test_a_refresh_of_a_hold_that_was_let_go_of_writes_nothing(exp):
+    """The keeper lists the holds, then refreshes each. A hold let go of in between was
+    refreshed all the same: its holder file was put back and the lock marked held again,
+    so the experiment read as in use for as long as the process lived. The job queue's
+    scheduler lets go of an experiment whenever its last run ends, and lives on: under
+    load, 11 of 30 runs of a file of the queue's combination test ended with a lock that
+    said it was held, by nobody."""
+    el.hold(exp)
+    with el._state_lock:
+        listed = el._holds[el._key(exp)]  # what a pass of the keeper was handed
+    el.release(exp)
+    own = el._holder_path(exp, HERE, os.getpid())
+    assert not own.exists() and _lock(exp)["released"] is True
+
+    el.LockKeeper._refresh(el._key(exp), listed)
+
+    assert not own.exists(), "the holder file of a hold that was let go of came back"
+    assert _lock(exp)["released"] is True
+
+
+def test_a_hold_that_was_let_go_of_is_not_taken_again_when_the_lock_folder_is_gone(exp):
+    """The same class: a refresh that finds the lock folder removed takes the
+    experiment again. For a hold this process let go of since the pass listed it, that
+    took an experiment nobody had asked for, until the process exited."""
+    el.hold(exp)
+    with el._state_lock:
+        listed = el._holds[el._key(exp)]
+    el.release(exp)
+    shutil.rmtree(el.lock_dir(exp))
+
+    el.LockKeeper._refresh(el._key(exp), listed)
+
+    assert not el.lock_dir(exp).exists(), "the experiment was taken again"
+    with el._state_lock:
+        assert el._key(exp) not in el._holds
+
+
+def test_a_hold_whose_lock_folder_is_gone_is_taken_again(exp):
+    """The case the branch is for still holds: held, and the lock folder removed."""
+    el.hold(exp)
+    with el._state_lock:
+        listed = el._holds[el._key(exp)]
+    shutil.rmtree(el.lock_dir(exp))
+
+    el.LockKeeper._refresh(el._key(exp), listed)
+
+    assert el.held_here(exp)
+    with el._state_lock:
+        assert el._holds[el._key(exp)] is not listed
+
+
 def test_the_keeper_lets_go_of_an_experiment_whose_folder_is_gone(exp):
     el.hold(exp)
     shutil.rmtree(exp)
@@ -491,6 +645,45 @@ def test_the_keeper_lets_go_of_an_experiment_whose_folder_is_gone(exp):
     assert not el.held_here(exp)
     with el._state_lock:
         assert el._key(exp) not in el._holds
+
+
+@pytest.mark.parametrize("drive_answers", [True, False])
+def test_no_error_of_a_refresh_ends_the_keeper_or_drops_the_hold(
+    exp, tmp_path, monkeypatch, drive_answers
+):
+    """The keeper is one thread for the whole process. It caught two kinds of error, so any
+    other ended it, and so did a drive that did not answer when the handler asked whether the
+    experiment is still there. From then on nothing was refreshed, and once the hold was old
+    enough another computer could take an experiment that was still in use."""
+    other = tmp_path / "other"
+    other.mkdir()
+    el.hold(exp)
+    el.hold(other)
+    own = el._holder_path(other, HERE, os.getpid())
+    _age(own, 500)
+    real_refresh, real_dir = el.LockKeeper._refresh, el.lock_dir
+
+    class _NoAnswer:
+        def exists(self):
+            raise OSError(59, "An unexpected network error occurred")
+
+    def refresh(experiment_dir, hold_):
+        if experiment_dir == el._key(exp):
+            raise RuntimeError("something nobody expected")
+        real_refresh(experiment_dir, hold_)
+
+    def lock_dir(experiment_dir):
+        if experiment_dir == el._key(exp) and not drive_answers:
+            return _NoAnswer()
+        return real_dir(experiment_dir)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(el.LockKeeper, "_refresh", staticmethod(refresh))
+        patched.setattr(el, "lock_dir", lock_dir)
+        el.LockKeeper.refresh_all()  # must not raise
+
+    assert el.held_here(exp)
+    assert time.time() - own.stat().st_mtime < 60, "the other hold was not refreshed"
 
 
 # --- a hold that is lost ----------------------------------------------------- #
@@ -678,3 +871,69 @@ def test_the_export_packs_no_lock_folder_and_an_import_places_none(
     dest = export_store.import_experiment(older, workspace)
     assert (dest / "config.yaml").is_file()
     assert not el.lock_dir(dest).exists()
+
+
+# --------------------------------------------------------------------------- #
+# a hold taken for one piece of work
+# --------------------------------------------------------------------------- #
+def test_a_hold_taken_for_one_piece_of_work_is_not_let_go_of_under_a_later_asker(exp):
+    """**The class: a resource with one owner slot, lent out by "was it held before I
+    came?".** The app cancels a run of an experiment it does not have open: it opens the
+    experiment for the cancel, and lets go of it afterwards because it did not have it
+    before. A hold is one for each folder for the whole process and is not counted, so
+    when the user opens that same experiment in the app while the cancel still runs
+    (it can take seconds), the app's ``hold`` finds the cancel's hold and takes none.
+    The cancel's plain ``release`` then let go of the experiment the app showed as
+    open: another computer could take it over while the app wrote in it.
+
+    ``release_unless_asked_again`` is the borrower's way to let go: it does nothing
+    when anything in this process asked for the experiment since it was taken, in one
+    step with the check. The later asker's own ``release`` still lets go."""
+    el.hold(exp)  # the cancel's
+    el.hold(exp)  # the app opens the experiment meanwhile: it finds the hold
+
+    assert el.release_unless_asked_again(exp) is False
+    assert el.held_here(exp)
+
+    el.release(exp)  # the app closes it: a hold is not counted, one close lets go
+    assert not el.held_here(exp)
+
+
+def test_a_hold_taken_for_one_piece_of_work_is_let_go_of_when_nobody_else_asked(exp):
+    el.hold(exp)
+    assert el.release_unless_asked_again(exp) is True
+    assert not el.held_here(exp)
+    assert el.read_holder(exp).released  # the clean stop was written
+
+    # And of what is not held, nothing: as ``release``.
+    assert el.release_unless_asked_again(exp) is True
+
+    # A hold taken again starts with nobody else having asked.
+    el.hold(exp)
+    assert el.release_unless_asked_again(exp) is True
+
+
+def test_a_hold_let_go_of_during_a_later_askers_look_is_taken_anew(exp, monkeypatch):
+    """The later asker's ``hold`` looks at the hold it found (a read of ``lock.yaml``)
+    before it counts itself on it. The borrower can let go in that moment: it still
+    sees nobody else. The asker must then take the experiment anew. It used to return
+    as if it held it: the app showed an experiment open that nothing held, the very
+    thing ``release_unless_asked_again`` is for. No threads here: the borrower's letting
+    go is made to happen inside the asker's look."""
+    el.hold(exp)  # the borrower's
+    look = el._check_hold
+    let_go = []
+
+    def look_while_the_borrower_lets_go(experiment_dir, hold_, cid):
+        answer = look(experiment_dir, hold_, cid)
+        if not let_go:
+            let_go.append(el.release_unless_asked_again(experiment_dir))
+        return answer
+
+    monkeypatch.setattr(el, "_check_hold", look_while_the_borrower_lets_go)
+
+    el.hold(exp)  # the app opens the experiment
+
+    assert let_go == [True]  # the borrower did let go, in that moment
+    assert el.held_here(exp)
+    assert not el.read_holder(exp).released

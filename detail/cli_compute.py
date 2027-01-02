@@ -8,6 +8,13 @@ defaulted to ``cpu`` while the API and the app took the fastest, so the same run
 slower from a terminal, and three other commands each spelled "best available" in their own
 words — two of them wrongly ("CUDA if available, else CPU" on a Mac that has MPS).
 
+**The help and the defaults are ``ComputeChoice``'s** (``configs/compute.py``, the one model
+of the compute choice; ``DESIGN_PLAN.md`` §6 *The compute choice*). ``--backend`` is its
+``backend`` and ``--device`` its ``gpus``: each option's help is the field's, and a target is
+built by the model's own ``to_target``. So ``--backend cuda`` with no ``--device`` means any
+free GPU, the model's default, where it meant GPU 0 before the job queue: the queue gives the
+run a GPU that is free when it starts.
+
 **A device number needs CUDA.** ``--device`` names a CUDA device, so with no ``--backend`` it
 is refused rather than read as ``--backend cuda``: a refusal saying what to add is clearer than
 guessing, and before this ``--device`` alone was dropped without a word on three commands.
@@ -19,19 +26,34 @@ the command tree and fails on a backend or device option that is not.
 from collections.abc import Callable
 
 import click
+import pydantic
 
+from detail.configs.compute import ComputeChoice
 from detail.core.dataclasses import ComputeTarget
 
+_FIELDS = ComputeChoice.model_fields
+
+#: The backends ``--backend`` takes: the ones ``ComputeChoice.backend`` does.
 BACKENDS = ("cpu", "cuda", "mps")
 
-#: What every ``--backend`` says about leaving it out.
-LEFT_OUT = (
-    "Left out: the fastest this machine has that the model runs on (CUDA, then MPS, then "
-    "CPU)."
-)
+
+def backend_help(subject: str = "") -> str:
+    """``--backend``'s help: ``ComputeChoice.backend``'s, after ``subject`` when a command
+    has a second step that runs somewhere of its own (``"Training backend"``)."""
+    said = _FIELDS["backend"].description
+    return f"{subject}. {said}" if subject else said
 
 
-def backend_options(prefix: str = "", subject: str = "Compute backend") -> Callable:
+def device_help(prefix: str = "") -> str:
+    """``--device``'s help: ``ComputeChoice.gpus``'s, then how the option spells a list
+    and what it needs."""
+    return (
+        f"{_FIELDS['gpus'].description} One GPU number each time the option is given "
+        f"(repeatable; needs --{prefix}backend cuda). Left out: any free GPU."
+    )
+
+
+def backend_options(prefix: str = "", subject: str = "") -> Callable:
     """``--<prefix>backend`` and ``--<prefix>device``, as one decorator.
 
     ``prefix`` names a second step that runs somewhere of its own (``"label-"``,
@@ -46,15 +68,14 @@ def backend_options(prefix: str = "", subject: str = "Compute backend") -> Calla
             f"{name}devices",
             multiple=True,
             type=int,
-            help=f"CUDA device index (repeatable; needs --{prefix}backend cuda). "
-            "Left out: GPU 0 alone.",
+            help=device_help(prefix),
         )(command)
         return click.option(
             f"--{prefix}backend",
             f"{name}backend",
             type=click.Choice(BACKENDS),
-            default=None,
-            help=f"{subject}. {LEFT_OUT}",
+            default=_FIELDS["backend"].default,
+            help=backend_help(subject),
         )(command)
 
     return decorate
@@ -65,8 +86,12 @@ def compute_target(
 ) -> ComputeTarget | None:
     """The target the options name, or ``None`` for the stage to choose.
 
+    A backend with no device is ``ComputeChoice``'s default for its GPUs: on cuda, any
+    free GPU. Device numbers are the GPUs the run may use.
+
     Raises:
-        click.UsageError: A device number without ``--<prefix>backend cuda``.
+        click.UsageError: A device number without ``--<prefix>backend cuda``, or device
+            numbers ``ComputeChoice`` refuses (a negative one, one given twice).
     """
     if devices and backend != "cuda":
         given = f"--{prefix}backend {backend}" if backend else f"no --{prefix}backend"
@@ -76,9 +101,14 @@ def compute_target(
         )
     if backend is None:
         return None
-    return ComputeTarget(
-        backend=backend,
-        device_indices=list(devices) if devices else None,
-        cloud_provider=None,
-        cloud_instance=None,
-    )
+    chosen = {"gpus": list(devices)} if devices else {}
+    try:
+        choice = ComputeChoice(backend=backend, **chosen)
+    except pydantic.ValidationError as refused:
+        # The model's own sentence about the numbers. Its other answer, that the value
+        # is not the word "any", is about a form the option cannot spell.
+        errors = refused.errors()
+        about = next((e for e in errors if e["type"] != "literal_error"), errors[0])
+        said = about["msg"].removeprefix("Value error, ")
+        raise click.UsageError(f"--{prefix}device: {said}") from refused
+    return choice.to_target([backend])

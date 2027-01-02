@@ -612,6 +612,7 @@ def _label(job: KeypointDatasetJob, run_dir: Path, progress_cb, stop_event) -> N
     teacher = None
     if by_model:
         teacher = _ModelTeacher(job, experiment_root, sources, emit)
+        teacher.load()
     # The phase boundary is always shown (§6): past the throttle, before the first frame.
     _progress(force=True)
     for cand in sorted(
@@ -675,11 +676,12 @@ def _label(job: KeypointDatasetJob, run_dir: Path, progress_cb, stop_event) -> N
 
 class _ModelTeacher:
     """The patch method as a teacher: built once from the job's own copy of the example set,
-    loaded on the job's compute target, then fed the sampled frames in batches. Each frame is
-    given as the detect stage gives it (§26 revision 2026-10-21): every **detection** on it
-    (its box, and its mask for a method that reads masks), or nothing for a whole-frame
-    method. The instances it places are then given to the frame's tracked subjects by §26
-    *Assignment*'s function (:func:`_assign`), as a detect-run teacher's stored ones are.
+    loaded on the job's compute target (:meth:`load`), then fed the sampled frames in
+    batches. Each frame is given as the detect stage gives it (§26 revision 2026-10-21):
+    every **detection** on it (its box, and its mask for a method that reads masks), or
+    nothing for a whole-frame method. The instances it places are then given to the
+    frame's tracked subjects by §26 *Assignment*'s function (:func:`_assign`), as a
+    detect-run teacher's stored ones are.
     """
 
     def __init__(self, job: KeypointDatasetJob, experiment_root, sources, emit) -> None:
@@ -705,13 +707,18 @@ class _ModelTeacher:
             teacher["skeleton"],
         )
         self.device = resolve_device(job.compute, self._model.supported_backends)
-        self._model.load(self.device)
         self._per_detection = bool(getattr(type(self._model), "per_detection", True))
         self._needs_mask = self._per_detection and bool(
             getattr(self._model, "needs_mask", False)
         )
         self._batch_size = int(KeypointDetectConfig.model_fields["batch_size"].default)
         self._pending: list[tuple[dict, np.ndarray]] = []
+
+    def load(self) -> None:
+        """Load the method on :attr:`device`. Its own step, after the device is known,
+        so a caller can say where the model is before the call that may run out of
+        memory there (the keypoint test, ``pipeline/keypoint_preview.py``)."""
+        self._model.load(self.device)
 
     def add(self, cand: dict, frame_bgr: np.ndarray):
         self._pending.append((cand, frame_bgr))

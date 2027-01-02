@@ -15,6 +15,14 @@ added or removed file must match an entry of the list. The GUI half is
 
 The cases over a small folder show the comparison itself can fail, one per kind of entry.
 No test here builds samples or starts an executor run: the exports run in process.
+
+**The exports are done in shares.** They are the long step: 84 of them for a set, a
+minute of the 72 seconds one set took alone, and one test did them all. In a full run,
+beside 31 other workers, that test took 111 of the 120 seconds a test is given, and any
+change that added parallel work pushed it over (it failed in 10 of 313 runs on one
+computer, and in every run once the job queue's tests had landed). Each set is now used
+in ``EXPORT_SHARES`` tests, each doing everything else and its share of the exports, with
+the same comparison. Together the shares are every export, once.
 """
 
 from __future__ import annotations
@@ -29,20 +37,43 @@ from tests.stored_samples import reading
 
 SETS = place.set_names()
 
+#: How many tests share one set's exports. Three keeps each near 25 seconds alone.
+EXPORT_SHARES = 3
 
+
+@pytest.mark.parametrize("share", range(EXPORT_SHARES))
 @pytest.mark.parametrize("set_name", SETS)
-def test_using_the_app_rewrites_no_result(set_name, tmp_path):
+def test_using_the_app_rewrites_no_result(set_name, share, tmp_path):
     root = place.place_set(set_name, tmp_path / "set")
     before = may_write.snapshot(root)
     assert before, "the set holds no run folder"
 
     with reading.machine_at(root):
-        done = reading.use_without_editing(root, tmp_path / "exports")
+        done = reading.use_without_editing(
+            root, tmp_path / "exports", share=(share, EXPORT_SHARES)
+        )
 
     assert done["exports"]["refused"] == {}, "an export refused a stored sample"
-    assert len(done["exports"]["exported"]) > 20, done["exports"]
+    # More than 20 for a set, as before the exports were shared out.
+    assert len(done["exports"]["exported"]) > 20 // EXPORT_SHARES, done["exports"]
     found = may_write.rewrites(before, may_write.snapshot(root), root)
     assert found == [], "using the app changed result files:\n" + "\n".join(found)
+
+
+def test_the_shares_are_every_export_once():
+    """A share that skipped an export, or two that did the same one, would leave an
+    export unused with every test green."""
+    for count in (0, 1, 2, 83, 84, 85):
+        taken = [
+            [i for i in range(count) if reading.in_share(i, (k, EXPORT_SHARES))]
+            for k in range(EXPORT_SHARES)
+        ]
+        assert sorted(i for part in taken for i in part) == list(range(count))
+        sizes = [len(part) for part in taken]
+        assert max(sizes) - min(sizes) <= 1, sizes
+    assert [i for i in range(5) if reading.in_share(i, None)] == [0, 1, 2, 3, 4]
+    with pytest.raises(ValueError, match="share 3 of 3"):
+        reading.in_share(0, (3, EXPORT_SHARES))
 
 
 @pytest.mark.parametrize("set_name", SETS)

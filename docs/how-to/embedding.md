@@ -33,7 +33,8 @@ tracking.
 
 Leave **Model** at **dinov3_vit** and **Size / variant** at **vit_large**: they are already
 chosen. On a keypoint track run's page, **Run embedding →** opens this dialog with that run
-already chosen. The run uses your computer's GPU.
+already chosen. The run uses your computer's GPU, and waits its turn for it when another run
+has it ([Manage the queue](detect-and-track.md#manage-the-queue)).
 
 **Check:** the run's page opens, and when it is complete it shows a **PCA** cloud of the
 embedded frames. [The embedding run's page](#the-embedding-runs-page) says what to look for.
@@ -96,7 +97,7 @@ so the head points right; **Full frame** cannot be turned, because it is not cut
 | 16 | **Use every** | Embed every tracked frame (1), or fewer. Every frame is best for the behavior scan. |
 | 17 | **Preview input images** | Shows the images the model will see, frame by frame, to check the cut-out and the turning before running. |
 | 18 | **Advanced Settings** | Opens the settings below. |
-| 19 | **Run** | Starts the run. |
+| 19 | **Run** | Adds the run to the queue, where it starts in its turn. Grayed out until a recording is ticked and the form is complete: point at it to see what is missing. |
 | 20 | **Cancel** | Closes the dialog without starting anything. |
 | 21 | **?** | A short explanation of the setting beside it. |
 
@@ -104,7 +105,7 @@ so the head points right; **Full frame** cannot be turned, because it is not cut
 
 Click **▶ Advanced Settings** to see the rest. You can leave them as they are.
 
-![The embedding dialog with Advanced Settings open: read-out pooler, input size the model's default, canvas scope per recording, fill heading gaps up to 0.5, mirror hold, facing-camera ratio 0.5, batch size 32, and where it runs. Numbered markers sit on every setting.](../assets/user-guides/single-animal/embedding/launch-embedding-advanced.png)
+![The embedding dialog's Advanced Settings: read-out pooler, input size the model's default, canvas scope per recording, fill heading gaps up to 0.5, mirror hold grayed out, facing-camera ratio 0.5, batch size 32, backend cuda, and GPUs on Any free GPU with a tick box for each of the computer's two GPUs. Numbered markers sit on every setting.](../assets/user-guides/single-animal/embedding/launch-embedding-advanced.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -116,7 +117,7 @@ Click **▶ Advanced Settings** to see the rest. You can leave them as they are.
 | 6 | **Facing-camera ratio** | When the head-to-tail line is shorter than this share of its usual length, the heading counts as unknown. From above, that happens when the animal rears. |
 | 7 | **Batch size** | How many images the model looks at at once. 32 fits an 8 GB GPU; it only changes the speed. |
 | 8 | **Backend** | Where it runs: **cuda** on your computer's GPU. |
-| 9 | **CUDA device** | Which GPU, on a computer with more than one. |
+| 9 | **GPUs** | Which GPUs the run may use. **Any free GPU**, where it starts, takes whichever is free. On a computer with more than one, tick the ones this run may use. |
 
 Every setting is listed with its range in [Module settings: Embedding](../modules/embedding.md).
 

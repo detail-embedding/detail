@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import errno
 import json
 import os
 import pathlib
@@ -136,6 +137,11 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "api/checks.py": (1, "a probe subprocess's output line, not a file"),
     "api/export_targets.py": (1, "a COCO JSON export: another program's format"),
     "configs/baselines.py": (1, "the baselines shipped inside the package"),
+    "core/gpu_state.py": (
+        1,
+        "the GPU reading a test gives through DETAIL_GPU_STATE_FILE: a test's input, "
+        "never a stored record and never written by Detail, so it has no format number",
+    ),
     "storage/datasets.py": (1, "Ultralytics' data.yaml: its format, its reader"),
     "trainers/ultralytics_yolo.py": (
         4,
@@ -733,3 +739,65 @@ def test_an_exclusive_create_of_a_value_that_is_not_plain_data_leaves_no_file(tm
 def test_an_exclusive_create_is_for_yaml_records_only(tmp_path):
     with pytest.raises(ValueError, match="not a YAML record"):
         records.create_record_exclusive(tmp_path / "a.csv", "recordings_table", {})
+
+
+# --- the whole create (the job queue's queue_id.yaml, DESIGN_PLAN.md §6) ---------------- #
+def test_a_whole_create_writes_the_number_first_and_only_once(tmp_path):
+    path = tmp_path / "queue_id.yaml"
+    storage_records.create_record_whole(path, "queue_id", {"id": "a" * 16})
+    assert path.read_text(encoding="utf-8-sig").splitlines() == [
+        "schema_version: 1",
+        "id: " + "a" * 16,
+    ]
+    with pytest.raises(FileExistsError):
+        storage_records.create_record_whole(path, "queue_id", {"id": "b" * 16})
+    assert records.read_record(path, "queue_id")["id"] == "a" * 16
+    assert [entry.name for entry in tmp_path.iterdir()] == ["queue_id.yaml"]
+
+
+def test_a_whole_create_that_stops_before_its_end_leaves_no_file(tmp_path, monkeypatch):
+    """The class: a file made and then written. A process that stopped between the two
+    left an empty ``queue_id.yaml``, which no later create replaced, and every launch of
+    that account then failed until the user deleted it by hand. Here the name appears
+    only with the text in it: stopped at the last step before, there is no file."""
+    path = tmp_path / "queue_id.yaml"
+
+    def stop(staged, name):
+        assert pathlib.Path(name) == path and not path.exists()
+        assert (
+            b"id: " in pathlib.Path(staged).read_bytes()
+        ), "the name is given to a written file"
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(records.os, "link", stop)
+    with pytest.raises(KeyboardInterrupt):
+        records.create_record_whole(path, "queue_id", {"id": "a" * 16})
+    assert list(tmp_path.iterdir()) == []
+
+    monkeypatch.undo()
+    records.create_record_whole(path, "queue_id", {"id": "c" * 16})
+    assert records.read_record(path, "queue_id")["id"] == "c" * 16
+
+
+def test_a_whole_create_where_there_are_no_hard_links_is_the_exclusive_create(
+    tmp_path, monkeypatch
+):
+    def no_links(staged, name):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(records.os, "link", no_links)
+    path = tmp_path / "queue_id.yaml"
+    records.create_record_whole(path, "queue_id", {"id": "a" * 16})
+    assert records.read_record(path, "queue_id")["id"] == "a" * 16
+    with pytest.raises(FileExistsError):
+        records.create_record_whole(path, "queue_id", {"id": "b" * 16})
+    assert records.read_record(path, "queue_id")["id"] == "a" * 16
+    assert [entry.name for entry in tmp_path.iterdir()] == ["queue_id.yaml"]
+
+
+def test_a_whole_create_is_for_yaml_records_only(tmp_path):
+    with pytest.raises(ValueError, match="not a YAML record"):
+        records.create_record_whole(tmp_path / "a.csv", "recordings_table", {})
+    with pytest.raises(yaml.representer.RepresenterError):
+        records.create_record_whole(tmp_path / "q.yaml", "queue_id", {"id": object()})
+    assert list(tmp_path.iterdir()) == []

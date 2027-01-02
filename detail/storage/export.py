@@ -41,6 +41,7 @@ from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
 from detail.storage import integrity
 from detail.storage import records
+from detail.storage import removal
 from detail.storage import video_roots
 from detail.storage.user_yaml import parse_user_yaml
 
@@ -317,6 +318,9 @@ def _included_sizes(
     when it is excluded. A symlinked directory is not descended into and a symlinked file is
     packed, which is what ``rglob`` did (Python 3.12 walks with ``follow_symlinks=False``).
 
+    An item being deleted, moved aside until its delete is over, is not packed
+    (``storage/removal.py``).
+
     ``on_found(n)`` is called with the running count, because on a large experiment the walk is
     itself a wait, and it is the one phase whose total cannot be known in advance.
 
@@ -345,7 +349,7 @@ def _included_sizes(
             for entry in entries:
                 path = Path(entry.path)
                 if entry.is_dir(follow_symlinks=False):
-                    if path in skipped_dirs:
+                    if path in skipped_dirs or removal.is_moved_aside(entry.name):
                         continue
                     pending.append(path)
                     continue
@@ -761,6 +765,10 @@ def export_experiment(
                     _refuse_if_changed(rel, hashed[rel], _signature(handle))
                     # From the open handle, so the header's size is the one just compared.
                     member = tar.gettarinfo(arcname=f"{_ROOT}/{rel}", fileobj=handle)
+                    # Whose files they are is not part of the experiment, and an archive
+                    # is made to be sent: it held the name of the account that made it.
+                    member.uid = member.gid = 0
+                    member.uname = member.gname = ""
                     tar.addfile(member, _MeteredReader(handle, packing.read))
                     _refuse_if_changed(rel, hashed[rel], _signature(handle))
                 packing.done()
@@ -1120,6 +1128,7 @@ def import_experiment(
     replace: bool = False,
     name: str | None = None,
     progress: Progress | None = None,
+    before_replace: Callable[[Path], None] | None = None,
 ) -> Path:
     """Validate + place an exported experiment under ``dest_root`` (the managed
     workspace). Stages to a temp dir, verifies the payload sha256, then moves into
@@ -1144,6 +1153,13 @@ def import_experiment(
     export records, earlier archives). It still does, as before; what it deletes is computed
     by `replace_losses` so the surfaces can say so first, and is carried on the refusal
     (`ExperimentExistsError.losses`) for a surface that asks before it replaces.
+
+    **A replace deletes the experiment's folder, so whatever refuses a delete of the
+    experiment refuses it** (§6 *What waits is protected from deletion*). The lock is
+    asked here. What this layer cannot ask (the job queue, which the API reads) is asked
+    through ``before_replace(dest)``: called where the lock is asked, before the long
+    extract and again just before the delete, and it raises to refuse. Nothing is deleted
+    when it does.
 
     Raises:
         ValueError: Unsupported schema_version, malformed/corrupt archive, or a
@@ -1170,6 +1186,8 @@ def import_experiment(
         # A replace deletes the experiment: never one another computer holds (§6, rule 4).
         # Asked now, before the long extract, and again just before the delete.
         experiment_lock.refuse_if_held_elsewhere(dest)
+        if before_replace is not None:
+            before_replace(dest)
     staging = dest_root / f".import-{experiment_id}.tmp"
     shutil.rmtree(staging, ignore_errors=True)
     # The archive's size stands in for the payload's when weighing the verify pass: exact for a
@@ -1246,6 +1264,8 @@ def import_experiment(
         _connect_found_video(staged, found)
         if dest.exists():
             experiment_lock.refuse_if_held_elsewhere(dest)
+            if before_replace is not None:
+                before_replace(dest)
             shutil.rmtree(dest)
         staged.rename(dest)
     finally:

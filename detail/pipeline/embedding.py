@@ -24,6 +24,7 @@ import math
 import multiprocessing as mp
 import threading
 import time
+from collections.abc import Mapping
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -32,6 +33,7 @@ import numpy as np
 from detail.analysis import geometry
 from detail.core.visualize import bgr_to_rgb
 from detail.configs.embedding import EmbeddingConfig
+from detail.core import gpus
 from detail.core import subject
 from detail.core.dataclasses import (
     EmbeddingJob,
@@ -1118,12 +1120,9 @@ def _wait_for_completion(pending):
 # Decisions + helpers
 # --------------------------------------------------------------------------- #
 def _resolve_device_indices(job: EmbeddingJob) -> list[int]:
-    if job.compute.backend != "cuda":
-        return []
-    indices = job.compute.device_indices
-    if indices is None or len(indices) == 0:
-        return [0]
-    return list(indices)
+    """This process's CUDA device numbers for the job's GPUs (``gpus.devices_for``); none
+    for another backend."""
+    return gpus.devices_for(job.compute)
 
 
 def _is_multi_gpu(job: EmbeddingJob, device_indices: list[int]) -> bool:
@@ -1274,18 +1273,23 @@ def _shared_inputs(
     config: dict,
     want_canvas: bool,
     want_mean: bool,
+    upstream_runs: Mapping[str, str],
 ) -> tuple[int | None, tuple[int, int, int] | None]:
     """One recording's contribution to the parameters resolved across the selection: its
     largest mask (when the canvas is ``shared``) and its mean masked color (when a
     max-contrast background is being pooled).
 
-    Resolves the recording's own tracking run + tracks exactly as ``validate`` does, so
-    a batch launched by ``--tracking-ref`` (a different run id per recording) and
-    ``all_tracks`` both resolve to the same tracks the run will embed.
+    Reads the tracks the run will embed: those of the runs the launch chose for this
+    recording (``upstream_runs``, a different run id per recording for a batch launched
+    by ``--tracking-ref``), with ``all_tracks`` resolved exactly as ``validate`` does.
     """
+    from detail.api import run_spec
+
     recording_dir = experiment.recording_path(experiment_dir, recording_id)
     data = recording_store.read_recording(recording_dir)
-    resolved = module.resolve_upstream_spec(recording_dir, data, dict(config))
+    resolved = run_spec.with_upstream_runs(
+        module, recording_id, dict(config), upstream_runs
+    )
     tracking_run_id = resolved["tracking_run_id"]
     if resolved.get("all_tracks"):
         tracks_path = Path(recording_dir) / "tracking" / tracking_run_id / "tracks.zarr"
@@ -1506,6 +1510,8 @@ class EmbeddingModule(ProcessingModule):
         recording_ids: list[str],
         config: dict,
         on_recording=None,
+        *,
+        upstream_runs=None,
     ) -> dict:
         """Resolve the parameters that must agree across the selection, once.
 
@@ -1532,7 +1538,13 @@ class EmbeddingModule(ProcessingModule):
                 on_recording(sid)
             per_recording.append(
                 _shared_inputs(
-                    experiment_dir, sid, self, dict(config), wants_canvas, wants_bg
+                    experiment_dir,
+                    sid,
+                    self,
+                    dict(config),
+                    wants_canvas,
+                    wants_bg,
+                    {} if upstream_runs is None else upstream_runs(sid),
                 )
             )
         if wants_canvas:
@@ -1697,6 +1709,17 @@ class EmbeddingModule(ProcessingModule):
         # recording lock (storage/recording.py::recording_lock), so several embeddings can run
         # concurrently on one recording (e.g. pinned to different GPUs) without colliding.
         return config
+
+    def gpus_wanted(self, recording_dir, recording_data: dict, config: dict) -> int:
+        """On cuda a GPU per (track, part) unit, as ``_build_units`` plans them: the run's
+        tracks times the recording's parts, and at least 1: 0 means "needs no GPU", which
+        a cuda job never does, with no track or no part either. Else the default (1 on
+        mps, 0 on the CPU).
+        """
+        if config["compute"].backend != "cuda":
+            return super().gpus_wanted(recording_dir, recording_data, config)
+        parts = len(recording_store.video_files(recording_data))
+        return max(1, len(config["track_ids"]) * parts)
 
     def build_job(self, recording_id: str, run_id: str, config: dict) -> EmbeddingJob:
         return EmbeddingJob(

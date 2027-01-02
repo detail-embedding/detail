@@ -72,12 +72,14 @@ from detail.api import exporters as api_exporters
 from detail.api import tools as api_tools
 from detail.api.experiment import Experiment
 from detail.api.exporters import ExportSubject
+from detail.api.queue import Queue
 from detail.api.readiness import ReadinessSignals
 from detail.core import buildinfo
 from detail.core import codefiles
 from detail.gui.active_processes import ActiveProcessesPage
 from detail.gui import busy
 from detail.gui import comparison as gui_comparison
+from detail.gui.compute_target import share_gpu_reading
 from detail.gui import export as gui_export
 from detail.gui import pages as gui_pages
 from detail.gui import preview_jobs
@@ -93,12 +95,14 @@ from detail.gui.grip_splitter import GripSplitter
 from detail.gui.help_ui import HelpPopover
 from detail.gui.import_queue import ImportQueue
 from detail.gui.lifetime import alive
+from detail.gui.queue_listener import QueueListener
 from detail.gui.scroll import PageScroll
 from detail.gui.status_color import ERROR, MUTED, set_label_color
 from detail.gui.status_notice import StatusNotice
 from detail.gui.version_history import BuildLabel, VersionHistoryPopover
 from detail.gui.workers import BackgroundCall, import_progress_fraction
 from detail.storage import experiment_lock
+from detail.storage import queue_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
 
@@ -225,8 +229,30 @@ def _anything_survives_quit(active: dict[str, list[str]]) -> bool:
     )
 
 
-def _quit_message(active: dict[str, list[str]]) -> str:
+def _waiting_line(count: int) -> str:
+    """The quit prompt's line about the runs that wait in the job queue
+    (``DESIGN_PLAN.md`` §6 *Restarts, the scheduler stopping, the app closing*)."""
+    if count == 1:
+        return (
+            "1 run is waiting in the queue. It starts by itself with Detail closed, "
+            "unless it or the queue is paused."
+        )
+    return (
+        f"{count} runs are waiting in the queue. They start by themselves with Detail "
+        "closed, unless they or the queue are paused."
+    )
+
+
+def _quit_message(
+    active: dict[str, list[str]], waiting: dict[str, list[str]] | None = None
+) -> str:
     """What the quit prompt says about the work in flight, given ``{kind: [ids]}``.
+
+    ``waiting`` is those of ``active`` that wait in the job queue
+    (``api.active.waiting_ids``). They are not "in progress": nothing of them runs, and
+    they start by themselves with Detail closed. So they are counted in a line of their
+    own (:func:`_waiting_line`) and in no other sentence. With none waiting the message
+    is what it was before the queue.
 
     It used to say one thing — *"They keep running in the background if you quit without
     cancelling them"* — which was true of every family on the day it was written and became
@@ -241,27 +267,34 @@ def _quit_message(active: dict[str, list[str]]) -> str:
     Module-level and pure: this is the sentence worth asserting, and a test should not have to
     build a window and a message box to read it.
     """
+    queued = sum(len(ids) for ids in (waiting or {}).values())
     ephemeral = sum(
         len(active.get(spec.kind, []))
         for spec in api_active.RUN_KINDS
         if not spec.survives_quit
     )
-    total = sum(len(ids) for ids in active.values())
+    total = sum(len(ids) for ids in active.values()) - queued
     detached = total - ephemeral
-    if not ephemeral:
-        return (
+    lines = []
+    if detached and not ephemeral:
+        lines.append(
             f"{total} run(s) are still in progress. They keep running in the "
             "background if you quit without cancelling them."
         )
-    if not detached:
-        return (
+    elif ephemeral and not detached:
+        lines.append(
             f"{ephemeral} import(s) are still in progress. Imports stop when you quit "
             "and cannot be resumed — the recordings will be marked failed."
         )
-    return (
-        f"{total} process(es) are still in progress. {detached} run(s) keep going in the "
-        f"background if you quit; {ephemeral} import(s) stop and cannot be resumed."
-    )
+    elif ephemeral and detached:
+        lines.append(
+            f"{total} process(es) are still in progress. {detached} run(s) keep going "
+            f"in the background if you quit; {ephemeral} import(s) stop and cannot be "
+            "resumed."
+        )
+    if queued:
+        lines.append(_waiting_line(queued))
+    return "\n\n".join(lines)
 
 
 #: How often the app checks the facts it cannot be told about (§6, *The experiment lock*).
@@ -279,6 +312,14 @@ class StatusFacts:
     code_changed: bool | None
 
 
+def _queue_not_woken(error: BaseException) -> None:
+    """The job queue's scheduler could not be started when the app looked for waiting
+    work: Detail's code changed since the app started, the copy of it could not be
+    made, or the process could not be started. That is logged and stops nothing: the
+    next launch starts a scheduler, or says why it cannot."""
+    _log.warning("the job queue's scheduler could not be started: %s", error)
+
+
 def _status_facts(experiment_dir: Path | None) -> StatusFacts:
     """Each fact through its own API, each in its own ``try``: a fact that cannot be read
     stays ``None`` and is logged. Qt-free; runs off the UI thread."""
@@ -294,6 +335,32 @@ def _status_facts(experiment_dir: Path | None) -> StatusFacts:
     except Exception:  # noqa: BLE001 — one unreadable fact must not hide the others
         _log.exception("could not check Detail's code for a change")
     return StatusFacts(held=held, code_changed=code_changed)
+
+
+def _queue_notice() -> str:
+    """The queue's notice: the restart sentence, then the *Queue put back* sentence,
+    whichever of them holds; ``""`` when neither does. Qt-free; runs off the UI thread.
+
+    Both sentences are the API's (``Queue.restart_notice``, ``Queue.rebuilt_notice``),
+    and each answers ``None`` for a queue file that cannot be read, as it does for one
+    with nothing to say. So the file is read once here first: a file that cannot be
+    read raises, and the notice on show stays as it was.
+
+    A computer whose id cannot be read has no queue folder, and nothing is queued on
+    it (every launch needs that id): the queue has nothing to say there. That is not
+    a failed read, and is not logged at every check.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+        OSError: the system refused the read.
+    """
+    try:
+        queue_store.read_queue()  # off-thread
+    except experiment_lock.ComputerIdError:
+        return ""
+    queue = Queue.local()  # off-thread
+    said = (queue.restart_notice(), queue.rebuilt_notice())  # off-thread
+    return " ".join(text for text in said if text)
 
 
 #: Rail node kinds whose payload is an experiment, and those whose payload starts with one.
@@ -451,6 +518,12 @@ class MainWindow(QMainWindow):
         build_worker = BackgroundCall(buildinfo.build_info, receiver=self)  # off-thread
         build_worker.done.connect(self._show_build)
         build_worker.start()
+        # After a restart of the computer nothing starts the job queue's scheduler by
+        # itself, so the app sets waiting runs going once, when it starts (§6 *Reconcile
+        # on open*). Off the UI thread: a scheduler that has to be started is waited for.
+        wake = BackgroundCall(queue_store.wake, receiver=self)
+        wake.failed.connect(_queue_not_woken)
+        wake.start()
 
         # A page-top `?` beside the context label: help for the current screen. Its topic is
         # the navigated node's kind (PAGE_DOCS); hidden for kinds with no doc.
@@ -512,6 +585,15 @@ class MainWindow(QMainWindow):
         #: the app has closed, and starts Detail again.
         self.restart_wanted = False
         right_layout.addWidget(self._code_notice)
+        # News about the job queue of this computer (§15, *In the app*): runs a restart
+        # cut off, and a queue file that was put back. Beside the code notice for the
+        # reason that one is here: it holds on every page, with an experiment open or
+        # with none, for as long as it is true.
+        self._queue_notice = StatusNotice("Show Active processes →")
+        self._queue_notice.routed.connect(lambda: self._switch_mode("runs"))
+        right_layout.addWidget(self._queue_notice)
+        #: What the last read found for it, on show or not (:meth:`_sync_queue_notice`).
+        self._queue_said: str | None = None
         right_layout.addWidget(self._export_notice)
         # The context bar stays put; only the page below it scrolls. A header that scrolled
         # away would take the "which run am I looking at" line with it.
@@ -580,7 +662,7 @@ class MainWindow(QMainWindow):
 
         self._refresh_readiness()
         self._restore_layout()  # after the splitter exists, and before anything is shown
-        # One timer for every fact the app has to go and look at: whether another computer
+        # One timer for the facts the app has to go and look at: whether another computer
         # took the open experiment over, and whether Detail's code changed under the app.
         self._status_call: BackgroundCall | None = None
         self._status_timer = QTimer(self)
@@ -588,6 +670,16 @@ class MainWindow(QMainWindow):
         self._status_timer.timeout.connect(self._check_status)
         self._status_timer.start()
         QTimer.singleShot(0, self._check_status)
+        # What the job queue has to say, for as long as this window is open. A read that
+        # fails leaves the notice as it was.
+        self._listener = QueueListener(
+            self,
+            _queue_notice,
+            found=self._on_queue_notice,
+            failed=lambda _error: None,
+            every_s=STATUS_CHECK_S,
+        )
+        self._listener.start()
         self._switch_mode("home")  # builds the rail + shows the experiments list
 
     # -- banner mode → full-width page (rail: project + Quick tools) --------- #
@@ -611,6 +703,21 @@ class MainWindow(QMainWindow):
         opener = self._active_run_openers().get(run.kind)
         if opener is not None:
             opener(run.run_id)
+
+    def _preview_counts(self) -> tuple[str, int, int] | None:
+        """The open experiment's preview builds, for the one row Active processes lists
+        of them: the experiment's name, the recordings built and their total since the
+        queue was last idle (``PreviewQueue.counts``). ``None`` while nothing builds."""
+        queue = self._preview_queue
+        if queue is None or not queue.busy:
+            return None
+        try:
+            name = queue.experiment.name
+        except (OSError, ValueError):
+            # Its folder is gone or its config cannot be read: there is no name to list
+            # the builds under, and the page asks again every two seconds.
+            return None
+        return (name, *queue.counts())
 
     def _active_run_openers(self) -> dict:
         """Which page shows each kind of run the Active-runs listing can show.
@@ -657,7 +764,10 @@ class MainWindow(QMainWindow):
             self._set_page_help("experiments_group")
         elif mode == "runs":
             self._show(
-                ActiveProcessesPage(on_open=self._open_active_run), "Active processes"
+                ActiveProcessesPage(
+                    on_open=self._open_active_run, preview_counts=self._preview_counts
+                ),
+                "Active processes",
             )
             # Every other branch here sets the page help and this one did not, so arriving from
             # Configuration left the Info button up and pointing at the Configuration doc.
@@ -941,6 +1051,29 @@ class MainWindow(QMainWindow):
                     item.setExpanded(True)
                     self._tree.setCurrentItem(child)
                     return
+
+    def _refresh_lists_after_queued(self) -> None:
+        """A launch window closed with no handle: the run was added and the queue had not
+        answered yet (``launch.launch_in_background``). Its record exists, so the rail
+        and the list on screen show it; no run page is opened, since nothing has started.
+
+        A list page that cannot re-read itself in place is shown again.
+        """
+        self._refresh_active_experiment()
+        page = self._content.currentWidget()
+        if isinstance(page, gui_pages.ExperimentRunsPage):
+            self._show(
+                gui_pages.ExperimentRunsPage(
+                    self._experiment, self._open_run, self._on_run_launched
+                ),
+                self._experiment.name,
+            )
+        elif isinstance(page, gui_pages.ExperimentAnalysisPage):
+            self._open_analysis()
+        elif isinstance(page, gui_pages.DatasetsPage):
+            self._open_datasets()
+        else:
+            self._refresh_shown()
 
     def _refresh_training(self) -> None:
         """A dataset, model or distill run was added or removed: re-read the rail's Datasets
@@ -1505,6 +1638,23 @@ class MainWindow(QMainWindow):
         read_cache.clear_read_cache()
         recording_store.clear_recording_cache()
         self._experiment = experiment
+
+        # The queue first (§6 *Reconcile on open*): a request whose sender was killed
+        # before a scheduler ran is picked up, and waiting work is set going. Off the UI
+        # thread, like the wake at start: either call may have to start a scheduler,
+        # and then waits for a lock, for the scheduler to name itself and for a copy
+        # of the code. A failure is logged, and the experiment opens all the same.
+        def set_waiting_work_going() -> None:
+            queue_store.pick_up_requests()  # off-thread
+            queue_store.wake()  # off-thread
+
+        woken = BackgroundCall(set_waiting_work_going, receiver=self)
+        woken.failed.connect(_queue_not_woken)
+        woken.start()
+        # The reconcilers do not wait for those two. Each asks the queue before it
+        # fails a record and leaves alone a run the queue lists, and a run is listed
+        # whether or not a scheduler runs: in `queue.json`, or in an `add` request
+        # that nothing has answered yet.
         experiment.reconcile_imports()  # imports whose process is gone → settled (§3, #54)
         experiment.reconcile_runs()  # orphaned runs → real on-disk status (§15)
         experiment.reconcile_job_runs()  # same backstop for every single-job run kind
@@ -1571,6 +1721,10 @@ class MainWindow(QMainWindow):
             return
         if facts.held is False:
             self._on_lock_lost()
+
+    def _on_queue_notice(self, said: str) -> None:
+        self._queue_said = said or None
+        self._sync_queue_notice()
 
     def _on_lock_lost(self) -> None:
         """Another computer took the open experiment over: say so, stop writing to it, and
@@ -1760,6 +1914,7 @@ class MainWindow(QMainWindow):
 
     def _on_run_launched(self, handle) -> None:
         if handle is None:
+            self._refresh_lists_after_queued()
             return
         self._refresh_active_experiment()  # the new run appears under Runs
         self._show(
@@ -1837,6 +1992,7 @@ class MainWindow(QMainWindow):
 
     def _on_dataset_launched(self, handle) -> None:
         if handle is None:
+            self._refresh_lists_after_queued()
             return
         self._refresh_training()  # the new dataset appears under Datasets
         self._show(
@@ -1851,6 +2007,7 @@ class MainWindow(QMainWindow):
 
     def _on_model_launched(self, handle) -> None:
         if handle is None:
+            self._refresh_lists_after_queued()
             return
         self._refresh_training()  # the new model appears under Models
         self._show(
@@ -1936,6 +2093,7 @@ class MainWindow(QMainWindow):
 
     def _on_distill_launched(self, handle) -> None:
         if handle is None:
+            self._refresh_lists_after_queued()
             return
         # A distill can be launched for any experiment from the machine-global Distill
         # surface — switch to the run's experiment so its Distill subtree follows it.
@@ -1999,6 +2157,7 @@ class MainWindow(QMainWindow):
 
     def _on_analysis_launched(self, handle) -> None:
         if handle is None:
+            self._refresh_lists_after_queued()
             return
         self._refresh_active_experiment()  # the new run appears under Analysis
         self._show(
@@ -2053,12 +2212,22 @@ class MainWindow(QMainWindow):
         # and a dialog's cannot: a dialog never passes through the shell. `selectable.py` says
         # what happened to the application-wide filter that was supposed to close that gap.
         selectable.make_text_selectable(widget)
+        # A page with a compute row (Quick segment) gets the window's one reading of the
+        # computer's GPUs, off the UI thread; nothing for a page with no such row.
+        share_gpu_reading(widget)
+        self._sync_queue_notice()
         self._context_base = context
         changed = getattr(widget, "context_view_changed", None)
         if changed is not None:
             changed.connect(self._render_context)
         self._render_context()
         self._bind_page_notes(widget.findChild(gui_notes.NotesBox))
+
+    def _sync_queue_notice(self) -> None:
+        """Show what the job queue has to say on every page but Active processes, which
+        the notice leads to and which says the same in its own table and line."""
+        there = isinstance(self._content.currentWidget(), ActiveProcessesPage)
+        self._queue_notice.set_text(None if there else self._queue_said)
 
     # -- the path line ------------------------------------------------------- #
     def _context_page(self):
@@ -2244,7 +2413,7 @@ class MainWindow(QMainWindow):
             self._let_go_of_experiment()
             super().closeEvent(event)
             return
-        choice = self._confirm_quit(active)
+        choice = self._confirm_quit(active, self._waiting_runs())
         if choice == "dont":
             event.ignore()
             return
@@ -2269,6 +2438,7 @@ class MainWindow(QMainWindow):
         (its coordinator and workers each hold it), so this never frees an experiment that
         is still being written."""
         self._status_timer.stop()
+        self._listener.stop()
         if self._experiment is not None:
             self._experiment.close()
 
@@ -2322,16 +2492,22 @@ class MainWindow(QMainWindow):
         if self._preview_queue is not None:
             self._preview_queue.shutdown()
 
-    def _confirm_quit(self, active: dict[str, list[str]]) -> str:
+    def _confirm_quit(
+        self, active: dict[str, list[str]], waiting: dict[str, list[str]] | None = None
+    ) -> str:
         """Ask how to handle in-flight runs on quit. Returns ``"cancel_quit"`` |
-        ``"leave"`` | ``"dont"`` (the default; also when the dialog is dismissed)."""
+        ``"leave"`` | ``"dont"`` (the default; also when the dialog is dismissed).
+
+        ``waiting`` is those of ``active`` that wait in the job queue: "Leave running &
+        quit" leaves them queued, and "Cancel runs & quit" cancels them with the rest.
+        """
         box = QMessageBox(self)
         # "Runs in progress" and "Leave running" were both true of every family until one of
         # them stopped being a run that keeps running. The body text is not the only thing in a
         # dialog a user reads — a button is the thing they act on, and offering to "leave
         # running" something that is about to stop is the same false promise one line down.
         box.setWindowTitle("Still in progress")
-        box.setText(_quit_message(active))
+        box.setText(_quit_message(active, waiting))
         cancel_quit = box.addButton(
             "Cancel runs && quit", QMessageBox.ButtonRole.AcceptRole
         )
@@ -2364,6 +2540,15 @@ class MainWindow(QMainWindow):
         if self._experiment is None:
             return {}
         return api_active.active_ids(self._experiment)
+
+    def _waiting_runs(self) -> dict[str, list[str]]:
+        """Those of :meth:`_active_runs` that wait in the job queue, keyed by run kind:
+        the quit prompt says of them that they start with Detail closed. A second look
+        at the same records, at the one moment `_active_runs` reads them on this thread.
+        """
+        if self._experiment is None:
+            return {}
+        return api_active.waiting_ids(self._experiment)
 
     def _cancel_all_active(self, active: dict[str, list[str]]) -> None:
         """Cancel every active run (blocking — we're quitting, so the workers must

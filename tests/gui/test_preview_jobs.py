@@ -74,6 +74,40 @@ def test_queue_recordings_only_reaches_the_installed_experiment(
     assert queue.pending == []
 
 
+def test_counts_are_the_recordings_built_and_the_total_since_idle(qapp, two_recordings):
+    """What Active processes lists of the builds (`building previews · k of n`): kept in
+    memory, so asking reads no file. The total is what has ended, the one in hand and
+    those waiting; both go back to nothing when the queue goes idle."""
+    queue = preview_jobs.install(two_recordings)
+    assert queue.counts() == (0, 0)
+    seen = []
+    queue.recording_done.connect(lambda _rid: seen.append(queue.counts()))
+    queue.queue()
+    assert queue.counts() == (0, 2), "one in hand and one waiting, none built yet"
+    assert drain_until(qapp, lambda: not queue.busy)
+    assert seen[0] == (1, 2), "the first is built and the second not yet started"
+    assert queue.counts() == (0, 0), "idle again: the next stretch counts from nothing"
+
+
+def test_a_build_that_did_not_finish_counts_in_the_total_and_not_as_built(
+    qapp, two_recordings
+):
+    """A build that failed or was stopped has ended, so the total holds it; it was not
+    built. A recording queued while others build makes the total grow."""
+    queue = preview_jobs.PreviewQueue(two_recordings)
+    first, second = two_recordings.recording_ids
+    queue.current = first  # as if its build were in hand
+    queue.pending = [second]
+    assert queue.counts() == (0, 2)
+    queue._finish()  # ended without being built, as `_on_failed` leaves it
+    queue.current = second
+    queue.pending = []
+    assert queue.counts() == (0, 2)
+    queue.queue(["a_third"])
+    assert queue.counts() == (0, 3)
+    queue.close()
+
+
 def test_a_closed_queue_stops_its_build(qapp, two_recordings):
     queue = preview_jobs.install(two_recordings)
     queue.queue()

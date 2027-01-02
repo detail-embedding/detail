@@ -6,6 +6,7 @@ pytest.importorskip("PyQt6")
 
 from detail.api.experiment import Experiment  # noqa: E402
 from detail.core.registries import TRACKERS  # noqa: E402
+from detail.gui import launch_body  # noqa: E402
 from detail.gui.launch import _eligible  # noqa: E402
 from detail.gui.workers import BackgroundCall, StageProgressWorker  # noqa: E402
 from detail.storage import recording as recording_store  # noqa: E402
@@ -80,7 +81,8 @@ def test_detection_config_widget(qapp, monkeypatch, stub_yolo_model):
     assert cfg["prompt"].targets[0].class_name == "mouse"
     assert cfg["prompt"].targets[0].cue.text == "mouse"
     assert isinstance(cfg["compute"], ComputeTarget)
-    assert cfg["compute"].backend == "cuda" and cfg["compute"].device_indices == [0]
+    # Nothing chosen: any free GPU, the default of every surface (#285), not GPU 0.
+    assert cfg["compute"] == ComputeTarget("cuda", None, None, None, any_free_gpu=True)
     assert cfg["conf_threshold"] == 0.5 and cfg["every_n_frames"] == 1
     assert cfg["batch_size"] == 1  # sam3 does not batch → fixed at 1
     # A cpu backend clears the CUDA device index. SAM3 is cuda-only (its combo offers no
@@ -428,45 +430,8 @@ def test_launch_dialog_orders_and_numbers_modules(qapp, tmp_path):
     assert labels["embedding"].startswith("3. ")
 
 
-def test_launch_dialog_seed_preselects_module_and_recordings(qapp, tmp_path):
-    from detail.gui.launch import LaunchRunDialog
-
-    proj = _experiment_with_mixed_recordings(tmp_path)  # 001/002 have video, 003 bare
-    dialog = LaunchRunDialog(
-        proj, seed={"module_id": "detection", "recording_ids": ["recording_001"]}
-    )
-    assert dialog._module_combo.currentData() == "detection"
-    assert dialog._selected_recordings() == ["recording_001"]
-
-
-def test_refine_carries_the_previous_runs_settings_into_the_form(qapp, tmp_path):
-    """The *real* path a user takes, not `load_config` called directly.
-
-    ``tests/gui/test_config_round_trip.py`` proves each form is its own inverse; this proves
-    the dialog hands it something it can invert. A run record nests its knobs under ``params``
-    and *also* promotes a few keys to the top level, so a form reading either level alone sees
-    a config with holes — every implementation used to carry its own two-level fallback, and no
-    two agreed on which keys survived. ``_seed_config`` flattens it once.
-
-    The two existing seed tests assert the module and the recordings, which is what Refine got
-    right the whole time; the settings, which is what it was for, went untested.
-    """
-    from detail.gui.launch import LaunchRunDialog
-
-    proj = _experiment_with_mixed_recordings(tmp_path)
-    dialog = LaunchRunDialog(
-        proj,
-        seed={
-            "id": "run_007",
-            "module_id": "detection",
-            "status": "completed",
-            "recording_ids": ["recording_001"],
-            "params": {"conf_threshold": 0.42, "every_n_frames": 3},
-        },
-    )
-    config = dialog._config.config()
-    assert config["conf_threshold"] == pytest.approx(0.42)
-    assert config["every_n_frames"] == 3
+# The seed tests (a next step's, a run's) and the module-switch tests are in
+# tests/gui/test_launch_body.py, where they run over both families of the one window.
 
 
 def test_seed_config_prefers_the_runs_own_params_over_a_promoted_copy(qapp):
@@ -492,84 +457,6 @@ def test_seed_config_prefers_the_runs_own_params_over_a_promoted_copy(qapp):
     assert flat["queries"] == [{"name": "rearing"}]  # promoted, not in params — kept
     # Record bookkeeping is not config and must not reach a form as if it were.
     assert "id" not in flat and "status" not in flat and "module_id" not in flat
-
-
-def test_a_next_stage_launch_does_not_inherit_the_upstream_runs_settings(
-    qapp, tmp_path
-):
-    """ "Run tracking →" seeds this dialog with the **detection** run it came from.
-
-    The seed's ``module_id`` is the *next* stage, so the form on screen belongs to a different
-    module than the record does. Pushing that record's parameters into it would be worse than
-    not seeding at all — a next-step seed carries only recordings, and that absence is the
-    signal ``_apply_seed`` keys on.
-    """
-    from detail.gui.launch import LaunchRunDialog
-
-    proj = _experiment_with_mixed_recordings(tmp_path)
-    fresh = LaunchRunDialog(proj)
-    fresh._module_combo.setCurrentIndex(fresh._module_combo.findData("tracking"))
-    defaults = fresh._config.config()
-
-    seeded = LaunchRunDialog(
-        proj,
-        seed={"module_id": "tracking", "recording_ids": ["recording_001"]},
-    )
-    assert seeded._config.config()["every_n_frames"] == defaults["every_n_frames"]
-
-
-def _config_forms(dialog):
-    from detail.gui.modules.registry import ConfigWidget
-
-    holder = dialog._config_holder
-    widgets = [holder.itemAt(i).widget() for i in range(holder.count())]
-    return [w for w in widgets if isinstance(w, ConfigWidget)]
-
-
-def test_switching_module_replaces_the_config_form(qapp, tmp_path):
-    """It used to *stack* them: tracking's launcher showed detection's arguments above
-    its own.
-
-    ``deleteLater`` only schedules the delete, and Qt runs a DeferredDelete solely in an
-    event loop at the same or an outer level as the one that posted it. The dialog is
-    built inside a slot (level 1) and then opened with ``exec()`` (level 2), so the old
-    form survived — visible and laid out — for as long as the dialog was open. Hence the
-    check for a *synchronous* removal: after the switch the holder must already be down
-    to one form, with the old one unparented."""
-    from detail.gui.launch import LaunchRunDialog
-
-    dialog = LaunchRunDialog(_experiment_with_mixed_recordings(tmp_path))
-    detection_form = dialog._config
-    dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("tracking"))
-
-    assert _config_forms(dialog) == [dialog._config]
-    assert detection_form.parent() is None
-
-
-def test_seeding_a_downstream_module_replaces_the_config_form(qapp, tmp_path):
-    """The path it was reported from: 'Run tracking →' off a detection run's page seeds
-    the dialog, which builds detection's form and then switches to tracking."""
-    from detail.gui.launch import LaunchRunDialog
-
-    proj = _experiment_with_mixed_recordings(tmp_path)
-    dialog = LaunchRunDialog(
-        proj, seed={"module_id": "tracking", "recording_ids": ["recording_001"]}
-    )
-    assert _config_forms(dialog) == [dialog._config]
-
-
-def test_switching_analysis_module_replaces_the_config_form(qapp, tmp_path):
-    """Same swap, same bug, in the analysis launcher."""
-    from detail.gui.launch import LaunchAnalysisDialog
-
-    dialog = LaunchAnalysisDialog(_experiment_with_mixed_recordings(tmp_path))
-    if dialog._module_combo.count() < 2:
-        pytest.skip("needs two analysis modules to switch between")
-    first_form = dialog._config
-    dialog._module_combo.setCurrentIndex(1 - dialog._module_combo.currentIndex())
-
-    assert _config_forms(dialog) == [dialog._config]
-    assert first_form.parent() is None
 
 
 def test_launch_run_select_all_checks_only_eligible(qapp, tmp_path):
@@ -655,7 +542,7 @@ def test_launch_analysis_narrows_source_recording_ids(qapp, tmp_path, monkeypatc
     from detail.gui import launch
     from detail.gui.launch import LaunchAnalysisDialog
 
-    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _SyncBackgroundCall)
     monkeypatch.setattr(launch, "StageProgressWorker", _SyncStageProgressWorker)
     dialog = LaunchAnalysisDialog(_experiment_with_mixed_recordings(tmp_path))
     monkeypatch.setattr(
@@ -690,7 +577,7 @@ def test_launch_names_each_recording_as_it_validates(qapp, tmp_path, monkeypatch
     from detail.gui import launch
     from detail.gui.launch import LaunchRunDialog
 
-    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _SyncBackgroundCall)
     monkeypatch.setattr(launch, "StageProgressWorker", _SyncStageProgressWorker)
     dialog = LaunchRunDialog(_experiment_with_mixed_recordings(tmp_path))
     dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("detection"))
@@ -724,7 +611,7 @@ def test_launch_run_spawns_off_thread(qapp, tmp_path, monkeypatch):
     from detail.gui import launch
     from detail.gui.launch import LaunchRunDialog
 
-    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _SyncBackgroundCall)
     monkeypatch.setattr(launch, "StageProgressWorker", _SyncStageProgressWorker)
     dialog = LaunchRunDialog(_experiment_with_mixed_recordings(tmp_path))
     dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("detection"))
@@ -763,7 +650,7 @@ def test_launch_run_error_surfaces_and_reenables(qapp, tmp_path, monkeypatch):
     from detail.gui import launch
     from detail.gui.launch import LaunchRunDialog
 
-    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _SyncBackgroundCall)
     monkeypatch.setattr(launch, "StageProgressWorker", _SyncStageProgressWorker)
     dialog = LaunchRunDialog(_experiment_with_mixed_recordings(tmp_path))
     dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("detection"))
@@ -873,7 +760,7 @@ def test_launch_run_light_config_applies_inline(qapp, tmp_path, monkeypatch):
             spawned.append(True)
             super().start()
 
-    monkeypatch.setattr(launch, "BackgroundCall", _RecordingCall)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _RecordingCall)
     dialog = LaunchRunDialog(_experiment_with_mixed_recordings(tmp_path))
     dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("detection"))
     seen = []
@@ -892,7 +779,7 @@ def test_launch_run_heavy_config_resolves_off_thread(qapp, tmp_path, monkeypatch
     from detail.gui.launch import LaunchRunDialog
     from detail.gui.modules.registry import ConfigWidget
 
-    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _SyncBackgroundCall)
     dialog = LaunchRunDialog(_experiment_with_mixed_recordings(tmp_path))
     dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("detection"))
 
@@ -906,7 +793,7 @@ def test_launch_run_heavy_config_resolves_off_thread(qapp, tmp_path, monkeypatch
         def apply_recordings(self, recordings, resolved):
             events.append(("apply", resolved))
 
-    dialog._config = _Heavy()
+    dialog._body._form = _Heavy()
     dialog._select_all.click()
     ids = ("recording_001", "recording_002")
     assert ("resolve", ids) in events and ("apply", ids) in events
@@ -923,11 +810,11 @@ def test_stale_recording_resolution_is_dropped(qapp, tmp_path, monkeypatch):
 
     pending = []
 
-    class _Deferred(launch.BackgroundCall):
+    class _Deferred(launch_body.BackgroundCall):
         def start(self):  # type: ignore[override]
             pending.append(self)  # capture; fire manually below
 
-    monkeypatch.setattr(launch, "BackgroundCall", _Deferred)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _Deferred)
 
     applied = []
 
@@ -940,7 +827,7 @@ def test_stale_recording_resolution_is_dropped(qapp, tmp_path, monkeypatch):
 
     dialog = LaunchRunDialog(_experiment_with_mixed_recordings(tmp_path))
     dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("detection"))
-    dialog._config = _Heavy()
+    dialog._body._form = _Heavy()
 
     dialog._select_all.click()  # generation 1 → pending[0]
     dialog._update_config_recordings()  # generation 2 → pending[1]
@@ -959,7 +846,7 @@ def test_a_failed_recording_resolution_says_so_on_the_form(qapp, tmp_path, monke
     from detail.gui.launch import LaunchRunDialog
     from detail.gui.modules.registry import ConfigWidget
 
-    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _SyncBackgroundCall)
     applied = []
 
     class _Heavy(ConfigWidget):
@@ -971,7 +858,7 @@ def test_a_failed_recording_resolution_says_so_on_the_form(qapp, tmp_path, monke
 
     dialog = LaunchRunDialog(_experiment_with_mixed_recordings(tmp_path))
     dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("detection"))
-    dialog._config = _Heavy()
+    dialog._body._form = _Heavy()
     dialog._select_all.click()
 
     assert applied == []
@@ -1173,7 +1060,7 @@ def test_a_recording_you_have_not_checked_is_never_greyed(qapp, tmp_path, monkey
     from detail.gui import launch
     from detail.gui.launch import LaunchRunDialog
 
-    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _SyncBackgroundCall)
     dialog = LaunchRunDialog(_experiment_with_divergent_detections(tmp_path))
     dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("tracking"))
 
@@ -1203,7 +1090,7 @@ def test_a_recording_without_the_chosen_upstream_run_is_greyed_out(
     # The tracking form resolves its selection off the UI thread now — it reads disk per
     # recording — so the detection combo is filled by a worker rather than inline. Run that
     # worker synchronously, which is what `_SyncBackgroundCall` is for.
-    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _SyncBackgroundCall)
 
     proj = _experiment_with_divergent_detections(tmp_path)
     dialog = LaunchRunDialog(proj)
@@ -1231,7 +1118,7 @@ def test_switching_back_restores_the_recording(qapp, tmp_path, monkeypatch):
     from detail.gui.launch import LaunchRunDialog
 
     # As above: tracking's selection reaction is off-thread, so drive it inline here.
-    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _SyncBackgroundCall)
 
     proj = _experiment_with_divergent_detections(tmp_path)
     dialog = LaunchRunDialog(proj)
@@ -1422,7 +1309,7 @@ def _launch_failing_with(qapp, tmp_path, monkeypatch, error):
     from detail.gui import launch
     from detail.gui.launch import LaunchRunDialog
 
-    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _SyncBackgroundCall)
     monkeypatch.setattr(launch, "StageProgressWorker", _SyncStageProgressWorker)
     dialog = LaunchRunDialog(_experiment_with_mixed_recordings(tmp_path))
     dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("detection"))
@@ -1506,7 +1393,7 @@ def test_an_analysis_launch_refused_by_the_number_shows_the_sentence_alone(
     from detail.gui import launch
     from detail.gui.launch import LaunchAnalysisDialog
 
-    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch_body, "BackgroundCall", _SyncBackgroundCall)
     monkeypatch.setattr(launch, "StageProgressWorker", _SyncStageProgressWorker)
     dialog = LaunchAnalysisDialog(_experiment_with_mixed_recordings(tmp_path))
     monkeypatch.setattr(dialog, "_selected_recordings", lambda: ["recording_001"])

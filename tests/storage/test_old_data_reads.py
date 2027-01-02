@@ -65,8 +65,14 @@ def _first_written_after(kind: str, set_name: str) -> bool:
     ``ShapeChange`` names a later set, as the experiment lock's files name ``v1.2.0``.
     """
     row = formats.FORMATS.get(kind)
+    if row is not None and row.shapes and _no_set_holds(kind, row.shapes[0]):
+        return True  # no set holds it yet, or ever (``shapes.NO_SAMPLE_YET`` says why)
     first = row.shapes[0].sample_set if row is not None and row.shapes else ""
     return bool(first) and SETS.index(first) > SETS.index(set_name)
+
+
+def _no_set_holds(kind: str, change: formats.ShapeChange) -> bool:
+    return (kind, change.number, change.revision) in shapes.NO_SAMPLE_YET
 
 
 def test_every_kind_of_file_has_a_sample(placed):

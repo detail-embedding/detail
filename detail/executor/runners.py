@@ -10,8 +10,9 @@ registry by importing the modules named in ``DETAIL_RUNNER_MODULES``.
 import importlib
 import os
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from detail.core.dataclasses import (
     JobStatus,
@@ -20,7 +21,9 @@ from detail.core.dataclasses import (
 )
 from detail.core import codefiles
 from detail.core.errors import CodeCopyMissingError
+from detail.core.utils import resolve_compute
 from detail.core.utils import utc_timestamp
+from detail.executor import job_records
 
 RUNNER_MODULES_ENV = "DETAIL_RUNNER_MODULES"
 #: Tells every detached Detail process its experiment (`local.start_detached`, §6).
@@ -36,16 +39,40 @@ class RunnerSpec:
     # A processing module that cannot resume sets ``cancelled``, used however the runner ended,
     # because ``partial`` promises a resume it does not have (#28; see ``ProcessingModule.resumes``).
     cancel_status: JobStatus | None = None
+    # A single job's record (``analysis.yaml``, ``model.yaml``, ``dataset.yaml``,
+    # ``export_run.yaml``): its setter, ``(run_dir, status, error=None)``. The launch
+    # writes the record ``pending``, and the worker calls this with ``running`` right
+    # after it writes ``running`` into ``job.json``. ``None`` for a processing module: a
+    # recording's record is its ``recording.yaml`` entry, which its run's coordinator
+    # writes. Registered by job type (``executor/job_records.py``).
+    set_record_status: Callable[..., None] | None = None
+    # How a job that a restart cut off runs again when it cannot resume in its own
+    # folder: ``(experiment_root, cut_off_run_dir) -> new run directory``. It claims a new
+    # id, writes the new run's record and ``job.json`` (both ``pending``) with the cut-off
+    # job's settings, and copies the cut-off run's libraries reference. ``None`` for a
+    # runner that resumes in its own folder (training), and for a processing module, whose
+    # coordinator runs a cut-off recording again.
+    run_again: Callable[[Path, Path], Path] | None = None
 
 
 JOB_RUNNERS: dict[str, RunnerSpec] = {}
 
 
 def register_runner(job_type: str, run_dir_for: Callable) -> Callable:
-    """Register the runner callable for ``job_type`` along with its run-dir resolver."""
+    """Register the runner callable for ``job_type`` along with its run-dir resolver.
+
+    A job type that has a record of its own (``job_records.SINGLE_JOB_RECORDS``) is
+    registered with that record's setter and with how it runs again after a restart.
+    """
+    record = job_records.for_job_type(job_type)
 
     def decorator(fn: Callable) -> Callable:
-        JOB_RUNNERS[job_type] = RunnerSpec(run=fn, run_dir_for=run_dir_for)
+        JOB_RUNNERS[job_type] = RunnerSpec(
+            run=fn,
+            run_dir_for=run_dir_for,
+            set_record_status=None if record is None else record.set_record_status,
+            run_again=None if record is None else record.run_again,
+        )
         return fn
 
     return decorator
@@ -55,6 +82,24 @@ def import_runner_modules(modules: Iterable[str]) -> None:
     """Import each module so it self-registers its runner(s)."""
     for name in modules:
         importlib.import_module(name)
+
+
+def launch_runner_modules(default: Sequence[str]) -> tuple[str, ...]:
+    """The runner modules the processes this process starts import.
+
+    In a process running from a copy that was started with ``DETAIL_RUNNER_MODULES`` (a
+    coordinator): that list, so a run's workers import what its launch chose. Otherwise
+    (a launch): ``default``, the launch site's ``PIPELINE_RUNNERS``, which already holds
+    each stand-in module that ``DETAIL_EXTRA_RUNNER_MODULES`` names.
+
+    The result is what ``CodeCopy.to_launch(runner_modules=...)`` writes into a queue
+    entry, and what ``LocalExecutor.start`` passes to ``start_detached``
+    (``DESIGN_PLAN.md`` §6 *Adding work*).
+    """
+    started_with = os.environ.get(RUNNER_MODULES_ENV)
+    if codefiles.running_copy() is None or started_with is None:
+        return tuple(default)
+    return tuple(name for name in started_with.split(",") if name)
 
 
 def start_run_process() -> str | None:
@@ -79,6 +124,29 @@ def start_run_process() -> str | None:
     modules = [m for m in os.environ.get(RUNNER_MODULES_ENV, "").split(",") if m]
     import_runner_modules(modules)
     return None
+
+
+def check_given_compute(
+    config: dict, supported_backends: Sequence[str], *, what: str
+) -> None:
+    """Check the ``compute`` a config names, for a module whose work needs no GPU.
+
+    A config with no ``compute`` is left without one: its job then carries this computer's
+    CPU (``ComputeTarget.cpu()``), as every such job did before it had the field. One that
+    names a compute is checked like any other (``utils.resolve_compute``), so a GPU asked
+    for work that cannot use one is refused in place of being ignored.
+
+    Args:
+        config: The run config, as its ``validate()`` holds it.
+        supported_backends: What the work runs on (``["cpu"]``, or a tracker's own list).
+        what: The component, for the message (``"location export"``).
+
+    Raises:
+        ValueError: The named compute is one this work cannot run on.
+    """
+    compute = config.get("compute")
+    if compute is not None:
+        resolve_compute(compute, supported_backends, what=what)
 
 
 # --------------------------------------------------------------------------- #
@@ -175,6 +243,8 @@ class ProcessingModule(ABC):
         recording_ids: list[str],
         config: dict,
         on_recording: Callable[[str], None] | None = None,
+        *,
+        upstream_runs: Callable[[str], Mapping[str, str]] | None = None,
     ) -> dict:
         """Resolve config values that must be **identical across the selected
         recordings**, once, before the per-recording ``validate`` loop.
@@ -188,19 +258,27 @@ class ProcessingModule(ABC):
 
         An override that reads each recording calls ``on_recording(recording_id)`` before
         it does, so the launch can say which recording it is on (§6 *Progress reporting*).
+        It asks ``upstream_runs(recording_id)`` for the runs that recording will read
+        (``{ref_field: run_id}`` for each spec in ``config``), and never looks them up
+        itself: the launch chooses them once (``run_spec.with_upstream_runs``).
 
         Runs only on the non-batch path (a batch module already sees the whole
         subset in ``validate_batch``). Default: no shared values, config unchanged.
         """
         return config
 
-    def recording_parallelism(self) -> int:
-        """Max recordings of this module to run concurrently in one processing run.
+    def gpus_wanted(self, recording_dir, recording_data: dict, config: dict) -> int:
+        """The most GPUs one recording's job can use; 0 when it needs none.
 
-        Default 1 (serial). CPU transcode stages override to fan out across cores;
-        GPU stages stay 1 because they already parallelize across devices within a
-        single job, so concurrent recordings would only oversubscribe the GPU."""
-        return 1
+        Called with the checked config (what ``validate()`` returned). Default: 1 when
+        ``config["compute"]`` is a cuda or mps target, else 0. A module whose job spreads
+        over several GPUs overrides it (detection, embedding). Nothing calls it yet: the
+        launch paths of #285 are its first callers, for the queue of #281.
+        """
+        compute = config.get("compute")
+        if compute is None:
+            return 0
+        return 1 if compute.backend in ("cuda", "mps") else 0
 
     def extra_record_fields(self, config: dict) -> dict:
         """Module-specific keys merged into the recording.yaml run record."""
@@ -224,20 +302,6 @@ class ProcessingModule(ABC):
         if config.get("processing_run_id") is not None:
             record["processing_run_id"] = config["processing_run_id"]
         return record
-
-    def resolve_upstream_spec(
-        self, recording_dir, recording_data: dict, config: dict
-    ) -> dict:
-        """Resolve a batch ``<upstream>_spec`` in ``config`` to *this* recording's own
-        upstream run id, in place (§6.5). A no-op when the module has no lineage
-        parent or the config carries an explicit id instead of a spec. Raises
-        ``ValueError`` if the recording has no run matching the spec.
-        """
-        if self.lineage_ref is None and not self.aux_refs:
-            return config
-        from detail.api import run_spec
-
-        return run_spec.resolve_into_config(self, recording_dir, recording_data, config)
 
 
 @dataclass
@@ -410,6 +474,13 @@ class AnalysisModule(ABC):
     # config_ref_field) this analysis selects per recording — explicit, since the ref
     # field is not always ``{module}_run_id`` (the clip modules use ``embed_run_id``).
     selects: tuple[str, str] | None = None
+    # The other runs this analysis reads in each recording, beside the one it selects:
+    # ``(upstream_module_id, config_ref_field)``, as a processing module's ``aux_refs``.
+    # The checked config holds the per-recording map ``<ref_field>s`` (the location
+    # export's ``keypoint_run_ids``). The launch lists them in its queue step's
+    # ``inputs`` (§6 *What waits is protected from deletion*), so a run named here
+    # cannot be deleted from under an analysis that waits.
+    aux_refs: tuple[tuple[str, str], ...] = ()
     # An **authored** run (§21): its compute finishes but the run stays open while a user
     # works on it, and it is edited in place rather than seeded into a new run. Declared here
     # rather than only on the GUI module UI so the API and CLI know it too — a surface that
@@ -449,6 +520,15 @@ class AnalysisModule(ABC):
     def build_job(self, run_id: str, config: dict):
         """Construct the typed, serializable job from validated config."""
 
+    def gpus_wanted(self, config: dict) -> int:
+        """The most GPUs this run's job can use. Default: 0.
+
+        Called with the checked config (what ``validate()`` returned). Every analysis
+        module runs on the CPU today. Nothing calls it yet: the launch paths of #285 are
+        its first callers, for the queue of #281.
+        """
+        return 0
+
     @abstractmethod
     def runner(self, job, run_dir, progress_cb, stop_event) -> None:
         """The analysis compute — invoked by the executor via ``JOB_RUNNERS``."""
@@ -474,8 +554,12 @@ def register_analysis_module(cls: type) -> type:
     instance = cls()
     _check_id_free(instance.module_id)
     ANALYSIS_MODULES[instance.module_id] = instance
+    # An analysis run is a single job with a record of its own, ``analysis.yaml``.
     JOB_RUNNERS[instance.module_id] = RunnerSpec(
-        run=instance.runner, run_dir_for=instance.run_dir_for
+        run=instance.runner,
+        run_dir_for=instance.run_dir_for,
+        set_record_status=job_records.ANALYSIS_RECORD.set_record_status,
+        run_again=job_records.ANALYSIS_RECORD.run_again,
     )
     register_job_type(instance.module_id, instance.job_class)
     if instance.progress_event_class is not None:

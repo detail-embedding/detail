@@ -37,6 +37,7 @@ import numpy as np
 from detail.api._runner_modules import PIPELINE_RUNNERS
 from detail.configs.display import KEEP_ALL_PROPOSALS
 from detail.configs.quick_segment import QuickSegmentConfig
+from detail.core import gpus
 from detail.core.dataclasses import ToolResult
 from detail.core.errors import UserInputError
 from detail.core.progress import ThrottledProgress
@@ -100,6 +101,9 @@ class QuickSegment(Tool):
         videos = [Path(v) for v in (config.get("videos") or [config["video"]])]
         prompts = list(config.get("prompts") or [config["prompt"]])
         mode = config.get("mode", "sample")
+        # Out of GPU memory, in the load or in any frame, leaves here as one
+        # GpuMemoryError that names the GPU the model was on (§6 *Interactive tools*).
+        guard = gpus.GpuMemoryGuard()
 
         def _load():
             # Built here, not in ``run``: an instance this frame held would still be
@@ -112,14 +116,15 @@ class QuickSegment(Tool):
             status = model.readiness()
             if not status.ready:
                 raise ModelNotReadyError(status)
-            model.load(resolve_device(config["compute"], model.supported_backends))
+            guard.device = resolve_device(config["compute"], model.supported_backends)
+            model.load(guard.device)
             return model
 
         run_mode = self._run_sampled if mode == "sample" else self._run_consecutive
         # Loaded for this run and freed before it returns (``models/session.py``): the
         # tool runs in the app's own process, where the memory of a model merely let go
         # of stays out of reach of the worker of whatever run is launched next.
-        with ModelSession() as own:
+        with guard, ModelSession() as own:
             return own.run(
                 "quick_segment",
                 _load,

@@ -17,6 +17,7 @@ import yaml
 from detail.api.experiment import Experiment
 from detail.configs.query_soft_knn import SoftKnnQueryConfig
 from detail.core import progress as progress_mod
+from detail.core.dataclasses import ComputeTarget
 from detail.pipeline import query as query_module
 from detail.pipeline.query import QueryModule, _plan_chunks, resolve_method
 from detail.query_methods.soft_knn import SoftKnnQueryMethod
@@ -851,3 +852,35 @@ def test_the_cli_min_match_flag_reaches_the_config(tmp_path):
         )  # fmt: skip
 
     assert captured["config"]["min_match_ns"] == 500_000_000
+
+
+# --- `compute` on a query job (#283) ---------------------------------------------------- #
+def test_a_compute_that_names_a_gpu_is_refused(tmp_path):
+    """Every query method runs on the CPU. Before #283 the config had no compute at all,
+    so one that names a GPU is refused in place of being ignored."""
+    recordings = ["recording_001"]
+    proj, _ = _experiment(tmp_path, recordings)
+    config = _config(recordings, compute=ComputeTarget("cuda", None, None, None))
+    with pytest.raises(ValueError) as refused:
+        QueryModule().validate(proj.dir, config)
+    assert str(refused.value) == (
+        "query does not support the 'cuda' backend; it runs on ['cpu']"
+    )
+
+
+def test_a_query_job_carries_this_computers_cpu_given_or_not(tmp_path):
+    recordings = ["recording_001"]
+    proj, _ = _experiment(tmp_path, recordings)
+    module = QueryModule()
+
+    resolved = module.validate(proj.dir, _config(recordings))
+    assert "compute" not in resolved  # a config with no compute is left without one
+    job = module.build_job("an_01", resolved)
+    assert job.compute == ComputeTarget.cpu()
+    assert "compute" not in job.to_dict()
+
+    given = module.validate(proj.dir, _config(recordings, compute=ComputeTarget.cpu()))
+    job = module.build_job("an_01", given)
+    assert job.compute == ComputeTarget.cpu()
+    assert "compute" not in job.to_dict()
+    assert module.gpus_wanted(given) == 0

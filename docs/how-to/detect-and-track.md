@@ -15,6 +15,7 @@ your experiment.
 
 Also here: [train again with a smaller batch](#train-again-with-a-smaller-batch) ·
 [use a detector in other experiments](#use-a-detector-in-other-experiments) ·
+[manage the queue](#manage-the-queue) ·
 [save the tracks as files](#save-the-tracks-as-files)
 { .step-also }
 
@@ -210,7 +211,7 @@ window opens a notes box for the run.
 
 ### Advanced Settings for the distill
 
-![The Distill dialog scrolled to Advanced Settings: frame sampling, confidence threshold, validation split, background share, minimum contour area and negative prompt; where the labeling and training run; and the training parameters epochs, batch size 8, image size and patience, with Batch size highlighted. Numbered markers sit on every setting.](../assets/user-guides/single-animal/detect/distill-advanced.png)
+![The Distill dialog scrolled to Advanced Settings: frame sampling, confidence threshold, validation split, background share, minimum contour area and negative prompt; the backend and the GPUs for labeling and for training, each on Any free GPU with a tick box for each of the computer's two GPUs; and the training parameters epochs, batch size 8, image size and patience, with Batch size highlighted. Numbered markers sit on every setting.](../assets/user-guides/single-animal/detect/distill-advanced.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -221,9 +222,9 @@ window opens a notes box for the run.
 | 5 | **Min contour area** | Outlines smaller than this many pixels are dropped as noise. |
 | 6 | **Negative prompt** | Something touching the animal that is not the animal, such as a tether's cable. Empty for none. See [If your animal wears a tether](#if-your-animal-wears-a-tether-cable-or-patch-cord). |
 | 7 | **Label backend** | Where SAM 3 labels the frames: **cuda** is your computer's GPU. |
-| 8 | **Label CUDA device** | Which GPU, on a computer with more than one. 0 is the first. |
+| 8 | **Label GPUs** | Which GPUs the labeling may use. **Any free GPU**, where it starts, takes whichever is free. Or tick one or more of your computer's GPUs, listed by the numbers `nvidia-smi` and `detail doctor` show. |
 | 9 | **Train backend** | Where the fast model trains. |
-| 10 | **Train CUDA device** | Which GPU trains it. |
+| 10 | **Train GPUs** | Which GPUs the training may use. Tick the same ones as for labeling, or leave either on **Any free GPU**. |
 | 11 | **Epochs** | How many times the training goes through all the labeled frames, at most. |
 | 12 | **Batch size** | How many frames it trains on at once. See [Batch size and your GPU](#batch-size-and-your-gpu). |
 | 13 | **Image size** | The size, in pixels, frames are shrunk to for training. |
@@ -288,7 +289,9 @@ called a **mask**.
 4. **Model:** choose your detector.
 5. Leave the rest as it is, and click **Run**.
 
-The run's page opens.
+The run's page opens. The run joins the queue of your computer: when another run has the GPU,
+the page says `waiting for a GPU`, and the run starts by itself when the GPU is free (see
+[Manage the queue](#manage-the-queue)).
 
 **Check:** every recording's **Status** says **complete**. Click each row and read the line
 over the video: the animal should be found on nearly every frame. A recording with far fewer
@@ -329,19 +332,19 @@ than the others needs a look: click **›** on it to see its detections on the v
 | 8 | **Use every** | Detect every frame (1), or every second frame (2), and so on. Every frame is best: later steps can use fewer, but never more. |
 | 9 | **Test detection** | Tries the model on a few frames first, like **Test prompts**. |
 | 10 | **Advanced Settings** | Opens 3 more settings, shown below. |
-| 11 | **Run** | Starts the run. |
+| 11 | **Run** | Adds the run to the queue, where it starts in its turn. Grayed out until a recording is ticked and the form is complete: point at it to see what is missing. |
 | 12 | **Cancel** | Closes the dialog without starting anything. |
 | 13 | **?** | A short explanation of the setting beside it. |
 
 ### Advanced Settings for detection
 
-![The detection dialog's Advanced Settings: batch size 4, backend cuda and CUDA device 0. Numbered markers sit on each setting.](../assets/user-guides/single-animal/detect/launch-detection-advanced.png)
+![The detection dialog's Advanced Settings: batch size 4, backend cuda, and GPUs on Any free GPU with a tick box for each of the computer's two GPUs. Numbered markers sit on each setting.](../assets/user-guides/single-animal/detect/launch-detection-advanced.png)
 
 | # | Control | What it does |
 |---|---|---|
 | 1 | **Batch size** | How many frames the model looks at at once. 4 fits an 8 GB GPU; it only changes the speed. |
 | 2 | **Backend** | Where it runs: **cuda** on your computer's GPU. |
-| 3 | **CUDA device** | Which GPU, on a computer with more than one. |
+| 3 | **GPUs** | Which GPUs the run may use. **Any free GPU**, where it starts, takes whichever is free. On a computer with more than one, tick the ones this run may use. |
 
 ### The detection run's page
 
@@ -366,7 +369,9 @@ shows how many were found along the whole recording.
 | 11 | **Delete run** | Deletes the run and its results, after asking. A run that a later run was made from cannot be deleted until that one is. |
 
 While the run is going, **Cancel run** takes the place of **Delete run**: it stops the run, and
-recordings already finished keep their results. If a recording failed or was canceled,
+recordings already finished keep their results. While the run still waits in the queue, the page
+has **Remove from queue** and **Pause** instead (see [A run's page while it
+waits](#a-runs-page-while-it-waits)). If a recording failed or was canceled,
 **Retry 1 incomplete recording** (or **Retry 2 …**) appears above **Delete run** (see [If detection
 doesn't work](#if-detection-doesnt-work)).
 
@@ -404,7 +409,7 @@ Everything after this stage works from the tracking.
    ignores it.
 5. Leave the rest as it is, and click **Run**.
 
-Tracking takes seconds, on the processor rather than the GPU. Its page looks like the detection
+Tracking takes seconds, on the processor rather than the GPU, so it does not wait for one. Its page looks like the detection
 run's.
 
 **Check:** every recording's status says **complete**. Click **›** on a recording: the animal
@@ -434,7 +439,7 @@ is outlined on every frame where it is inside the field of view.
 | 8 | **Field of view** | Keep only what is inside this field of view, with how many of the ticked recordings have it. **(whole frame)** keeps everything. |
 | 9 | **Use every** | Track every frame the detection run detected, or fewer. |
 | 10 | **Advanced Settings** | Opens the tracker's 6 settings, shown below. |
-| 11 | **Run** | Starts the run. |
+| 11 | **Run** | Adds the run to the queue, where it starts in its turn. Grayed out until a recording is ticked and the form is complete: point at it to see what is missing. |
 | 12 | **Cancel** | Closes the dialog without starting anything. |
 | 13 | **?** | A short explanation of the setting beside it. |
 
@@ -494,6 +499,107 @@ with no animal: taller means more lost in that part of the recording. Click it t
 | 5 | **Next frame** | Steps one frame forward. |
 | 6 | **Masks** | Draws the animal's outline. |
 | 7 | **Frame number** | The frame shown. Type a number and press ++enter++ to go there. |
+
+## Manage the queue
+
+**Use this when** you have started more runs than your computer can do at once, and want to see
+what waits and why, or change what runs next.<br>
+**Where:** **Active processes**, at the top of the window
+
+Every run you start joins a queue and starts when a GPU is free: one run on each GPU at a
+time, in the order you added them. A run that needs no GPU, such as tracking, starts beside
+them. On a Mac the GPU runs one piece of work at a time. The queue goes on with Detail closed.
+
+1. Click **Active processes**, at the top of the window.
+2. Read the **Runs** table from the top. **order** is each run's place, and **status** says
+   how far along a run is, or why it waits.
+3. Click the run you want to change.
+4. Click **Move up** or **Move down** to change which run gets the next free GPU, or **Pause**
+   to hold the run back and **Resume** to let it go again.
+5. To hold everything back, click **Pause queue**. What is running finishes, and nothing more
+   starts until you click **Resume queue**.
+
+**Check:** the line above the table says `Queue running`, and the rows are in the order they will
+start.
+
+From a terminal, the same is done with `detail queue` ([Using the CLI](../cli.md)).
+
+### Take a waiting run out of the queue
+
+1. Click the run's row.
+2. Click **Remove from queue**, under the table.
+3. Answer **Yes**. The run is deleted, and its settings are not kept.
+
+A retry that waits is taken out the same way: the run and its earlier results stay. Once any
+part of a run has started, the button reads **Cancel run**. Both are on the run's own page too.
+
+### Start a run on a GPU another program is using
+
+Detail does not start a run on a GPU that another program is using, so the two do not run out
+of memory together. The run's **status** then reads `waiting for GPU 0, in use by another
+program`, with that GPU's number, and it starts by itself when the other program is done.
+To start it now:
+
+1. Click the run's row.
+2. Click **Start anyway**. Detail says how much of that GPU's memory is in use, and asks.
+3. Answer **Yes**.
+
+The run may then use that GPU until it ends. A retry of it waits again.
+
+### After the computer restarts
+
+Runs that were waiting carry on by themselves the next time you open Detail. A run that was
+going when the computer restarted is not started again by itself: a line under the top buttons
+says `1 run was cut off by a restart. Resume it to run it again.`
+
+1. Click **Show Active processes →** on that line.
+2. Click **Resume cut-off runs**, beside the queue's line. Each cut-off run goes to the front
+   of the queue and runs again.
+3. To drop one instead, click its row, then **Cancel run**.
+
+A detection, tracking, keypoint or embedding run does its unfinished recordings again from
+their start; recordings that had finished are kept. A training carries on from its last
+checkpoint.
+
+### The Active processes screen
+
+![The Active processes screen with a full queue: the queue's line above the Runs table, five runs in order with their status (one running on GPU 0, one waiting for a GPU, one waiting for a GPU another program is using and selected, one paused, one cut off by a restart), one failed run with no order, and the buttons under the table. Numbered markers sit on every control.](../assets/user-guides/queue/active-processes.png)
+
+| # | Control | What it does |
+|---|---|---|
+| 1 | **Pause queue** | Nothing more starts; what is running finishes. It then reads **Resume queue**. |
+| 2 | **Resume cut-off runs** | Runs again every run a restart cut off. Shown only while there is one. |
+| 3 | **Queue settings…** | How many runs that need no GPU may run at once. |
+| 4 | **The Runs table** | The queue, in order, then the runs that failed in the last week. Click a row to select it; double-click it to open the run's page. |
+| 5 | **Move up** | Moves the selected run one place towards the front. |
+| 6 | **Move down** | Moves it one place back. |
+| 7 | **Pause** | Holds the selected run back. On a paused run it reads **Resume**. |
+| 8 | **Start anyway** | Starts a run that waits for a GPU another program is using, after asking. |
+| 9 | **Remove from queue** | Takes the selected run out of the queue, after asking. Once any part of the run has started it reads **Cancel run**. |
+
+A button that does not apply to the selected run is grayed out: point at it to see why.
+**Exports** and **Imports**, under the table, list files being written out and videos being
+copied in. Every column, status and message is described in [App
+screens](../gui.md#active-processes).
+
+### A run's page while it waits
+
+![A tracking run's page while the run waits: the line waiting for a GPU, number 2 in the queue, with Remove from queue and Pause beside it, the run's status pending, and Run details. Numbered markers sit on every control.](../assets/user-guides/queue/waiting-run.png)
+
+| # | Control | What it does |
+|---|---|---|
+| 1 | **Remove from queue** | Takes the run out of the queue and deletes it, after asking. Grayed out once any part of the run has started. |
+| 2 | **Pause** | Holds the run back. It then reads **Resume**. |
+| 3 | **Run details** | Opens the settings the run was made with. |
+
+The line beside the buttons says why the run waits, and its place in the queue. The empty bar
+under it fills once the run starts, and **Cancel run** shows then.
+
+### If a run does not start
+
+The run's **status** in the **Runs** table says why it waits. Each reason is listed in [App
+screens](../gui.md#active-processes), and [Troubleshooting](../troubleshooting.md) has what to
+do about the ones that do not end by themselves.
 
 ## Save the tracks as files
 

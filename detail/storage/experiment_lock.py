@@ -34,6 +34,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from dataclasses import field
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
@@ -72,7 +73,7 @@ _PID_REUSE_SLACK_S = 5.0
 _RETRY_S = 0.1
 _MAX_ATTEMPTS = 200
 
-PROCESS_KINDS = ("app", "command", "script", "coordinator", "worker")
+PROCESS_KINDS = ("app", "command", "script", "coordinator", "worker", "scheduler")
 
 COMPUTER_ID_ENV = "DETAIL_COMPUTER_ID"
 COMPUTER_NAME_ENV = "DETAIL_COMPUTER_NAME"
@@ -139,6 +140,7 @@ def _read_machine_id(source: str) -> str | None:
         try:
             out = subprocess.run(
                 ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -557,10 +559,31 @@ class _Hold:
     token: str
     lost: bool = False
     taken_by: str = "another computer"
+    #: How many calls of ``hold`` this hold has answered: the one that took it, and each
+    #: later one that found it held. A hold is not counted for ``release`` (one release
+    #: lets go, whoever asked); this is only how a caller that took a hold for one piece
+    #: of work learns that something else asked for the experiment meanwhile
+    #: (:func:`release_unless_asked_again`).
+    asked: int = 1
+    #: Taken while this hold's files are written: by a refresh, and by the release. The
+    #: keeper lists the holds and then refreshes each, so a hold let go of in between was
+    #: refreshed all the same: its holder file was put back and the lock marked held again,
+    #: and the experiment read as in use for as long as the process lived. A process that
+    #: lets go of an experiment and lives on is rare (the app, between two experiments) but
+    #: for the job queue's scheduler, which does it for every run that ends.
+    writing: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False
+    )
 
 
 _state_lock = threading.RLock()
 _holds: dict[Path, _Hold] = {}
+#: For ``hold(wait=False)``: when each renamed ``lock.yaml`` was first met (monotonic). A
+#: caller that does not wait in the call still counts ``UNREADABLE_WAIT_S`` for it, over
+#: its own calls. Read and changed outside ``_state_lock``: its one caller is the job
+#: queue's scheduler, from the one thread that makes its ticks. A second caller on
+#: another thread would need the lock.
+_moved_seen: dict[Path, float] = {}
 _kind = "script"
 _lost_handler: Callable[[Path], None] | None = None
 _keeper: "LockKeeper | None" = None
@@ -577,6 +600,12 @@ def set_process_kind(kind: str) -> None:
         raise ValueError(f"unknown process kind {kind!r}; one of {PROCESS_KINDS}")
     global _kind
     _kind = kind
+
+
+def process_kind() -> str:
+    """What this process said it is (:func:`set_process_kind`); ``script`` when it said
+    nothing."""
+    return _kind
 
 
 def on_hold_lost(handler: Callable[[Path], None] | None) -> None:
@@ -733,6 +762,7 @@ def hold(
     take_over: bool = False,
     force: bool = False,
     progress: Callable[[float, str], None] | None = None,
+    wait: bool = True,
 ) -> None:
     """Take the experiment for this process and keep it fresh until ``release`` or exit.
 
@@ -745,19 +775,29 @@ def hold(
         force: With ``take_over``, also take one another computer is still using, then
             wait ``LOCK_FORCE_WAIT_S`` before returning so that computer has stopped.
         progress: ``progress(fraction, message)``, driven during the forced wait.
+        wait: False for a caller that tries again by itself and must not stand still:
+            the job queue's scheduler, at each tick. Nothing is read a second time
+            inside the call. A ``lock.yaml`` that is empty or cannot be read, and one
+            renamed for a take-over, is refused at once as being opened, where the call
+            otherwise reads again for up to ``UNREADABLE_WAIT_S``. A renamed file is
+            still cleared as a dead taker's once it has been met for that long, counted
+            from this process's first such call that met it.
 
     Raises:
         ExperimentInUseError: Another computer holds it (in use, closing, being opened).
         ExperimentLeftOpenError: Another computer left it open and ``take_over`` is false.
         ComputerIdError: This computer has no readable machine id. Nothing is written.
-        ValueError: ``force`` without ``take_over``.
+        ValueError: ``force`` without ``take_over``, or with ``wait=False``: a forced
+            take-over waits ``LOCK_FORCE_WAIT_S``.
     """
     if force and not take_over:
         raise ValueError("force=True needs take_over=True")
+    if force and not wait:
+        raise ValueError("force=True waits, so it cannot be asked with wait=False")
     experiment_dir = _key(experiment_dir)
     cid = computer_id()
     try:
-        _hold(experiment_dir, cid, take_over, force, progress)
+        _hold(experiment_dir, cid, take_over, force, progress, wait)
     except PermissionError as exc:
         # The lock folder is not a name the user knows; the experiment's folder is.
         raise PermissionError(exc.errno, exc.strerror, str(experiment_dir)) from exc
@@ -769,18 +809,43 @@ def _hold(
     take_over: bool,
     force: bool,
     progress: Callable[[float, str], None] | None,
+    wait: bool = True,
 ) -> None:
-    with _state_lock:
-        existing = _holds.get(experiment_dir)
-    if existing is not None and not existing.lost:
-        if _check_hold(experiment_dir, existing, cid) == "ok":
-            return
-    with _state_lock:
-        _holds.pop(experiment_dir, None)
+    while True:
+        with _state_lock:
+            existing = _holds.get(experiment_dir)
+        if (
+            existing is not None
+            and not existing.lost
+            and _check_hold(experiment_dir, existing, cid) == "ok"
+        ):
+            # The look above read ``lock.yaml`` outside the state lock. This call has
+            # the hold only once it is counted on it: a hold that was let go of during
+            # the look (``release_unless_asked_again``, which still saw nobody else)
+            # is no hold, and returning here left the caller holding nothing.
+            with _state_lock:
+                if _holds.get(experiment_dir) is existing:
+                    existing.asked += 1
+                    return
+            continue  # let go of, or replaced, during the look: look again
+        # No hold of this process, or one that is lost or gone: forget it and take the
+        # experiment below. Only the hold this call looked at is forgotten, never one
+        # another thread took meanwhile: that one is looked at in its turn.
+        with _state_lock:
+            if _holds.get(experiment_dir) is existing:
+                _holds.pop(experiment_dir, None)
+                break
 
     path = _lock_path(experiment_dir)
-    unreadable_until = time.monotonic() + UNREADABLE_WAIT_S
-    moved_seen: dict[str, float] = {}
+    unreadable_until = time.monotonic() + (UNREADABLE_WAIT_S if wait else 0.0)
+    # A caller that does not wait counts the time over its calls, and forgets a renamed
+    # file that went by itself: its take-over was finished.
+    moved_seen: dict[Path, float] = {} if wait else _moved_seen
+    if not wait:
+        still_there = _moved_locks(experiment_dir)
+        for seen in [each for each in _moved_seen if each.parent == path.parent]:
+            if seen not in still_there:
+                del _moved_seen[seen]
     for _attempt in range(_MAX_ATTEMPTS):
         try:
             record = _read_lock_file(path)
@@ -799,12 +864,23 @@ def _hold(
             moved = _moved_locks(experiment_dir)
             if moved:
                 now = time.monotonic()
+                cleared = False
                 for moved_lock in moved:
-                    first_seen = moved_seen.setdefault(moved_lock.name, now)
+                    first_seen = moved_seen.setdefault(moved_lock, now)
                     if now - first_seen >= UNREADABLE_WAIT_S:
                         with contextlib.suppress(OSError):
                             atomic.unlink(moved_lock)
-                time.sleep(_RETRY_S)
+                        if not wait:
+                            # Counted again from the next call, should it still be
+                            # there. A waiting call tries it again at its next look.
+                            moved_seen.pop(moved_lock, None)
+                        cleared = True
+                if wait:
+                    time.sleep(_RETRY_S)
+                elif not cleared:
+                    raise ExperimentInUseError(
+                        being_opened_text(), read_holder(experiment_dir)
+                    )
                 continue
             try:
                 token = _create_lock(experiment_dir, cid, computer_name())
@@ -872,13 +948,53 @@ def release(experiment_dir: Path | str) -> None:
     experiment_dir = _key(experiment_dir)
     with _state_lock:
         hold_ = _holds.pop(experiment_dir, None)
+    _let_go(experiment_dir, hold_)
+
+
+def _let_go(experiment_dir: Path, hold_: _Hold | None) -> None:
+    """Write the clean stop of a hold that was just taken out of ``_holds``."""
     if hold_ is None or hold_.lost:
         return
     try:
-        _clean_stop(experiment_dir, hold_, computer_id())
+        with hold_.writing:  # a refresh of this hold has ended, or will write nothing
+            _clean_stop(experiment_dir, hold_, computer_id())
     except OSError:
         if lock_dir(experiment_dir).exists():
             raise
+
+
+def release_unless_asked_again(experiment_dir: Path | str) -> bool:
+    """Let go of an experiment that was taken for one piece of work, unless something
+    else in this process has asked for it since it was taken.
+
+    For a caller that opens an experiment this process did not hold, works in it and
+    lets go again: the app cancelling a run of an experiment it does not have open. A
+    hold is one for each folder for the whole process and is not counted, so when the
+    user opens that experiment in the app while the work still runs, the app's ``hold``
+    finds this hold and takes none. A plain ``release`` at the end of the work then let
+    go of the experiment the app showed as open, and another computer could take it
+    over while the app wrote in it. Here the check and the letting go are one step:
+    a ``hold`` from another thread either came before, and nothing is let go of, or
+    comes after, and takes the experiment anew.
+
+    Known limits, both on the side of holding too long, never too short. Two such
+    callers at work in one experiment at once each see the other's ask, so neither
+    lets go: the experiment stays held until this process opens and closes it, or
+    exits. And a caller whose own work asks for the experiment a second time does not
+    let go either.
+
+    Returns:
+        True when the experiment is not held by this process any more (it was let go
+        of, or was not held); False when it was kept for whoever asked.
+    """
+    experiment_dir = _key(experiment_dir)
+    with _state_lock:
+        hold_ = _holds.get(experiment_dir)
+        if hold_ is not None and not hold_.lost and hold_.asked > 1:
+            return False
+        hold_ = _holds.pop(experiment_dir, None)
+    _let_go(experiment_dir, hold_)
+    return True
 
 
 def _release_all() -> None:
@@ -979,7 +1095,11 @@ def refuse_if_held_elsewhere(experiment_dir: Path | str) -> None:
 
 
 class LockKeeper(threading.Thread):
-    """One daemon thread per process that refreshes every hold the process has."""
+    """One daemon thread per process that refreshes every hold the process has.
+
+    No error of a refresh ends it. Ended, it would refresh nothing for the rest of the
+    process's life, and another computer could take an experiment that is still in use.
+    """
 
     def __init__(self) -> None:
         super().__init__(name="detail-lock-keeper", daemon=True)
@@ -1001,8 +1121,12 @@ class LockKeeper(threading.Thread):
                 continue
             try:
                 LockKeeper._refresh(experiment_dir, hold_)
-            except (OSError, ComputerIdError):
-                if not lock_dir(experiment_dir).exists():
+            except Exception:  # noqa: BLE001 — the boundary of this thread (above)
+                try:
+                    gone = not lock_dir(experiment_dir).exists()
+                except OSError:
+                    gone = False  # a drive that does not answer: the hold is kept
+                if gone:
                     with _state_lock:
                         if _holds.get(experiment_dir) is hold_:
                             del _holds[experiment_dir]
@@ -1024,13 +1148,20 @@ class LockKeeper(threading.Thread):
         if outcome == "gone":
             if not experiment_dir.exists():
                 raise FileNotFoundError(experiment_dir)
-            # Nothing holds the experiment (its lock folder was removed): take it again.
-            with _state_lock:
-                if _holds.get(experiment_dir) is hold_:
+            # Nothing holds the experiment (its lock folder was removed): take it again,
+            # unless this process let go of it since this pass listed it.
+            with hold_.writing:
+                with _state_lock:
+                    if _holds.get(experiment_dir) is not hold_:
+                        return
                     del _holds[experiment_dir]
-            with contextlib.suppress(ExperimentInUseError):
-                hold(experiment_dir)
+                with contextlib.suppress(ExperimentInUseError):
+                    hold(experiment_dir)
             return
-        _write_holder(experiment_dir, cid, _kind)
-        _set_released(experiment_dir, hold_.token, False)
-        _prune_own_computer(experiment_dir, cid)
+        with hold_.writing:
+            with _state_lock:
+                if _holds.get(experiment_dir) is not hold_:
+                    return  # let go of since this pass listed it: nothing is written
+            _write_holder(experiment_dir, cid, _kind)
+            _set_released(experiment_dir, hold_.token, False)
+            _prune_own_computer(experiment_dir, cid)

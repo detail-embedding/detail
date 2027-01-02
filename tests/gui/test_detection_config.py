@@ -115,7 +115,7 @@ def test_a_cuda_box_still_opens_on_sam3(qapp, monkeypatch, real_machine):
 
     assert widget.config()["model_id"] == "sam3"
     assert widget._compute.backend.currentText() == "cuda"
-    assert widget._compute.device.isEnabled()
+    assert widget._compute.gpus.isEnabled()
     assert not widget._prompt.isHidden()  # a prompted model keeps its prompt rows
     assert widget.validation_error() is None
 

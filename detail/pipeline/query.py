@@ -35,6 +35,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
+from dataclasses import field
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +43,9 @@ import numpy as np
 from detail.analysis import clip_query as clip_query_analysis
 from detail.configs.query import DEFAULT_METHOD, QueryConfig
 from detail.configs.method_params import resolve_method_params
+from detail.core.dataclasses import ComputeTarget
+from detail.core.dataclasses import optional_compute
+from detail.core.dataclasses import optional_compute_entry
 from detail.core.progress import (
     ThrottledProgress,
     best_effort,
@@ -50,7 +54,12 @@ from detail.core.progress import (
 )
 from detail.core.registries import QUERY_METHODS
 from detail.core.utils import utc_timestamp
-from detail.executor.runners import AnalysisModule, job_params, register_analysis_module
+from detail.executor.runners import (
+    AnalysisModule,
+    check_given_compute,
+    job_params,
+    register_analysis_module,
+)
 from detail.pipeline.behavior_artifact import (
     bring_frame_views_current,
     coverage_for,
@@ -145,6 +154,8 @@ class QueryJob:
     created_at: str
     background_seed: int = 0
     min_match_ns: int = 0
+    # Where it runs: this computer's CPU, and written only when it is anything else.
+    compute: ComputeTarget = field(default_factory=ComputeTarget.cpu)
 
     def to_dict(self) -> dict:
         return {
@@ -160,6 +171,7 @@ class QueryJob:
             "created_at": self.created_at,
             "background_seed": self.background_seed,
             "min_match_ns": self.min_match_ns,
+            **optional_compute_entry(self.compute),
         }
 
     @classmethod
@@ -177,6 +189,7 @@ class QueryJob:
             created_at=str(data.get("created_at") or ""),
             background_seed=int(data.get("background_seed") or 0),
             min_match_ns=int(data["min_match_ns"]),
+            compute=optional_compute(data),
         )
 
 
@@ -549,6 +562,8 @@ class QueryModule(AnalysisModule):
         # behaviors — stay outside the model, so the enriched dict is returned unchanged
         # rather than merging a partial model_dump() over it.
         QueryConfig.model_validate(config)
+        # Every query method runs on the CPU, so a compute that names a GPU is refused.
+        check_given_compute(config, ["cpu"], what="query")
         search = list(config.get("source_recording_ids") or [])
         embed_run_id = config.get("embed_run_id")
         track_id = int(config.get("track_id", 0))
@@ -786,6 +801,7 @@ class QueryModule(AnalysisModule):
             created_at=utc_timestamp(),
             background_seed=int(config.get("background_seed") or 0),
             min_match_ns=_min_match_ns(config),
+            compute=config.get("compute") or ComputeTarget.cpu(),
         )
 
     def run_dir_for(self, experiment_root, job):

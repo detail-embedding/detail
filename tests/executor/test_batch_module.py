@@ -17,6 +17,7 @@ from detail.executor.runners import (
     register_processing_module,
 )
 from detail.storage import runs as runs_store
+from tests import queue_stand_in
 
 # Fake batch modules the tests register share this id prefix so the fixture can drop
 # exactly them — not the real modules that ``run_processing`` registers during a test.
@@ -96,6 +97,7 @@ def test_batch_module_runs_once_over_the_subset(tmp_path):
     _seed_run(proj, "run_001", "_fake_batch_ok", ["s1", "s2", "s3"], {"transform": "x"})
 
     events: list = []
+    queue = queue_stand_in.GivesInTurn("all")
     RunOrchestrator(
         proj,
         "run_001",
@@ -104,7 +106,12 @@ def test_batch_module_runs_once_over_the_subset(tmp_path):
         {"transform": "x"},
         events.append,
         "",
+        queue=queue,
     ).run()
+
+    # The batch is one piece of the run, `all`, which this process does itself.
+    assert queue.kinds("all") == ["started", "finished"]
+    assert queue.told[-1][1]["status"] == "complete"
 
     # run_batch fired exactly once, over the whole subset — never the per-recording path.
     batch_calls = [c for c in calls if c[0] == "run_batch"]
@@ -155,7 +162,14 @@ def test_batch_progress_moves_within_a_single_recording(tmp_path):
     _seed_run(proj, "run_003", "_fake_batch_tick", ["s1"], {})
     events: list = []
     RunOrchestrator(
-        proj, "run_003", "_fake_batch_tick", ["s1"], {}, events.append, ""
+        proj,
+        "run_003",
+        "_fake_batch_tick",
+        ["s1"],
+        {},
+        events.append,
+        "",
+        queue=queue_stand_in.GivesInTurn("all"),
     ).run()
 
     fracs = [processing_progress_fraction(e)[0] for e in events]
@@ -177,9 +191,21 @@ def test_batch_failure_fails_the_whole_run(tmp_path):
     calls: list = []
     _register_fake_batch("_fake_batch_fail", calls, fail=True)
     _seed_run(proj, "run_002", "_fake_batch_fail", ["s1", "s2"], {})
+    queue = queue_stand_in.GivesInTurn("all")
     RunOrchestrator(
-        proj, "run_002", "_fake_batch_fail", ["s1", "s2"], {}, lambda p: None, ""
+        proj,
+        "run_002",
+        "_fake_batch_fail",
+        ["s1", "s2"],
+        {},
+        lambda p: None,
+        "",
+        queue=queue,
     ).run()
+    assert queue.told[-1] == (
+        "finished",
+        {"key": "all", "status": "failed", "error": "ValueError: boom"},
+    )
     record = runs_store.read_run(proj.dir, "run_002")
     assert record["status"] == "failed"
     assert all(v["status"] == "failed" for v in record["per_recording"].values())
@@ -192,11 +218,16 @@ def test_run_processing_validates_batch_once(tmp_path, monkeypatch):
         proj.create_recording(sid)
     calls: list = []
     _register_fake_batch("_fake_batch_validate", calls)
-    # Stub the coordinator spawn (don't leave a detached subprocess); run_processing
-    # validates up front, and we assert that branch fired once over the whole subset,
-    # not per-recording.
-    monkeypatch.setattr("detail.api.experiment.spawn_coordinator", lambda *a, **k: 4321)
+    # Stand in for the add to the queue (no scheduler starts a coordinator);
+    # run_processing validates up front, and we assert that branch fired once over the
+    # whole subset, not per-recording.
+    added = queue_stand_in.adds_nothing(monkeypatch)
     proj.run_processing("_fake_batch_validate", ["s1", "s2"], {"transform": "x"})
     validate_calls = [c for c in calls if c[0] == "validate_batch"]
     assert len(validate_calls) == 1
     assert validate_calls[0][1] == ("s1", "s2")
+    # A batch module is one piece of its run's entry: the whole subset.
+    [entry] = added
+    assert [
+        (piece["key"], piece["recording_id"]) for piece in entry["steps"][0]["pieces"]
+    ] == [("all", None)]

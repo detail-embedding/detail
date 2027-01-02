@@ -86,10 +86,12 @@ def test_json_prints_one_object_that_is_the_report(experiment_dir):
     assert result.exit_code == 1
     body = json.loads(result.stdout)
     report = file_check.check_experiment_files(experiment_dir)
-    assert body["experiment"] == "samples" and body["experiment_number"] == 1
+    assert body["experiment"] == "samples"
+    # The newest set holds runs on any free GPU, which take an experiment to 2.
+    assert body["experiment_number"] == report.experiment_number == 2
     assert body["detail_version"] == report.detail_version
     assert body["ok"] is False and body["counts"] == report.counts
-    assert body["features"] == [] and body["feature_problems"] == []
+    assert body["features"] == ["compute_field"] and body["feature_problems"] == []
     assert [file_check.FileResult(**entry) for entry in body["files"]] == list(
         report.files
     )

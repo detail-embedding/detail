@@ -8,7 +8,8 @@ first file is written, *how* a stored file is told to hold it (for the file chec
 test that raises it through every launch path. A row missing one is a feature that an
 older copy quietly misreads, or one the file check cannot find.
 
-The list has no row yet, so the check is shown to work on planted rows.
+The check runs on the real rows (the first is ``compute_field``, #281) and is shown to
+work on planted ones.
 """
 
 from __future__ import annotations

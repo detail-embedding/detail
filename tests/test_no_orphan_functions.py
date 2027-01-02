@@ -48,18 +48,22 @@ _SHAPES = (
     "the file check calls only derive_shape and has_shape, and no reader compares shapes"
 )
 
-_NUMBER = (
-    "the experiment's number (DESIGN_PLAN.md §3): no feature raises it yet, so nothing in "
-    "detail/ calls it; the first row of formats.EXPERIMENT_FEATURES adds the call, and the "
-    "file check (#182) calls the detector"
-)
-
 _ORPHANS_WITH_REASONS = {
     "started_code": "reads back what a process recorded of its starting code (§6 *A run "
     "keeps its code*); the tests of the start record and of each entry point read it. "
     "Nothing in detail/ needs to: a launch asks started_fingerprint() and code_changed()",
-    "job_features": _NUMBER,
-    "require_number": _NUMBER,
+    # --- the job queue (§6), built before its callers --------------------------------- #
+    # #284 built the queue as a mechanism nothing launched through. #285 sends every
+    # launch through it, in stages: its groundwork (the executor's submit, start and
+    # add_run, and the worker's start), the launches and coordinators, the queue's read
+    # side, the cancels, reconcile and the delete refusals are in, and each has its
+    # callers.
+    # #286 builds the queue's actions in two parts. The first is the API: the rest of
+    # `Queue`, the sentences both surfaces say, and the listing. The second is the
+    # `detail queue` commands, which call the one offer of Start anyway. The
+    # out-of-memory sentence was the last line here: the three commands that run a model
+    # in their own process and the app's window say it now, so nothing of the queue is
+    # left in this list.
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",

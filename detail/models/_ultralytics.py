@@ -38,13 +38,32 @@ if TYPE_CHECKING:
 _NOT_A_CHECKPOINT = (TypeError, AttributeError, RuntimeError)
 
 
+#: The oldest Ultralytics that stays on the GPU its process was given: an older one
+#: rewrites ``CUDA_VISIBLE_DEVICES`` with the device number it is handed, so a run the queue
+#: gave GPU 2 loaded on another card. ``pyproject.toml`` asks for the same version; this is
+#: for a copy of Detail that was updated and not installed again.
+OLDEST_VERSION = "8.4.87"
+
+
 def import_ultralytics():
-    """Import ultralytics with its network side-effects disabled, and return it."""
+    """Import ultralytics with its network side-effects disabled, and return it.
+
+    Raises:
+        UserInputError: The one installed is older than :data:`OLDEST_VERSION`.
+    """
+    from packaging.version import Version
+
     # Must be the string "true": the check is
     # `str(os.getenv("YOLO_OFFLINE", "")).lower() == "true"` — "1" is silently ignored.
     os.environ.setdefault("YOLO_OFFLINE", "true")
     import ultralytics
 
+    if Version(ultralytics.__version__) < Version(OLDEST_VERSION):
+        raise UserInputError(
+            f"Ultralytics {ultralytics.__version__} is too old for this Detail: it can run "
+            "a model on another GPU than the one the run was given. Update it with "
+            f'uv pip install "ultralytics>={OLDEST_VERSION},<8.5", then start the run again.'
+        )
     return ultralytics
 
 

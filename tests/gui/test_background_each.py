@@ -73,6 +73,10 @@ DROPS_ITS_FAILURE = {
         "leaves it None, no part of the screen waits on the answer, and it is asked again "
         "ten seconds later"
     ),
+    "queue_listener.py::QueueListener._tick": (
+        "the read of the job queue: `_answer` catches whatever it raises and hands it over, "
+        "and the listener tells its place"
+    ),
     "arena.py::SceneGeometryDialog.__init__": (
         "the time beside the frame number; the row shows no time rather than a guessed one, "
         "and nothing in the dialog waits on it"

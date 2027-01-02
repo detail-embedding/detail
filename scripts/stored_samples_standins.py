@@ -21,6 +21,10 @@ weights file. What a model declares (its id, variants, output sizes, what it rec
 run) is therefore the real model's. A stand-in "checkpoint" is a small JSON file: the
 trainer stand-in writes one, and the loader stand-ins read it.
 
+**PyTorch's answer about GPUs is stood in too** (:func:`_sees_gpus`): it sees none, on
+whatever computer builds, except in the one step that launches runs on a GPU. That step
+sets :data:`SEES_GPUS_ENV`, which its runs' processes inherit. No GPU is used either way.
+
 Nothing in ``detail/`` names this module, and it must never be imported by a test or by
 the app.
 """
@@ -29,12 +33,14 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from pathlib import Path
 
 import cv2
 import numpy as np
 import yaml
 
+from detail.core import utils
 from detail.core.dataclasses import Detection
 from detail.core.dataclasses import FrameResult
 from detail.core.dataclasses import ModelReadiness
@@ -59,6 +65,16 @@ CHECKPOINT_MARK = "detail-stand-in-checkpoint"
 #: width; nothing stores a patch grid, so its width is not part of any stored file.
 _PATCH_FEATURES = 16
 _EVERY_BACKEND = ["cpu", "cuda", "mps"]
+#: Set while a build launches runs on its stand-in GPUs.
+SEES_GPUS_ENV = "DETAIL_SAMPLE_BUILD_SEES_GPUS"
+
+
+def _sees_gpus() -> bool:
+    """Whether this process may ask for an NVIDIA GPU, in PyTorch's place."""
+    return SEES_GPUS_ENV in os.environ
+
+
+utils.cuda_available = _sees_gpus
 
 
 def _ready() -> ModelReadiness:

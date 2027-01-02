@@ -30,8 +30,10 @@ is read **on the UI thread** by the quit guard; `list_active` is expected to run
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any, Callable
 
 from detail.core.dataclasses import ACTIVE_STATUSES, FAILED_STATUSES
@@ -57,6 +59,17 @@ class ActiveRun:
     #: reason to come back to a *finished* one. A `detail` rather than a second `label` because
     #: it is its own column and its own sort.
     detail: str = ""
+    #: The job queue's columns (``DESIGN_PLAN.md`` §6 *The listing*), for a record this
+    #: computer's queue lists: its entry's place in the queue (1-based), the GPUs its
+    #: pieces are on, the queue's own status text, and the entry's id. A record the queue
+    #: does not list keeps these defaults, and so does every row when the queue cannot be
+    #: read.
+    position: int | None = None
+    gpus: tuple[int, ...] = ()
+    status_text: str = ""
+    entry_id: str | None = None
+    #: When the first of the entry's pieces started; "" while none has.
+    started_at: str = ""
 
     @property
     def is_failed(self) -> bool:
@@ -233,21 +246,69 @@ def _safe(fn, default):
         return default
 
 
+def _ids(experiment, specs: Iterable[RunKind], statuses) -> dict[str, list[str]]:
+    """``{kind: [run id, ...]}`` for one experiment's runs whose status is one of
+    ``statuses``."""
+    out: dict[str, list[str]] = {}
+    for spec in specs:
+        ids = [
+            str(_field(record, "id"))
+            for record in _safe(lambda s=spec: getattr(experiment, s.records), [])
+            if _field(record, "status") in statuses
+        ]
+        if ids:
+            out[spec.kind] = ids
+    return out
+
+
 def active_ids(experiment) -> dict[str, list[str]]:
     """``{kind: [run id, ...]}`` for one experiment's runs that are still going.
 
     The quit guard's question, asked of the same table the listing uses — it had its own
     four-family copy, and `clusterer` and `distill` were not in it.
     """
-    out: dict[str, list[str]] = {}
-    for spec in RUN_KINDS:
-        ids = [
-            str(_field(record, "id"))
-            for record in _safe(lambda s=spec: getattr(experiment, s.records), [])
-            if _field(record, "status") in ACTIVE_STATUSES
-        ]
-        if ids:
-            out[spec.kind] = ids
+    return _ids(experiment, RUN_KINDS, ACTIVE_STATUSES)
+
+
+def waiting_ids(experiment) -> dict[str, list[str]]:
+    """``{kind: [run id, ...]}`` for one experiment's runs that wait in the job queue: the
+    records whose status is ``pending``.
+
+    Less the families that do not survive a quit (`RunKind.survives_quit`): the quit prompt
+    tells waiting work from running work with it. So **an import is never counted**. A video
+    import that waits in the app's own import queue also reads ``pending``, and it is not in
+    the job queue.
+    """
+    return _ids(experiment, (s for s in RUN_KINDS if s.survives_quit), ("pending",))
+
+
+def _queue_columns(experiment, runs: list[ActiveRun], listed: dict) -> list[ActiveRun]:
+    """``runs`` of one experiment, each that the queue lists with its entry's place, GPUs,
+    status text, id and start.
+
+    A record is matched to an entry as `Queue.find` matches one: by the experiment as
+    `queue_store.experiment_key` spells it, the run's kind and its id. So any spelling of the
+    experiment's folder (a relative path, a path through a symbolic link) finds the entry. The
+    key is worked out once for the experiment, not once for each record.
+    """
+    if not listed:
+        return runs
+    from detail.storage import queue_store
+
+    key = queue_store.experiment_key(experiment.dir)
+    out = []
+    for run in runs:
+        entry = listed.get((key, run.kind, run.run_id))
+        if entry is not None:
+            run = dataclasses.replace(
+                run,
+                position=entry.position,
+                gpus=entry.gpus,
+                status_text=entry.status_text,
+                entry_id=entry.id,
+                started_at=entry.started_at or "",
+            )
+        out.append(run)
     return out
 
 
@@ -317,7 +378,15 @@ def run_line(run: ActiveRun) -> str:
 
 
 def list_active(*, include_failed: bool = True) -> list[ActiveRun]:
-    """Every run that is pending or running, newest first, across every experiment.
+    """Every run that is pending or running, across every experiment: the runs this computer's
+    job queue lists first, in queue order, then the rest, newest first.
+
+    **The queue joins the listing here** (``DESIGN_PLAN.md`` §6 *The listing*). A record the
+    queue lists takes its entry's place, GPUs, status text and id (`ActiveRun.position`,
+    ``gpus``, ``status_text``, ``entry_id``). The queue's file is read **once for each call**,
+    not once for each record (`api.queue.listed_runs`). A queue that cannot be read costs the
+    queue's columns, never the listing: every row then keeps the shape it has without a queue,
+    as it does on a computer whose id cannot be read.
 
     ``include_failed`` also returns runs that ended badly — ``failed`` or ``cancelled`` — and
     **keeps returning them until the run is deleted.** Nothing records that a row has been seen:
@@ -334,14 +403,20 @@ def list_active(*, include_failed: bool = True) -> list[ActiveRun]:
     *finished* runs. Exports and imports do, for two different reasons — see
     `RunKind.keep_finished`.
     """
+    # `api.queue` imports this module for its table of kinds.
+    from detail.api import queue as api_queue
     from detail.api.experiment import Experiment
 
     wanted = set(ACTIVE_STATUSES) | (set(FAILED_STATUSES) if include_failed else set())
     keep = {spec.kind: spec.keep_finished for spec in RUN_KINDS if spec.keep_finished}
+    listed = _safe(api_queue.listed_runs, {})
     out: list[ActiveRun] = []
     spare: dict[str, list[ActiveRun]] = {}
     for experiment in _safe(Experiment.list_all, []):
-        for run in _runs_of(experiment):
+        runs = _runs_of(experiment)
+        for run in _safe(
+            lambda e=experiment, r=runs: _queue_columns(e, r, listed), runs
+        ):
             if run.status in wanted:
                 out.append(run)
             elif run.kind in keep:
@@ -355,4 +430,10 @@ def list_active(*, include_failed: bool = True) -> list[ActiveRun]:
         # per-experiment cap would be a workspace-wide cap of N x however many experiments there
         # happen to be — a bound that grows with the thing it is bounding.
         out.extend(sorted(finished, key=newest, reverse=True)[: keep[kind]])
-    return sorted(out, key=newest, reverse=True)
+    # The queue's rows first, in its order: that is the order they will run in. The rest follow
+    # as they always did.
+    queued = sorted(
+        (run for run in out if run.position is not None), key=lambda r: r.position
+    )
+    rest = [run for run in out if run.position is None]
+    return queued + sorted(rest, key=newest, reverse=True)

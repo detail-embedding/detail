@@ -61,6 +61,8 @@ from detail.models.hf_access import HFHubModel
 from detail.storage import experiment as experiment_store
 from detail.storage import recording as recording_store
 from detail.storage.zarr_io import DetectionPartWriter
+from tests import gpu_memory
+from tests import queue_files
 
 H, W = 24, 32
 
@@ -2947,6 +2949,7 @@ class _FakeRun:
         self._events = events
         self.status = "complete"
         self.id = "run_01"
+        self.waiting = None  # started: a driver asks every handle why it waits first
 
     def progress(self):
         yield from self._events
@@ -3182,6 +3185,91 @@ def test_detection_prompt_test_cli_summary_and_save(tmp_path):
         / "try01"
     )
     assert (save_dir / "test.json").is_file()
+
+
+@pytest.mark.parametrize("ending", sorted(queue_files.MODEL_RUN_ENDINGS))
+def test_detection_prompt_test_tells_the_queue_it_is_there(
+    tmp_path, monkeypatch, ending
+):
+    """An interactive tool is not queued: it says ``hello`` before its model runs and
+    ``bye`` when it stops, also after an error and after Ctrl-C (§6 *Interactive
+    tools*). ``tests/tools/test_quick_segment.py`` and
+    ``tests/pipeline/test_keypoint_preview.py`` hold the other two commands."""
+    from detail.api.recording import Recording
+
+    proj_dir = _make_detection_recording(tmp_path)
+    told = queue_files.watch_model_run(
+        monkeypatch,
+        Recording,
+        "run_prompt_test",
+        fails=queue_files.MODEL_RUN_ENDINGS[ending],
+    )
+    with _registered():
+        result = _runner().invoke(
+            main,
+            [
+                "detection",
+                "prompt-test",
+                "--experiment",
+                str(proj_dir),
+                "--recording",
+                "recording_001",
+                "--model",
+                "fake_check",
+                "--backend",
+                "cpu",
+                "--class",
+                "mouse",
+                "--prompt",
+                "a mouse",
+                "--n",
+                "2",
+            ],
+        )
+    queue_files.assert_hello_then_bye(told, result, ending)
+
+
+@pytest.mark.parametrize("at", gpu_memory.RUNS_OUT_AT)
+@pytest.mark.parametrize(
+    "run_on", [gpu_memory.TOOL_GPU, gpu_memory.OTHER_GPU], ids=["held", "not held"]
+)
+def test_detection_prompt_test_that_runs_out_of_gpu_memory_prints_the_one_line(
+    tmp_path, monkeypatch, at, run_on
+):
+    """The command's one ``Error:`` line is the text both surfaces say, which names
+    the run of the queue on that GPU when there is one, then the command that pauses
+    the queue (§6 *Interactive tools, and running out of GPU memory*). The GPU is the
+    one ``nvidia-smi`` numbers 1, which the model's own error calls GPU 0.
+    ``tests/tools/test_quick_segment.py`` and
+    ``tests/pipeline/test_keypoint_preview.py`` hold the other two commands."""
+    proj_dir = _make_detection_recording(tmp_path)
+    gpu_memory.two_numberings(monkeypatch, tmp_path)
+    gpu_memory.detection_model(monkeypatch, at)
+    with gpu_memory.a_run_on(monkeypatch, proj_dir, run_on) as text:
+        result = _runner().invoke(
+            main,
+            [
+                "detection",
+                "prompt-test",
+                "--experiment",
+                str(proj_dir),
+                "--recording",
+                "recording_001",
+                "--model",
+                gpu_memory.DETECTION_MODEL_ID,
+                "--backend",
+                "cuda",
+                "--device",
+                str(gpu_memory.TOOL_GPU),
+                "--class",
+                "mouse",
+                "--prompt",
+                "a mouse",
+                "--n",
+                "2",
+            ],
+        )
+    gpu_memory.assert_the_one_error_line(result, text, held=run_on == 1)
 
 
 def test_detection_prompt_test_cli_rejects_zero_frames(tmp_path):
@@ -5397,7 +5485,7 @@ def test_keypoints_track_is_process_keypoint_track_and_types_method_params(
         base + ["--detect", "kd_01", "--tracking-ref", "recording_001:track_02"],
     )
     assert "stop here" in result.output
-    # An aux spec (§6.5): run_spec.resolve_into_config resolves it per recording.
+    # An aux spec (§6.5): run_spec.choose_upstream_runs resolves it per recording.
     assert seen["config"]["tracking_spec"] == {"ref": "recording_001:track_02"}
     assert seen["config"]["tracking_run_id"] is None
 

@@ -34,11 +34,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from detail.core import run_selection
+from detail.core.dataclasses import ComputeTarget
+from detail.core.dataclasses import optional_compute
+from detail.core.dataclasses import optional_compute_entry
 from detail.core.installed import is_importable
 from detail.core.progress import PhaseClock, ThrottledProgress
 from detail.core.utils import utc_timestamp
 from detail.executor.runners import (
     AnalysisModule,
+    check_given_compute,
     job_params,
     register_analysis_module,
 )
@@ -88,6 +92,8 @@ class TemporalClusteringJob:
     trajectory_split_gap_ns: int | None = None
     created_at: str = ""
     embed_run_ids: dict[str, str] = field(default_factory=dict)
+    # Where it runs: this computer's CPU, and written only when it is anything else.
+    compute: ComputeTarget = field(default_factory=ComputeTarget.cpu)
 
     def embed_run_for(self, recording_id: str) -> str:
         """``recording_id``'s own embedding run, from ``embed_run_ids``.
@@ -112,6 +118,7 @@ class TemporalClusteringJob:
             "method_params": dict(self.method_params),
             "trajectory_split_gap_ns": self.trajectory_split_gap_ns,
             "created_at": self.created_at,
+            **optional_compute_entry(self.compute),
         }
 
     @classmethod
@@ -126,6 +133,7 @@ class TemporalClusteringJob:
             method_params=dict(data.get("method_params") or {}),
             trajectory_split_gap_ns=data.get("trajectory_split_gap_ns"),
             created_at=str(data.get("created_at") or ""),
+            compute=optional_compute(data),
         )
 
 
@@ -414,6 +422,8 @@ class TemporalClusteringModule(AnalysisModule):
 
         experiment_dir = Path(experiment_dir)
         model = TemporalClusteringConfig.model_validate(config)
+        # Every method runs on the CPU, so a compute that names a GPU is refused.
+        check_given_compute(config, ["cpu"], what="temporal clustering")
         recordings = list(model.source_recording_ids)
         if not recordings:
             raise ValueError(
@@ -482,6 +492,7 @@ class TemporalClusteringModule(AnalysisModule):
             method_params=dict(config.get("method_params") or {}),
             trajectory_split_gap_ns=config.get("trajectory_split_gap_ns"),
             created_at=utc_timestamp(),
+            compute=config.get("compute") or ComputeTarget.cpu(),
         )
 
     def run_dir_for(self, experiment_root, job):

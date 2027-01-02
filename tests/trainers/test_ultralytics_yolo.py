@@ -1,4 +1,17 @@
-"""UltralyticsYOLOTrainer: registration, hyperparams, readiness (no live train)."""
+"""UltralyticsYOLOTrainer: registration, hyperparams, readiness, the device (no live train).
+
+**A class guarded here: a GPU number that outlives the process it belongs to** (#283). A
+trainer is handed its process's own CUDA number, and Ultralytics saves that number twice: in
+the checkpoint and in ``run/args.yaml``. ``resume`` took ``device`` and never passed it on, so
+a resumed training ran on the checkpoint's number. That is another GPU, or none, wherever the
+two processes see different GPUs: ``CUDA_VISIBLE_DEVICES`` changed, a card was added, or the
+queue gave the second process one GPU. ``model.yaml`` copied the same number out of
+``args.yaml`` into a record, where a GPU number means ``nvidia-smi``'s.
+
+**How it hid.** Every number agrees on a computer with one GPU, and the argument was in the
+signature, so nothing looked missing. The rule: a device is passed to every Ultralytics call
+that can take one, and no record holds the number it was.
+"""
 
 import importlib.util
 import sys
@@ -9,6 +22,7 @@ import pytest
 
 from detail.configs.training import UltralyticsYOLOConfig
 from detail.core.registries import TRAINERS
+from detail.models._ultralytics import OLDEST_VERSION
 from detail.trainers.ultralytics_yolo import UltralyticsYOLOTrainer
 
 
@@ -77,6 +91,7 @@ def test_train_passes_patience_to_model_train(tmp_path, monkeypatch):
             captured.update(kwargs)
 
     fake_module = types.ModuleType("ultralytics")
+    fake_module.__version__ = OLDEST_VERSION
     fake_module.YOLO = _FakeYOLO
     monkeypatch.setitem(sys.modules, "ultralytics", fake_module)
     monkeypatch.setattr(ultralytics_yolo, "_weights_dir", lambda: tmp_path / "cache")
@@ -159,6 +174,7 @@ def test_train_uses_ultralytics_own_argument_names(tmp_path, monkeypatch):
             captured.update(kwargs)
 
     fake_module = types.ModuleType("ultralytics")
+    fake_module.__version__ = OLDEST_VERSION
     fake_module.YOLO = _StrictYOLO
     monkeypatch.setitem(sys.modules, "ultralytics", fake_module)
     monkeypatch.setattr(ultralytics_yolo, "_weights_dir", lambda: tmp_path / "cache")
@@ -281,6 +297,7 @@ def _fake_yolo_module(monkeypatch, tmp_path, yolo_cls):
     from detail.trainers import ultralytics_yolo
 
     module = types.ModuleType("ultralytics")
+    module.__version__ = OLDEST_VERSION
     module.YOLO = yolo_cls
     monkeypatch.setitem(sys.modules, "ultralytics", module)
     monkeypatch.setattr(ultralytics_yolo, "_weights_dir", lambda: tmp_path / "cache")
@@ -412,3 +429,46 @@ def test_a_stop_event_still_stops_at_the_epoch_boundary(tmp_path, monkeypatch):
         stop_event=stop_event,
     )
     assert seen["stop"] is True
+
+
+# --- the device a training runs on (#283) ------------------------------------- #
+def test_train_and_resume_run_on_the_device_they_are_given(tmp_path, monkeypatch):
+    """A checkpoint holds the CUDA number of the process that wrote it, and Ultralytics
+    resumes on that number when it is told none. In the process that resumes it can be
+    another GPU, or none ("Invalid CUDA 'device=1' requested"), so a resume names its
+    device as a new training does. Numbers of two processes, read as one:
+    ``tests/core/test_gpus.py``."""
+    calls: list[dict] = []
+
+    class _Checkpoint:
+        ckpt = {"epoch": 0, "optimizer": {}}  # still resumable
+
+        def __init__(self, weights):
+            pass
+
+        def add_callback(self, *_args, **_kwargs):
+            pass
+
+        def train(self, **kwargs):
+            calls.append(kwargs)
+
+    _fake_yolo_module(monkeypatch, tmp_path, _Checkpoint)
+    dataset_dir, model_dir = _dataset_and_model_dirs(tmp_path)
+    trainer = UltralyticsYOLOTrainer()
+    trainer.train(_training_job({}), dataset_dir, model_dir, "1")
+    last = model_dir / "run" / "weights" / "last.pt"
+    last.parent.mkdir(parents=True)
+    last.write_bytes(b"a checkpoint")
+    trainer.resume(_training_job({}), dataset_dir, model_dir, "0")
+
+    assert [call["device"] for call in calls] == ["1", "0"]
+    assert calls[1]["resume"] is True
+
+
+def test_resolved_settings_leave_out_the_process_own_device_number(tmp_path):
+    """``args.yaml`` holds PyTorch's number for the GPU. A GPU number in a record is the
+    one ``nvidia-smi`` shows, which the run's ``job.json`` has."""
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "args.yaml").write_text("epochs: 3\ndevice: '1'\n", encoding="utf-8")
+    assert UltralyticsYOLOTrainer().resolved_settings(tmp_path)["args"] == {"epochs": 3}

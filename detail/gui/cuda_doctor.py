@@ -9,9 +9,10 @@ doctor`` reads too, in one of three states. A driver that would not answer is ne
 
 from dataclasses import dataclass
 
+from detail.core import gpu_state
 from detail.core import hostinfo
 from detail.core.installed import torch_reinstall_command
-from detail.core.utils import cuda_available, cuda_device_names, mps_available
+from detail.core.utils import cuda_available, mps_available
 
 # PyTorch's CUDA wheel tags, newest first. The suggestion is the newest tag at or below the
 # CUDA version the driver reports, which is a maximum, not the version to match. Read off
@@ -34,7 +35,13 @@ class ProbeResult:
 
     cuda: bool  # torch.cuda.is_available()
     mps: bool
+    # "GPU 0: NVIDIA RTX A6000 (48 GB)", by the numbers nvidia-smi shows and in the words
+    # of `detail doctor`'s GPU row; empty when no GPU is listed by number.
     cuda_devices: list[str]
+    # Why no GPU is listed by number: the reading's reason (no driver library, or the
+    # driver's own error), or that the driver listed none. None while GPUs are listed, and
+    # on a Mac, where nothing is asked of a driver.
+    gpu_reason: str | None
     torch_installed: bool
     torch_cuda_build: str | None  # torch.version.cuda; None = a build with no CUDA
     driver: hostinfo.NvidiaDriver  # none, unreadable (with the error), or read
@@ -58,8 +65,11 @@ class Diagnosis:
 
 def probe() -> ProbeResult:
     """Gather the machine's CUDA facts. Off the UI thread — imports torch lazily and
-    asks NVML for the driver."""
+    asks NVML for the driver and for the GPUs, which are listed from the one reading of
+    them (``gpu_state.read_gpus``) and never from PyTorch."""
     driver = hostinfo.nvidia_driver()
+    reading = gpu_state.read_gpus()  # off-thread: the page runs this probe in a worker
+    devices, gpu_reason = _listed(reading)
     try:
         import torch
 
@@ -71,11 +81,36 @@ def probe() -> ProbeResult:
     return ProbeResult(
         cuda=cuda_available(),
         mps=mps_available(),
-        cuda_devices=cuda_device_names(),
+        cuda_devices=devices,
+        gpu_reason=gpu_reason,
         torch_installed=torch_installed,
         torch_cuda_build=torch_cuda_build,
         driver=driver,
     )
+
+
+def _listed(reading: gpu_state.GpuReading) -> tuple[list[str], str | None]:
+    """``(the GPUs listed by number, why none is)`` for a reading of the computer's GPUs.
+
+    Only a ``READ`` reading lists a GPU by number, each as ``detail doctor`` words it
+    (``hostinfo.gpu_lines``). A driver that is missing or would not answer gives its
+    reason. A Mac's GPU is not a CUDA device and has no number to tick, so nothing is
+    listed and nothing is said.
+    """
+    if reading.state is gpu_state.GpuReadingState.SKIPPED:
+        return [], None
+    if reading.state is not gpu_state.GpuReadingState.READ:
+        return [], reading.error or gpu_state.NO_DRIVER_LIBRARY
+    devices = hostinfo.gpu_lines(reading)
+    return devices, None if devices else hostinfo.NO_GPU_FOUND
+
+
+def gpu_list(p: ProbeResult) -> list[str]:
+    """The page's list of GPUs: one line for each GPU, by the numbers the GPUs control of
+    a launch window ticks and ``nvidia-smi`` shows, or the reason none is listed; then
+    whether PyTorch can use CUDA. Empty on a Mac, where there is no GPU to number."""
+    found = p.cuda_devices or ([p.gpu_reason] if p.gpu_reason else [])
+    return [*found, hostinfo.cuda_use_line(p.cuda)] if found else []
 
 
 def _version_tuple(value: str) -> tuple[int, ...]:

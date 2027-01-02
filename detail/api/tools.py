@@ -79,6 +79,9 @@ def run_tool(
 
     Raises:
         ValueError: Unknown ``tool_id``.
+        GpuMemoryError: The tool's model ran out of memory on an NVIDIA GPU; it carries
+            the GPU's number, as ``nvidia-smi`` shows it. The run is recorded ``failed``
+            first, like any other failure.
     """
     import_tools()
     tool_cls = TOOLS.get(tool_id)

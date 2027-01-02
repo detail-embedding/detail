@@ -1,0 +1,18 @@
+{
+  "format": "queue_request",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{name}.json": {
+      "map": {
+        "any_of": [
+          "int",
+          {
+            "map": "empty"
+          },
+          "str"
+        ]
+      }
+    }
+  }
+}

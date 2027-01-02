@@ -33,8 +33,8 @@ matches anything fails.
 **Where it stops.** It matches by name, without type inference:
 
 - A call that shares a launch's name and is another function is listed in ``NOT_A_LAUNCH``
-  (``gui/animation_export.run_export``), and a launch whose name is every thread's is in
-  ``NOT_SCANNED`` (``Recording.run``).
+  (``gui/animation_export.run_export``), and a launch whose name is every thread's would be
+  in ``NOT_SCANNED`` (none today).
 - A launch reached through a variable, ``getattr`` or a helper that forwards its arguments is not
   seen, and nor is an API launch that asks for the lock through a helper of its own.
 - ``OFF_THREAD`` says which handler a worker's failure reaches; the scan checks that handler,
@@ -56,12 +56,9 @@ LOCK_CALL = "require_experiment_lock"
 
 #: A launch whose name is too common to match, and why the app needs no scan of it. An entry
 #: whose name stops being a launch fails.
-NOT_SCANNED: dict[str, str] = {
-    "run": (
-        "`Recording.run`. Every thread and worker has a `run`; the app starts a recording's "
-        "run through `run_processing`"
-    ),
-}
+#: None today. `Recording.run` was one (every thread and worker has a `run`) until it
+#: became a call of `run_processing`, which asks for the lock and is scanned.
+NOT_SCANNED: dict[str, str] = {}
 
 #: The launch dialogs' helper, as a window in another file names it.
 _LAUNCH_HELPER = "detail/gui/launch.py::launch_in_background"
@@ -81,8 +78,8 @@ OFF_THREAD: dict[tuple[str, str], str] = {
     ("detail/gui/fit.py", "GenerateDatasetDialog._run"): _LAUNCH_HELPER,
     ("detail/gui/fit.py", "GenerateLabelingDialog._run"): _LAUNCH_HELPER,
     ("detail/gui/fit.py", "TrainModelDialog._run"): _LAUNCH_HELPER,
-    ("detail/gui/launch.py", "LaunchAnalysisDialog._run"): "launch_in_background",
-    ("detail/gui/launch.py", "LaunchRunDialog._run"): "launch_in_background",
+    ("detail/gui/launch.py", "LaunchAnalysisDialog._work"): "launch_in_background",
+    ("detail/gui/launch.py", "LaunchRunDialog._work"): "launch_in_background",
     ("detail/gui/pages.py", "DistillRunDetail._resume"): _RESUME_HELPER,
     ("detail/gui/pages.py", "ModelDetailPage._resume"): _RESUME_HELPER,
     ("detail/gui/pages.py", "RunDetailPage._retry"): "RunDetailPage._retry",

@@ -23,6 +23,7 @@ import pytest
 
 from detail.api import keypoint_distill
 from detail.api.experiment import DistillOrchestrator, Experiment
+from detail.executor.queue_link import QueueLink
 from detail.core.dataclasses import LabelingProgressEvent, TrainingProgressEvent
 from detail.core.registries import TRAINERS
 from detail.core.skeleton import Skeleton
@@ -31,6 +32,7 @@ from detail.storage import datasets as datasets_store
 from detail.storage import distill_runs as distill_store
 from detail.storage import models as models_store
 from detail.storage import recording as recording_store
+from tests import queue_stand_in
 from tests.api.test_distill import _FakeRun, _FakeTrainer
 from tests.pipeline.test_keypoint_dataset import (  # noqa: F401 — fixtures
     patch_teacher,
@@ -42,6 +44,32 @@ from tests.pipeline.test_keypoint_detect import (
 )  # noqa: F401 — `taught` needs it
 
 SK = Skeleton(names=("nose", "tail_base"), edges=(("nose", "tail_base"),))
+
+
+@pytest.fixture(autouse=True)
+def _no_scheduler(monkeypatch):
+    """An orchestrator driven in this process has no scheduler behind it. Its two stages
+    are given their pieces at once (``queue_stand_in.GivesInTurn``), so each starts when
+    the orchestrator reaches it, and its looks at the queue come without a wait."""
+    monkeypatch.setattr(
+        QueueLink,
+        "from_environment",
+        classmethod(
+            lambda cls: queue_stand_in.GivesInTurn("label", "train", at_once=2)
+        ),
+    )
+    monkeypatch.setattr("detail.api.experiment.SCHEDULER_TICK_S", 0.01)
+
+
+def _starts_the_dataset(monkeypatch, start) -> None:
+    """Stand in for the start form of the keypoint dataset, which the orchestrator calls
+    for its ``label`` piece: ``start`` is called with the settings by name, as the
+    public ``keypoint_dataset`` takes them."""
+
+    def _start(experiment, name, detect_runs, n_frames, grant, *, code, **settings):
+        return start(name=name, detect_runs=detect_runs, n_frames=n_frames, **settings)
+
+    monkeypatch.setattr(keypoint_distill, "_start_keypoint_dataset", _start)
 
 
 def _keypoint_record(
@@ -352,33 +380,37 @@ def test_detect_teachers_whose_defaults_differ_or_are_missing_need_a_cutoff(
 
 
 # --- launching the durable run ---------------------------------------------------- #
-def test_distill_keypoints_reserves_a_three_stage_record_then_spawns(
+def test_distill_keypoints_writes_a_three_stage_record_then_adds_the_run(
     taught, monkeypatch
 ):
     it, _recording = taught
     proj = it.experiment
     monkeypatch.setitem(TRAINERS, "faketrainer", _FakeTrainer)
-    captured = {}
-
-    def _fake_spawn(
-        run_dir, runner_modules, entrypoint="detail.executor.coordinator", *, code
-    ):
-        captured["entrypoint"] = entrypoint
-        return 4321
-
-    monkeypatch.setattr("detail.executor.local.spawn_coordinator", _fake_spawn)
+    added = queue_stand_in.adds_nothing(monkeypatch)
     handle = proj.distill_keypoints(
         "rats", ["recording_002"], 4, score_cutoff=0.4, trainer_id="faketrainer"
     )
     assert handle.id == "distill_001"
-    assert captured["entrypoint"] == "detail.executor.distill_coordinator"
+    # One entry of kind distill: the label and the train stage are its pieces, and the
+    # register stage, which the coordinator runs itself, is none. What it will read is
+    # the teacher's runs, so they cannot be deleted while it waits.
+    [entry] = added
+    [step] = entry["steps"]
+    assert (entry["kind"], step["run_dir"]) == ("distill", "distill/distill_001")
+    assert [piece["key"] for piece in step["pieces"]] == ["label", "train"]
+    assert {
+        "recording_id": "recording_002",
+        "module_id": "keypoint_detect",
+        "run_id": "kd_01",
+    } in step["inputs"]
     rec = distill_store.read_run(proj.dir, "distill_001")
-    assert rec["kind"] == "keypoints" and rec["status"] == "running"
+    assert rec["kind"] == "keypoints" and rec["status"] == "pending"
     assert set(rec["stages"]) == {"label", "train", "register"}
     assert all(s["status"] == "pending" for s in rec["stages"].values())
     assert rec["config"]["teacher"] == RESOLVED
     assert rec["config"]["keypoint_dataset"]["score_cutoff"] == 0.4
     assert rec["config"]["base_model"] == keypoint_distill.DEFAULT_POSE_BASE
+    assert distill_store.read_coordinator_pid(proj.dir, "distill_001") is None
 
 
 def test_distill_keypoints_refuses_a_base_that_is_not_pose(taught, monkeypatch):
@@ -412,9 +444,9 @@ def test_orchestrator_labels_trains_then_registers(tmp_path, monkeypatch):
         calls["register"] = (run_id, rec["stages"]["train"]["model_id"])
         return {"name": "rats distill_001"}
 
-    monkeypatch.setattr(proj, "keypoint_dataset", _dataset)
+    _starts_the_dataset(monkeypatch, _dataset)
     monkeypatch.setattr(
-        proj, "train_model", lambda **kw: _FakeRun("model_001", train_events)
+        proj, "_start_train_model", lambda **kw: _FakeRun("model_001", train_events)
     )
     monkeypatch.setattr(keypoint_distill, "register_student", _register)
 
@@ -454,14 +486,13 @@ def test_a_failed_register_fails_the_run_and_a_resume_does_not_retrain(
         },
         resume=True,
     )
-    monkeypatch.setattr(
-        proj,
-        "keypoint_dataset",
+    _starts_the_dataset(
+        monkeypatch,
         lambda **kw: pytest.fail("labeling should be reused on resume"),
     )
     monkeypatch.setattr(
         proj,
-        "train_model",
+        "_start_train_model",
         lambda **kw: _FakeRun(
             "model_001", [TrainingProgressEvent(2, 2, {}, 0.1, 0.0, None)]
         ),
@@ -478,12 +509,21 @@ def test_a_failed_register_fails_the_run_and_a_resume_does_not_retrain(
     assert rec["stages"]["register"]["status"] == "failed"
 
     # A resume keeps the trained student and only registers it.
-    monkeypatch.setattr("detail.api.experiment.spawn_coordinator", lambda *a, **k: 1)
+    added = queue_stand_in.adds_nothing(monkeypatch)
     proj.resume_distill("distill_001")
     rec = distill_store.read_run(proj.dir, "distill_001")
-    assert rec["resume"] is True and rec["status"] == "running"
+    assert rec["resume"] is True and rec["status"] == "pending"
+    # Nothing trains again, and the register stage has no piece: the entry keeps one
+    # piece that wants no GPU, which its coordinator ends at once.
+    [entry] = added
+    assert [
+        (piece["key"], piece["gpus_wanted"]) for piece in entry["steps"][0]["pieces"]
+    ] == [("train", 0)]
+    assert entry["record_before"]["status"] == "failed"
     monkeypatch.setattr(
-        proj, "train_model", lambda **kw: pytest.fail("a complete model is reused")
+        proj,
+        "_start_train_model",
+        lambda **kw: pytest.fail("a complete model is reused"),
     )
     monkeypatch.setattr(
         keypoint_distill, "register_student", lambda e, r, rec: {"name": "rats"}

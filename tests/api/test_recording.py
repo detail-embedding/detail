@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 import pytest
 
+import detail.api.experiment as api_experiment
 import detail.api.recording as api_recording
 from detail.api.experiment import Experiment
 from detail.core.dataclasses import (
@@ -40,6 +41,7 @@ from detail.storage.zarr_io import (
     PartZarrReader,
     TracksSummaryWriter,
 )
+from tests import gpu_readings
 
 
 from tests.concurrency import WAIT_TIMEOUT_S
@@ -780,7 +782,14 @@ def test_define_arena_writes_keyframes_csv(tmp_path):
     assert (recording.dir / "arenas" / "arena_001" / "keyframes.csv").is_file()
 
 
-def test_run_tracking_rejects_active_run(tmp_path):
+def test_a_second_tracking_run_on_a_recording_is_accepted(tmp_path):
+    """A second run of a stage on a recording is not refused by its check: it is added to
+    the job queue and waits there while the first runs, since the queue runs one piece
+    for each recording and stage at a time (``DESIGN_PLAN.md`` §6 *Handing out GPUs*).
+    Putting the refusal back in ``TrackingModule.validate`` makes this raise ``already
+    active``."""
+    from detail.executor.runners import PROCESSING_MODULES
+
     recording = _setup(tmp_path)
     data = recording_store.read_recording(recording.dir)
     data["tracking_runs"] = [
@@ -793,8 +802,16 @@ def test_run_tracking_rejects_active_run(tmp_path):
         }
     ]
     recording_store.write_recording(recording.dir, data)
-    with pytest.raises(ValueError, match="already active"):
-        recording.run_tracking("det_01", "anchor_tracker", {})
+    config = {
+        "detection_run_id": "det_01",
+        "tracker_id": "anchor_tracker",
+        "hyperparams": {},
+        "arena_ids": None,
+        "arena_name": None,
+        "every_n_frames": None,
+    }
+    checked = PROCESSING_MODULES["tracking"].validate(recording.dir, data, config)
+    assert checked["detection_run_id"] == "det_01"
 
 
 # --- run_detection ---------------------------------------------------------- #
@@ -1005,6 +1022,34 @@ def test_run_detection_no_video(tmp_path):
             recording.run_detection("fake_detector", _text_prompt(), _cpu())
 
 
+def test_a_second_detection_run_on_a_recording_is_accepted(tmp_path):
+    """The twin of the tracking case: a detection run that is still active on the
+    recording does not refuse a second one at its check. The second waits in the job
+    queue. Putting the refusal back in ``DetectionModule.validate`` makes this raise
+    ``already active``."""
+    from detail.executor.runners import PROCESSING_MODULES
+
+    recording = _make_recording(tmp_path)
+    _add_video(recording)
+    data = recording_store.read_recording(recording.dir)
+    data["detection_runs"] = [
+        {"id": "det_01", "status": "running", "output": "detections/det_01/"}
+    ]
+    recording_store.write_recording(recording.dir, data)
+    config = {
+        "model_id": "fake_detector",
+        "model_variant": None,
+        "prompt": _text_prompt(),
+        "compute": _cpu(),
+        "conf_threshold": 0.5,
+        "batch_size": None,
+        "every_n_frames": 1,
+    }
+    with _registered_fake_model():
+        checked = PROCESSING_MODULES["detection"].validate(recording.dir, data, config)
+    assert checked["model_id"] == "fake_detector"
+
+
 def test_run_detection_end_to_end(tmp_path, monkeypatch):
     # fake model importable by the API process and the worker subprocess
     mod_dir = tmp_path / "pkg"
@@ -1014,10 +1059,12 @@ def test_run_detection_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "PYTHONPATH", str(mod_dir) + os.pathsep + os.environ.get("PYTHONPATH", "")
     )
+    # One recording's run is launched as a processing run: the launch names the runner
+    # modules its run's processes import, the coordinator and the worker it starts.
     monkeypatch.setattr(
-        api_recording,
+        api_experiment,
         "_PIPELINE_RUNNERS",
-        api_recording._PIPELINE_RUNNERS + ("fake_model_mod",),
+        api_experiment._PIPELINE_RUNNERS + ("fake_model_mod",),
     )
 
     recording = _make_recording(tmp_path)
@@ -1197,6 +1244,67 @@ def test_run_prompt_test_keeps_the_model_in_a_session(tmp_path):
         assert loads == ["cpu", "cpu"]  # no session: its own load
     finally:
         MODELS.pop("fake_detector", None)
+
+
+@pytest.mark.parametrize(
+    "reading,loaded_on",
+    [
+        # GPU 0 is in use by another program and GPU 2 has the most free memory, so GPU 2
+        # is picked. PyTorch sees the GPUs as 1, 2, 0: GPU 2 is this process's device 1.
+        ("three GPUs", "1"),
+        # The computer's GPUs cannot be read, so nothing can be picked: PyTorch's device 0.
+        ("unreadable", "0"),
+    ],
+)
+def test_a_prompt_test_asked_for_any_free_gpu_loads_its_model_on_the_gpu_it_picks(
+    reading, loaded_on, tmp_path, monkeypatch
+):
+    """An interactive tool runs in the user's own process and is never queued, so asked
+    for any free GPU it picks one itself (``resolve_device``'s rule 4, #283). Through the
+    door a script holds, with a stand-in model that notes the device it is loaded on."""
+    loads = []
+
+    class _OnAGpu(_FakeClosedSet):
+        supported_cue_types = [TextCue]
+        supported_backends = ["cpu", "cuda"]
+
+        def load(self, device):
+            loads.append(device)
+
+    for name in ("CUDA_VISIBLE_DEVICES", "DETAIL_GPUS", "DETAIL_QUEUE_ENTRY"):
+        monkeypatch.delenv(name, raising=False)
+    computer = tmp_path / "computer"
+    computer.mkdir()
+    if reading == "three GPUs":
+        gib = gpu_readings.GIB
+        gpu_readings.use(
+            monkeypatch,
+            computer,
+            gpu_readings.gpu(0, used=40 * gib),
+            gpu_readings.gpu(1, used=2 * gib),
+            gpu_readings.gpu(2),
+        )
+        gpu_readings.visible_to_pytorch(monkeypatch, 1, 2, 0)
+    else:
+        gpu_readings.use(monkeypatch, computer, state="unreadable", error="GPU is lost")
+        gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    # PyTorch's answer to "is there a GPU", stood in at the point of use.
+    monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
+
+    recording = _make_recording(tmp_path)
+    _add_video(recording)
+    register_model("fake_detector")(_OnAGpu)
+    try:
+        results = recording.run_prompt_test(
+            "fake_detector",
+            [_text_prompt()],
+            n_sample_frames=2,
+            compute=ComputeTarget("cuda", None, None, None, any_free_gpu=True),
+        )
+    finally:
+        MODELS.pop("fake_detector", None)
+    assert len(results) == 2
+    assert loads == [loaded_on]
 
 
 def test_run_prompt_test_unsupported_backend(tmp_path):
@@ -1466,22 +1574,19 @@ def test_run_embedding_unknown_transform(tmp_path):
 
 
 def test_run_embedding_invalid_cuda_indices(tmp_path, monkeypatch):
-    """compute.device_indices that exceed device_count raises before submit."""
+    """A GPU number this computer does not have is refused before submit. The numbers are
+    the ones ``nvidia-smi`` shows, checked against the reading of the computer's GPUs
+    (here one GPU, given through the seam) and never against PyTorch (#283)."""
     from detail.core.dataclasses import ComputeTarget
 
     recording = _setup_tracking(tmp_path)
-
-    class _FakeTorch:
-        class cuda:
-            @staticmethod
-            def device_count():
-                return 1
-
-    monkeypatch.setitem(__import__("sys").modules, "torch", _FakeTorch)
+    computer = tmp_path / "computer"
+    computer.mkdir()
+    gpu_readings.use(monkeypatch, computer, gpu_readings.gpu(0))
     # A model that runs on CUDA, so the device numbers are what is wrong.
     monkeypatch.setattr(_FakeEmbedder, "supported_backends", ["cpu", "cuda"])
     with _registered_embedder():
-        with pytest.raises(ValueError, match="not available"):
+        with pytest.raises(ValueError) as refused:
             recording.run_embedding(
                 "track_01",
                 [0],
@@ -1489,6 +1594,10 @@ def test_run_embedding_invalid_cuda_indices(tmp_path, monkeypatch):
                 EMB_RENDERER,
                 compute=ComputeTarget("cuda", [0, 5], None, None),
             )
+    assert str(refused.value) == (
+        "GPU 5 is not on this computer; its GPUs are 0 (NVIDIA RTX A6000) (the numbers "
+        "`nvidia-smi` and `detail doctor` show)"
+    )
 
 
 # --- run_render_preview (Section 14) ---------------------------------------- #
@@ -1738,10 +1847,11 @@ def test_full_pipeline_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "PYTHONPATH", str(mod_dir) + os.pathsep + os.environ.get("PYTHONPATH", "")
     )
+    # The launch names the runner modules every process of each run imports.
     monkeypatch.setattr(
-        api_recording,
+        api_experiment,
         "_PIPELINE_RUNNERS",
-        api_recording._PIPELINE_RUNNERS + ("fake_models",),
+        api_experiment._PIPELINE_RUNNERS + ("fake_models",),
     )
 
     recording = _make_recording(tmp_path)

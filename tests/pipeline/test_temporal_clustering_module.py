@@ -17,6 +17,7 @@ The classes of defect this guards, none of which raises where it is written:
 import numpy as np
 import pytest
 
+from detail.core.dataclasses import ComputeTarget
 from detail.pipeline import temporal_clustering
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import recording as recording_store
@@ -908,3 +909,49 @@ def test_a_fit_over_an_embedding_without_kinematics_writes_no_features(
     # hid the difference from every reader — the recorded class in
     # tests/storage/test_behavior_audit.py.
     assert bo.read_instance_features(run_dir) is None
+
+
+# --- `compute` on a temporal clustering job (#283) -------------------------------------- #
+def test_a_compute_that_names_a_gpu_is_refused(experiment_dir):
+    """Every method runs on the CPU. Before #283 the config had no compute at all, so one
+    that names a GPU is refused in place of being ignored."""
+    config = {
+        "source_recording_ids": ["recording_001"],
+        "embed_run_id": "emb_01",
+        "compute": ComputeTarget("cuda", None, None, None),
+    }
+    with pytest.raises(ValueError) as refused:
+        _module().validate(experiment_dir, config)
+    assert str(refused.value) == (
+        "temporal clustering does not support the 'cuda' backend; it runs on ['cpu']"
+    )
+
+
+def test_a_clustering_job_carries_this_computers_cpu_given_or_not(
+    experiment_dir, recording_dir, make_embedding_run
+):
+    features = _bouty_trajectory()
+    frame_idx = np.arange(len(features), dtype=np.int64)
+    make_embedding_run(
+        recording_dir, features, frame_idx, frame_idx * STEP, embed_run_id="emb_01"
+    )
+    config = {
+        "source_recording_ids": ["recording_001"],
+        "embed_run_id": "emb_01",
+        "track_id": 0,
+        "method": "dtw_finch",
+        "method_params": _method_params(),
+    }
+    module = _module()
+
+    resolved = module.validate(experiment_dir, dict(config))
+    assert "compute" not in resolved  # a config with no compute is left without one
+    job = module.build_job("an_01", resolved)
+    assert job.compute == ComputeTarget.cpu()
+    assert "compute" not in job.to_dict()
+
+    given = module.validate(experiment_dir, {**config, "compute": ComputeTarget.cpu()})
+    job = module.build_job("an_01", given)
+    assert job.compute == ComputeTarget.cpu()
+    assert "compute" not in job.to_dict()
+    assert module.gpus_wanted(given) == 0

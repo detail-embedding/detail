@@ -193,8 +193,11 @@ class UltralyticsYOLOTrainer(Trainer):
             progress_cb,
             stop_event,
         )
+        # `device` is passed: left out, Ultralytics takes the one saved in the checkpoint,
+        # which is the first process's own CUDA number. It can be another GPU, or none, in
+        # this one (`core/gpus.py`).
         with contextlib.chdir(_weights_dir()):
-            model.train(resume=True)
+            model.train(resume=True, device=device)
 
     @staticmethod
     def dataset_task(dataset_dir: Path | str) -> str:
@@ -238,8 +241,13 @@ class UltralyticsYOLOTrainer(Trainer):
         return {
             "backend": "ultralytics",
             "version": _installed_version("ultralytics"),
+            # `device` is left out with the paths: it is the training process's own CUDA
+            # number, and a GPU number in a record is the one `nvidia-smi` shows. The run's
+            # job.json holds that one.
             "args": {
-                key: value for key, value in args.items() if not _machine_path(value)
+                key: value
+                for key, value in args.items()
+                if key != "device" and not _machine_path(value)
             },
         }
 

@@ -1,0 +1,51 @@
+{
+  "format": "queue_file",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "queue.json": {
+      "map": {
+        "any_of": [
+          "bool",
+          "int",
+          {
+            "list": {
+              "members": {
+                "index": "int",
+                "memory_gb": "float",
+                "memory_used_gb": "float",
+                "name": "str",
+                "other_pids": {
+                  "list": "empty"
+                },
+                "use": "str",
+                "uuid": "str"
+              },
+              "optional": []
+            }
+          },
+          {
+            "map": {
+              "any_of": [
+                "float",
+                "int",
+                {
+                  "members": {
+                    "at": "str",
+                    "message": "null",
+                    "ok": "bool"
+                  },
+                  "optional": []
+                },
+                "null",
+                "str"
+              ]
+            }
+          },
+          "null",
+          "str"
+        ]
+      }
+    }
+  }
+}

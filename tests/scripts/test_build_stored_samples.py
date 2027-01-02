@@ -92,6 +92,65 @@ def test_logs_and_other_folders_stay_out_of_a_set(tmp_path):
     assert files == ["workspace/samples/config.yaml"]
 
 
+def test_a_set_keeps_the_queues_stored_data_and_nothing_else_of_its_folder(tmp_path):
+    """``queue.prev.json`` can hold an entry, which names folders of the computer that
+    built it; a saved environment is the user's own; the rest is a log and locks."""
+    queue = "machine/config/queue/7e577e577e57"
+    kept = [f"{queue}/queue.json", f"{queue}/queue_id.yaml", f"{queue}/requests/1.json"]
+    for name in (
+        "env/q-1.json",
+        "queue.prev.json",
+        "queue.unreadable-1.json",
+        "requests/1.json.tmp",
+        "requests.lock",
+        "scheduler.lock",
+        "scheduler.log",
+        "start.lock",
+    ):
+        _write(tmp_path, f"{queue}/{name}", "text\n")
+    for relative in kept:
+        _write(tmp_path, relative, "text\n")
+    files = [p.relative_to(tmp_path).as_posix() for p in build.set_files(tmp_path)]
+    assert files == kept
+
+
+def test_the_request_a_build_leaves_starts_no_scheduler(monkeypatch):
+    """A scheduler would apply the request and delete it, and the set would hold none."""
+    from detail.executor import local
+    from detail.storage import queue_store
+
+    started = []
+    monkeypatch.setattr(local, "start_scheduler", lambda *a, **k: started.append(a))
+    # How long a sender looks again at a lock that is taken with no scheduler named.
+    monkeypatch.setattr(queue_store, "SCHEDULER_LOCK_WAIT_S", 0.0)
+
+    build.leave_a_request()
+
+    (request,) = queue_store.request_paths()
+    assert queue_store.read_request(request)["kind"] == "pause_queue"
+    assert started == []
+
+
+def test_a_builds_gpus_are_stand_ins_and_one_step_uses_them(tmp_path, monkeypatch):
+    """A build is the same on a computer with GPUs and on one with none."""
+    import inspect
+
+    from detail.core import gpu_state
+
+    readings = _write(tmp_path, "gpus.json", json.dumps(build.STAND_IN_GPUS))
+    monkeypatch.setenv(gpu_state.STATE_FILE_ENV, str(readings))
+    reading = gpu_state.read_gpus()
+    assert reading.state is gpu_state.GpuReadingState.READ
+    assert [gpu.index for gpu in reading.gpus] == [0, 1]
+    assert f'"{gpu_state.STATE_FILE_ENV}"' in inspect.getsource(build.isolate_machine)
+    asking = [
+        name
+        for name, function in build._STEP_FUNCTIONS.items()
+        if "SEES_GPUS_ENV" in inspect.getsource(function)
+    ]
+    assert asking == ["queue"]
+
+
 def test_both_spellings_of_the_build_folder_become_the_placeholder(tmp_path):
     out = tmp_path / "out"
     native = str(out)
@@ -376,3 +435,24 @@ def test_a_unit_that_cannot_be_read_names_its_kind_and_path(tmp_path):
     _write(tmp_path, record, "schema_version: 1\nid: [unclosed\n")
     with pytest.raises(ValueError, match=f"export_run: {record} could not be read"):
         probes.read_all(tmp_path)
+
+
+def test_the_build_waits_for_its_job_queue_before_it_lists_its_files():
+    """Every run of the build goes through the job queue, whose scheduler deletes an
+    entry's saved environment when the entry leaves and exits a while later. A file
+    listed while the queue still worked was gone before it was read, and the samples
+    check failed for it in CI. The build waits until nothing of the queue is left."""
+    from detail.storage import queue_store
+
+    build.let_the_queue_settle(timeout_s=0.2, poll_s=0.02)  # no queue folder at all
+    env = queue_store.queue_dir() / queue_store.ENV_DIRNAME
+    env.mkdir(exist_ok=True)
+    build.let_the_queue_settle(
+        timeout_s=0.2, poll_s=0.02
+    )  # a folder with nothing in it
+    left = env / "q123456.json"
+    left.write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="had not settled after"):
+        build.let_the_queue_settle(timeout_s=0.2, poll_s=0.02)
+    left.unlink()
+    build.let_the_queue_settle(timeout_s=0.2, poll_s=0.02)

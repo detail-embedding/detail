@@ -286,6 +286,9 @@ class _QueryConfig(ConfigWidget):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._behaviors = dialog.behaviors
             self._refresh_table()
+            # What the form validates changed with no input changing: say so, so the
+            # launch window reads `validation_error` again (`ConfigWidget.changed`).
+            self.changed.emit()
 
     def _on_method_changed(self, *_args) -> None:
         """Show the selected method's parameter rows, and re-judge whether non-examples are used."""

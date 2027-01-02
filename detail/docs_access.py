@@ -158,6 +158,7 @@ def ensure_site_built(progress: ProgressFn | None = None, force: bool = False) -
         ],
         cwd=str(source),
         env=env,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

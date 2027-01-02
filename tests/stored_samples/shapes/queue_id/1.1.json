@@ -1,0 +1,14 @@
+{
+  "format": "queue_id",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "queue_id.yaml": {
+      "members": {
+        "id": "str",
+        "schema_version": "int"
+      },
+      "optional": []
+    }
+  }
+}

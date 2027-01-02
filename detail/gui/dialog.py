@@ -78,6 +78,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from detail.gui.compute_target import share_gpu_reading
 from detail.gui.lifetime import alive
 from detail.gui.scroll import PageScroll
 from detail.gui.selectable import make_text_selectable
@@ -311,6 +312,9 @@ class Dialog(QDialog):
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         self.refresh_content_policy()
+        # One reading of the computer's GPUs for every compute row this window holds,
+        # taken off the UI thread; nothing for a dialog with no such row.
+        share_gpu_reading(self)
 
     def refresh_content_policy(self) -> None:
         """Apply the show-time policies to whatever the body holds *now*.

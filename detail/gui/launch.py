@@ -1,18 +1,34 @@
-"""Launch-run dialog (docs/gui_design.md §4.13).
+"""The launch windows (docs/gui_design.md §4.13).
 
-Generic over modules: pick a module, select eligible recordings (its ``upstream``
-must be satisfied), fill the module's own config form, and launch via
-``Experiment.run_processing``. The dialog holds the returned ``AttachedRun`` in
-``run_handle`` for the shell to show live progress.
+One class for every launch, :class:`LaunchWindow`: pick a module, check the recordings to
+run over (the module's upstream must be satisfied), fill the module's own form, and
+**Run**. Two families use it, and each is a subclass that states only what differs:
+:class:`LaunchRunDialog` launches a processing run through ``Experiment.run_processing``,
+:class:`LaunchAnalysisDialog` an analysis run through ``Experiment.run_analysis``. The
+window holds the returned handle in ``run_handle`` for the shell to show live progress.
+
+Start from and the module's form are the window's :class:`~detail.gui.launch_body.LaunchBody`
+(``gui/launch_body.py``); the window owns the module combo, the recordings list, the status
+line and the buttons. The two windows were two copies of all of it before, and had drifted:
+only the processing window greyed the recordings its chosen upstream run does not cover.
+
+**Run is greyed, with its reason, while the form cannot be launched**: no available
+recording is checked, or the form says what is wrong with it. The reason is the button's
+tooltip and the status line. It used to be a message box after the click.
+
+:func:`launch_in_background` is how every window that closes on its run starts that run:
+these two and the fit windows (``gui/fit.py``).
 """
 
 from collections.abc import Callable
 from functools import partial
+from typing import ClassVar
+from typing import Literal
 
+from PyQt6.QtCore import QEvent
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QComboBox,
-    QDialog,
     QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
@@ -21,13 +37,11 @@ from PyQt6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QScrollArea,
-    QVBoxLayout,
     QWidget,
 )
 
 from detail.api._runner_modules import PIPELINE_RUNNERS
-from detail.core.protocols import ModelNotReadyError
+from detail.core.errors import QueueNotAnsweringError
 from detail.executor.runners import (
     ANALYSIS_MODULES,
     PROCESSING_MODULES,
@@ -35,17 +49,13 @@ from detail.executor.runners import (
 )
 from detail.gui import modules as _gui_modules  # noqa: F401 — registers UIs
 from detail.gui.dialog import Dialog
-from detail.gui.forms import AdvancedSection
+from detail.gui.launch_body import START_FROM_LABEL
+from detail.gui.launch_body import LaunchBody
 from detail.gui.lifetime import alive
 from detail.gui.modules import registry
 from detail.gui.recording_items import add_unreadable_rows
 from detail.gui.refusals import show_refusal
-from detail.gui.start_from import (
-    StartFromRow,
-    analysis_runs_for,
-    processing_runs_for,
-    unrestored_settings,
-)
+from detail.gui.start_from import StartFromRow
 from detail.gui.status_color import WARN, set_label_color
 from detail.gui import unreadable as unreadable_ui
 from detail.gui.modules.registry import (
@@ -53,72 +63,10 @@ from detail.gui.modules.registry import (
     GUI_MODULES,
     ConfigWidget,
 )
-from detail.gui.selectable import make_text_selectable
 from detail.gui.sizing import fit_list_height
 from detail.gui.sizing import set_available
-from detail.gui.workers import BackgroundCall, StageProgressWorker
+from detail.gui.workers import StageProgressWorker
 from detail.storage import read_cache
-
-
-def _resolve_recordings_in_background(dialog, selected: list, gen: int) -> None:
-    """Resolve a config form's recording selection off the UI thread (a heavy config
-    reads disk per recording — the select-all lag) then apply on the UI thread. A
-    generation guard drops a result whose selection has since changed; the in-flight
-    QThread is parked on the dialog so it isn't garbage-collected mid-run."""
-    config = dialog._config
-    call = BackgroundCall(lambda: config.resolve_recordings(selected), receiver=dialog)
-    dialog._resolve_calls.add(call)
-
-    def _finish() -> None:
-        dialog._resolve_calls.discard(call)
-
-    def _done(resolved) -> None:
-        if gen == dialog._resolve_gen and dialog._config is config:
-            _apply_to_config(dialog, selected, resolved)
-        _finish()
-
-    def _failed(exc) -> None:
-        # The form is left as-is (no crash), but not silently: an empty form with no reason
-        # is what a user cannot act on.
-        if gen == dialog._resolve_gen and dialog._config is config:
-            dialog._status.setText(f"Could not read the selected recordings: {exc}")
-        _finish()
-
-    call.done.connect(_done)
-    call.failed.connect(_failed)
-    call.start()
-
-
-def _push_config_recordings(dialog, sync: bool = False) -> None:
-    """Push the dialog's checked recordings into its config form. A form that declares
-    heavy per-recording resolution (overrides ``resolve_recordings``) is resolved off the
-    UI thread; a cheap form (or an empty selection, or ``sync``) applies inline. Every
-    call bumps the resolution generation so a stale off-thread result is dropped."""
-    selected = [
-        dialog._all_recordings[i]
-        for i in range(dialog._recordings.count())
-        if dialog._recordings.item(i).checkState() == Qt.CheckState.Checked
-    ]
-    dialog._resolve_gen += 1
-    heavy = (
-        type(dialog._config).resolve_recordings is not ConfigWidget.resolve_recordings
-    )
-    if sync or not selected or not heavy:
-        _apply_to_config(dialog, selected, dialog._config.resolve_recordings(selected))
-        return
-    _resolve_recordings_in_background(dialog, selected, dialog._resolve_gen)
-
-
-def _apply_to_config(dialog, selected: list, resolved) -> None:
-    """Install a resolved selection in the dialog's form, noting which recordings it was.
-
-    The form's coverage (``covered_recording_ids``) answers for these recordings and no
-    others, so the dialog keeps the set to know which rows the answer is about. Noted
-    first: applying emits ``coverage_changed``, and the rows are re-marked from inside it.
-    """
-    dialog._resolved_ids = {recording.id for recording in selected}
-    dialog._config.apply_recordings(selected, resolved)
-
 
 #: What a close request during a launch says, once it has asked the launch to stop.
 STOPPING_LAUNCH = (
@@ -238,6 +186,12 @@ def launch_in_background(
     ``busy_changed`` is called after the form is greyed (``True``) and after it is given
     back (``False``), for a window with a step of its own (Distill sets its button again
     from what its form says).
+
+    **A queue that does not answer** (``QueueNotAnsweringError``) is the one refusal that
+    closes the window: the run was added and starts once the queue answers, so leaving
+    the window open with its button live would invite adding it twice. The message is
+    shown, then the window is accepted with ``run_handle`` left ``None``. Every other
+    refusal leaves the window open with its form given back.
     """
     from detail.core.progress import OperationCancelled
 
@@ -274,50 +228,21 @@ def launch_in_background(
         if isinstance(exc, OperationCancelled):
             dialog.reject()  # stopped before any run was reserved: nothing started
             return
+        if isinstance(exc, QueueNotAnsweringError):
+            # The run was added: its record exists as pending and the next scheduler
+            # starts it. A second click on the button would add a second run, so the
+            # window says what happened and closes with no handle; what opened it
+            # refreshes its list and opens no run page.
+            show_refusal(dialog, error_title, exc)
+            dialog.run_handle = None
+            dialog.accept()
+            return
         set_busy(False)
         show_refusal(dialog, error_title, exc)
 
     call.done.connect(_done)
     call.failed.connect(_failed)
     call.start()
-
-
-def _config_holder_layout(layout: QVBoxLayout) -> QVBoxLayout:
-    """The layout a module's config form is hosted in.
-
-    This used to wrap the form in its own `PageScroll`, and that was the shape behind
-    *"windows open with no scroll bar, hiding content"*. It scrolled — the scrollbar was there
-    and its range was right — but it was the **only** scroll in a dialog whose other seven
-    top-level items could not scroll at all. Measured: a 117px viewport onto a 444px form, sat
-    directly beside the Behaviors table, so the scrollbar read as that table's and the dialog
-    looked like it ended.
-
-    Now that `Dialog.body()` scrolls the whole dialog, a scroll here would be a same-axis
-    scroller nested in another — which `gui/scroll.py` quotes Apple's HIG against, and which is
-    exactly what made a porthole feel like a boundary. One scroll per window.
-
-    The top-justify is `Dialog.set_buttons`'s, not this helper's: rows are still being added
-    after this one (the status line), so a stretch here would push them to the bottom of the
-    body with a gap above them.
-    """
-    holder = QVBoxLayout()
-    holder.setContentsMargins(0, 0, 0, 0)
-    layout.addLayout(holder)
-    return holder
-
-
-def _mark_config_baseline(config: ConfigWidget | None) -> None:
-    """Take the form's opening state as the baseline its advanced sections call "changed".
-
-    Called once the experiment and the recording selection have been pushed in — those fill
-    combos, and a value the *form* chose is not a value the user changed. A seed applied
-    after this does read as changed, which is the point: Refine opens with the section that
-    holds it already showing.
-    """
-    if config is None:
-        return
-    for section in config.findChildren(AdvancedSection):
-        section.snapshot()
 
 
 def _unreadable_note() -> QLabel:
@@ -335,52 +260,6 @@ def _say_unreadable(note: QLabel, unreadable) -> None:
     note.setText(unreadable_ui.recordings_note(len(unreadable)) if unreadable else "")
     note.setToolTip("\n".join(unreadable_ui.tooltip(entry) for entry in unreadable))
     note.setVisible(bool(unreadable))
-
-
-def _start_from_note() -> QLabel:
-    """The line under **Start from** that names what a pick could not restore; hidden until then."""
-    note = QLabel("")
-    note.setWordWrap(True)
-    set_label_color(note, WARN)
-    note.hide()
-    return note
-
-
-def _show_unrestored(dialog, module_id: str, picked: dict) -> None:
-    """Name every setting of ``picked`` the freshly loaded form did not take (#35 finding 4).
-
-    One note for every module, from the dialog, rather than one per form: a per-form note had
-    reached two of the nine module forms.
-    """
-    lines = (
-        unrestored_settings(
-            module_id,
-            picked,
-            dialog._config.config(),
-            noted_by_form=dialog._config.noted_by_form,
-        )
-        if picked
-        else []
-    )
-    dialog._start_from_note.setText(
-        "Not as in that run:\n" + "\n".join(lines) if lines else ""
-    )
-    dialog._start_from_note.setVisible(bool(lines))
-
-
-def _discard_config(holder: QVBoxLayout, config: ConfigWidget | None) -> None:
-    """Take the outgoing module's config form out of the holder, now.
-
-    ``deleteLater`` alone only *schedules* the delete: until the event loop gets round to
-    it the widget is still in the layout and still painted, so switching module stacked
-    the new form under the old one (tracking's launcher showed detection's arguments).
-    Unparenting is synchronous, so the swap is visible immediately; ``deleteLater`` then
-    frees it safely even if we were called from one of its own signals."""
-    if config is None:
-        return
-    holder.removeWidget(config)
-    config.setParent(None)
-    config.deleteLater()
 
 
 # Per-row flag: does this recording have *any* complete run of the upstream stage?
@@ -543,39 +422,71 @@ def seed_config(seed: dict) -> dict:
     return {**promoted, **params}
 
 
-class LaunchRunDialog(Dialog):
+#: Why Run is greyed while no available recording is checked: its tooltip and the status
+#: line, and what the check at the click says if a selection changed under it.
+SELECT_A_RECORDING = "Select at least one recording."
+
+#: The keys of a next-step seed ("Run tracking →" off a detection run's page). A seed that
+#: holds anything else is a run's record: its settings are loaded, its recordings are not
+#: pre-checked.
+_NEXT_STEP_KEYS = frozenset({"module_id", "recording_ids", "upstream_specs"})
+
+
+class LaunchWindow(Dialog):
+    """Pick a module and recordings, set the settings, Run. One class for every launch.
+
+    A family's subclass states what differs and nothing else: which modules are listed
+    and in what order, what makes a recording eligible, the call that launches, and
+    whether a launch can be stopped part-way. Everything a user sees is built here once.
+
+    **Seeds.** A next-step seed (``{"module_id", "recording_ids", "upstream_specs"}``)
+    selects the module, pre-checks the recordings and hands the upstream specs to the
+    form. A run seed (a run's record) selects the module and loads the run's settings; it
+    does not pre-check recordings. Recordings are a **selection**, chosen for the run
+    about to be made, and a window that ticks boxes nobody asked it to tick is one people
+    stop trusting.
+    """
+
     fits_content = True  # a settings form: show it all (Dialog.fits_content)
+
+    family: ClassVar[Literal["processing", "analysis"]]
+    #: The window's title bar.
+    window_title: ClassVar[str]
+    #: The title of the window's message boxes.
+    message_title: ClassVar[str]
+    #: Whether a close request can stop the launch at its next progress report
+    #: (:func:`launch_in_background`).
+    stoppable: ClassVar[bool]
 
     def __init__(self, experiment, parent=None, seed=None):
         super().__init__(parent)
         self._experiment = experiment
         self.run_handle = None
-        self.setWindowTitle("Launch a processing run")
+        self._launching = False
+        self.setWindowTitle(self.window_title)
         self.resize(560, 520)
         import_runner_modules(PIPELINE_RUNNERS)
 
         layout = self.body()
         form = QFormLayout()
         self._module_combo = QComboBox()
-        for module_id in _ordered_module_ids(registry.surfaced(GUI_MODULES)):
-            self._module_combo.addItem(
-                _module_label(module_id, GUI_MODULES[module_id].label), module_id
-            )
-        self._module_combo.currentIndexChanged.connect(self._on_module_changed)
-        form.addRow("Module:", self._module_combo)
-        self._start_from = StartFromRow()
-        self._start_from.picked.connect(self._apply_start_from)
-        form.addRow("Start from:", self._start_from)
+        for module_id in self._listed_modules():
+            self._module_combo.addItem(self._module_text(module_id), module_id)
+        # The Module row and the body's Start from row are two forms: the same label
+        # width keeps their fields on one left edge. The width is a label's own, which
+        # rounds its text's up: some fonts put the two a pixel apart otherwise.
+        module_label = QLabel("Module:")
+        module_label.setMinimumWidth(QLabel(START_FROM_LABEL).sizeHint().width())
+        form.addRow(module_label, self._module_combo)
         layout.addLayout(form)
-        self._start_from_note = _start_from_note()
-        layout.addWidget(self._start_from_note)
+        self._body = LaunchBody(experiment, self.family, self._module_id(), parent=self)
+        layout.addWidget(self._body.head)
 
         layout.addWidget(QLabel("Recordings (check the ones to run over):"))
         self._recordings = QListWidget()
         self._recordings.itemChanged.connect(self._on_selection_changed)
-        layout.addWidget(
-            self._recordings
-        )  # sized to its rows by `fit_list_height`, once they are known
+        # Sized to its rows by `fit_list_height`, once they are known.
+        layout.addWidget(self._recordings)
         self._unreadable_note = _unreadable_note()
         layout.addWidget(self._unreadable_note)
         buttons = QHBoxLayout()
@@ -588,9 +499,7 @@ class LaunchRunDialog(Dialog):
         buttons.addStretch()
         layout.addLayout(buttons)
 
-        layout.addWidget(QLabel("Configuration:"))
-        self._config_holder = _config_holder_layout(layout)
-        self._config = None
+        layout.addWidget(self._body.config_area)
 
         box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -601,24 +510,64 @@ class LaunchRunDialog(Dialog):
         box.accepted.connect(self._run)
         box.rejected.connect(self.reject)
         self._status = QLabel("")
+        # It says why Run is greyed, and a form's reason can be a sentence or two.
+        self._status.setWordWrap(True)
         layout.addWidget(self._status)
         self.set_buttons(box)
 
-        self._resolve_gen = 0
-        self._resolve_calls: set = set()
-        self._resolved_ids: set[str] = set()  # what the form's coverage is about
-        self._on_module_changed()
-        if seed is not None:
+        self._fill_recordings()
+        self._module_combo.currentIndexChanged.connect(self._on_module_changed)
+        self._body.coverage_changed.connect(self._on_coverage_changed)
+        self._body.changed.connect(self._sync_run)
+        if seed:
             self._apply_seed(seed)
+        self._mark_uncovered()
+        self._sync_run()
 
+    # -- what a family states ------------------------------------------------ #
+    def _listed_modules(self) -> list[str]:
+        """The module ids the combo lists, in order."""
+        raise NotImplementedError
+
+    def _module_text(self, module_id: str) -> str:
+        """A module's text in the combo."""
+        raise NotImplementedError
+
+    def _requires(self, module_id: str) -> list[str]:
+        """What a recording must have to be eligible for ``module_id``."""
+        raise NotImplementedError
+
+    def _work(self, module_id: str, recordings: list[str], config: dict) -> Callable:
+        """The launch, as the work :func:`launch_in_background` runs off the UI thread:
+        a callable that takes the progress callback and returns the run's handle."""
+        raise NotImplementedError
+
+    # -- the body, by the names the window has always had -------------------- #
+    @property
+    def _config(self) -> ConfigWidget:
+        """The module's form: the body's."""
+        return self._body.form
+
+    @property
+    def _start_from(self) -> StartFromRow:
+        return self._body._start_from
+
+    @property
+    def _start_from_note(self) -> QLabel:
+        return self._body._start_from_note
+
+    # -- seeds --------------------------------------------------------------- #
     def _apply_seed(self, seed: dict) -> None:
-        """Pre-select a stage + recordings (a 'Run tracking →' next-step launch). The
-        specific upstream run still comes from the config's picker."""
-        idx = self._module_combo.findData(seed["module_id"])
-        if idx >= 0:
-            self._module_combo.setCurrentIndex(
-                idx
-            )  # rebuilds the recording list + config
+        """Open on a module, and on a next step's recordings or a run's settings."""
+        index = self._module_combo.findData(seed.get("module_id"))
+        if index >= 0:
+            # Rebuilds the recording list and the form.
+            self._module_combo.setCurrentIndex(index)
+        if set(seed) - _NEXT_STEP_KEYS:
+            # A run's record. Its recordings are not pre-checked: the item in Start from
+            # says how many the source run used.
+            self._body.load(seed_config(seed))
+            return
         wanted = set(seed.get("recording_ids") or [])
         self._recordings.blockSignals(True)
         for row in range(self._recordings.count()):
@@ -629,47 +578,46 @@ class LaunchRunDialog(Dialog):
                 item.setCheckState(Qt.CheckState.Checked)
         self._recordings.blockSignals(False)
         # A next-step seed may name the settings of the run it came from for a form's
-        # *second* upstream picker (embedding's keypoint track run, §14). Handed over before
-        # the recordings resolve, so the picker can pick it when its groups arrive.
+        # *second* upstream picker (embedding's keypoint track run, §14). Handed over
+        # before the recordings resolve, so the picker can pick it when its groups arrive.
         prefer = getattr(self._config, "prefer_upstream_spec", None)
         for upstream, spec in (seed.get("upstream_specs") or {}).items():
             if prefer is not None:
                 prefer(upstream, spec)
         self._update_config_recordings()
-        # Only when the seed carries a run's own knobs. This dialog is seeded two ways: a
-        # *Refine* hands it the run being copied, and a "Run tracking →" next-step hands it the
-        # **upstream** run's record with a *different* module_id — pushing detection's
-        # parameters into tracking's form would be worse than not seeding at all. A next-step
-        # seed is built from the record's recordings alone and has no `params`, which is the
-        # difference to test on.
-        if seed.get("params"):
-            settings = seed_config(seed)
-            self._config.load_config(settings)
-            _show_unrestored(self, self._module_id(), settings)
 
+    # -- the module and its recordings --------------------------------------- #
     def _module_id(self) -> str:
         return self._module_combo.currentData()
 
     def _on_module_changed(self) -> None:
-        module_id = self._module_id()
-        upstream = PROCESSING_MODULES[module_id].upstream
+        self._fill_recordings()
+        self._body.set_recordings([])  # the new list has nothing checked
+        self._body.set_module(self._module_id())
+        self._mark_uncovered()
+        self._sync_run()
+
+    def _fill_recordings(self) -> None:
+        """List the experiment's recordings for the chosen module, none checked: the ones
+        the module cannot run over greyed with what they need."""
+        requires = self._requires(self._module_id())
+        need = " + ".join(requires)
         self._recordings.blockSignals(True)  # avoid per-item signals while rebuilding
         self._recordings.clear()
         # Pinned: the row wants a recording's name *and* its run lists, and each is its own
-        # read of one `recording.yaml` (`read_cache.pinned`). Eligibility read one moment at a
-        # time also made the list self-inconsistent — half of it could predate a run finishing.
+        # read of one `recording.yaml` (`read_cache.pinned`). Eligibility read one moment at
+        # a time also made the list self-inconsistent: half of it could predate a run
+        # finishing.
         with read_cache.pinned():
             listing = self._experiment.recording_listing()
             self._all_recordings = list(listing.items)
             self._recording_ids = [s.id for s in self._all_recordings]
             self._recording_names = {s.id: s.name for s in self._all_recordings}
             for recording in self._all_recordings:
-                eligible = _eligible(recording, upstream)
-                # The name is the handle (§11) — you pick recordings by what you called them.
+                eligible = all(_eligible(recording, r) for r in requires)
+                # The name is the handle (§11): you pick recordings by what you called them.
                 label = (
-                    recording.name
-                    if eligible
-                    else f"{recording.name}   (needs {upstream})"
+                    recording.name if eligible else f"{recording.name}   (needs {need})"
                 )
                 item = QListWidgetItem(label)
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -687,52 +635,10 @@ class LaunchRunDialog(Dialog):
             self._recording_ids += [e.id for e in listing.unreadable]
             _say_unreadable(self._unreadable_note, listing.unreadable)
         self._recordings.blockSignals(False)
+        # Measured on the reported dialog: a `QListWidget` reports a constant 192px hint
+        # whatever its row count, so one recording held 192px of a 520px dialog and left
+        # the form a 117px viewport. Capping the list gives that back.
         fit_list_height(self._recordings)
-        self._rebuild_config()
-        self._start_from_note.hide()  # it was about the last module's pick
-        self._start_from.set_module(
-            self._experiment,
-            module_id,
-            processing_runs_for(self._experiment, module_id),
-        )
-
-    def _rebuild_config(self) -> None:
-        """Replace the config form with a fresh one at the module's own defaults."""
-        module_id = self._module_id()
-        _discard_config(self._config_holder, self._config)
-        self._config = GUI_MODULES[module_id].config_widget()
-        self._config.coverage_changed.connect(self._mark_uncovered)
-        self._config.on_experiment_set(self._experiment)
-        self._config_holder.addWidget(self._config)
-        self._update_config_recordings()
-        _mark_config_baseline(self._config)
-        # `Dialog.showEvent` covers a dialog's labels once, on show; this form is rebuilt
-        # *while* the dialog is open — pick a different module and its rows are replaced —
-        # and a show event does not fire again for that.
-        make_text_selectable(self)
-
-    def _apply_start_from(self, config: dict) -> None:
-        """Set the form **to** the picked starting point — defaults, then its settings.
-
-        A rebuild rather than an overlay, and the difference is the whole behaviour. A
-        baseline names a handful of knobs; a run names another handful. Loading one over the
-        other leaves a form that is part run, part baseline and wholly unchosen, and "Defaults"
-        would leave everything exactly as it was. Rebuilding first makes every pick mean the
-        same thing — *the form is now this* — with one notion of "reset" rather than two, and
-        it reuses the path a module switch already takes.
-
-        Applied *after* `_mark_config_baseline` (inside the rebuild), so a value the pick
-        brought in reads as changed and the advanced section holding it opens itself.
-        """
-        self._rebuild_config()
-        if config:
-            self._config.load_config(config)
-        _show_unrestored(self, self._module_id(), config)
-        # A pick that lands inside Advanced settings must not be buried by it. `showEvent`
-        # applies the same rule when a form is seeded before the dialog is shown; this is the
-        # other moment it can become true.
-        for section in self._config.findChildren(AdvancedSection):
-            section.reveal_if_changed()
 
     def _on_selection_changed(self, _item) -> None:
         self._update_config_recordings()
@@ -745,18 +651,33 @@ class LaunchRunDialog(Dialog):
         _uncheck_all(self._recordings)
         self._update_config_recordings()
 
-    def _update_config_recordings(self, sync: bool = False) -> None:
-        _push_config_recordings(self, sync)
+    def _checked_recordings(self) -> list:
+        """The checked rows' recordings, whether or not their row is greyed: what the
+        form's upstream groups are computed from."""
+        return [
+            self._all_recordings[i]
+            for i in range(self._recordings.count())
+            if self._recordings.item(i).checkState() == Qt.CheckState.Checked
+        ]
+
+    def _update_config_recordings(self) -> None:
+        self._body.set_recordings(self._checked_recordings())
         self._mark_uncovered()
+        self._sync_run()
+
+    def _on_coverage_changed(self) -> None:
+        self._mark_uncovered()
+        self._sync_run()
 
     def _mark_uncovered(self) -> None:
         """Disable the checked recordings the chosen upstream run doesn't cover.
 
         Eligibility (``_eligible``) only asks whether a recording has *any* complete run
-        of the upstream stage. Which run you picked narrows that further, and until now
-        the difference surfaced at submit — as a prompt, or as a ValueError from
-        ``run_processing`` for anyone launching another way. Marking it here makes the
-        selection state honest while you are still choosing.
+        of the upstream stage. Which run you picked narrows that further, and the
+        difference used to surface at submit, as a prompt or as a ValueError from the
+        launch for anyone launching another way. Marking it here makes the selection
+        state honest while you are still choosing. Both families do it: only the
+        processing window did, before the two became one class.
 
         Greys the row but leaves its check state alone, deliberately: the spec groups are
         computed from the *checked* recordings, so unchecking here would shrink the very
@@ -764,25 +685,24 @@ class LaunchRunDialog(Dialog):
         recording out on the first pass). ``_selected_recordings`` skips disabled rows
         instead, so a greyed row cannot reach the run either way.
 
-        Only a row the form resolved is judged. The coverage answers for the recordings the
-        form was given, so a row outside them — unchecked, or checked and still resolving —
-        has no answer yet. Reading that as "not covered" greyed every other recording the
-        moment one was checked, and kept a row greyed for good once it was unchecked.
+        Only a checked row is judged. The body's coverage answers for the recordings it
+        was handed, which are the checked ones, and counts one that is still being
+        resolved as covered. Reading "no answer yet" as "not covered" greyed every other
+        recording the moment one was checked, and kept a row greyed for good once it was
+        unchecked.
         """
-        if self._config is None:
-            return
-        covered = self._config.covered_recording_ids()
+        covered = self._body.covered_recording_ids()
         self._recordings.blockSignals(True)
         for row in range(self._recordings.count()):
             item = self._recordings.item(row)
             if not item.data(_ELIGIBLE_ROLE):
-                continue  # ineligible for the stage — not ours to re-enable
+                continue  # ineligible for the module: not ours to re-enable
             recording_id = self._recording_ids[row]
             name = self._all_recordings[row].name
             if (
                 covered is None
                 or recording_id in covered
-                or recording_id not in self._resolved_ids
+                or item.checkState() != Qt.CheckState.Checked
             ):
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEnabled)
                 item.setText(name)
@@ -802,30 +722,62 @@ class LaunchRunDialog(Dialog):
             and self._recordings.item(i).flags() & Qt.ItemFlag.ItemIsEnabled
         ]
 
+    # -- Run, greyed with its reason ----------------------------------------- #
+    def _refusal(self) -> str | None:
+        """Why the window cannot launch as it stands, or ``None``: the first reason."""
+        if not self._selected_recordings():
+            return SELECT_A_RECORDING
+        return self._body.validation_error()
+
+    def _sync_run(self) -> None:
+        """Enable Run, or grey it with the first reason as its tooltip and on the status
+        line. Read again whenever the selection or the form changes, and when a
+        resolution of the recordings lands. Left alone while a launch runs: the status
+        line then says what the launch is doing, and Run is greyed for that."""
+        if self._launching:
+            return
+        reason = self._refusal()
+        set_available(self._ok_button, reason is None, reason or "")
+        self._status.setText(reason or "")
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 — Qt's name
+        """The window is the active one again, as after a dialog a form opened has closed
+        (the querying form's Mark examples…): what the form says of itself may have
+        changed with no input of the form changing."""
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self._sync_run()
+
+    def _launching_changed(self, busy: bool) -> None:
+        """The window's own step when its form is greyed for a launch or given back."""
+        self._launching = busy
+        self._body.set_busy(busy)
+        if not busy:
+            self._sync_run()
+
     def _run(self) -> None:
+        # The check at the click stays, though Run is greyed while either holds: a
+        # resolution of the recordings may land between the last evaluation and the click.
         recordings = self._selected_recordings()
         if not recordings:
-            QMessageBox.warning(self, "Launch run", "Select at least one recording.")
+            QMessageBox.warning(self, self.message_title, SELECT_A_RECORDING)
             return
-        error = self._config.validation_error()
+        error = self._body.validation_error()
         if error:
-            QMessageBox.warning(self, "Launch run", error)
+            QMessageBox.warning(self, self.message_title, error)
             return
         recordings = self._narrow_to_covered(recordings)
         if recordings is None:
             return
         module_id = self._module_id()
-        config = self._config.config()  # read widget state on the UI thread
+        config = self._body.launch_config()  # read widget state on the UI thread
         launch_in_background(
             self,
-            lambda progress: self._experiment.run_processing(
-                module_id, recordings, config, progress=progress
-            ),
-            "Launch run",
+            self._work(module_id, recordings, config),
+            self.message_title,
             status=_validating(recordings),
-            # A processing launch reports each recording it checks, before it reserves a
-            # run: a stop lands on the next report and leaves nothing behind.
-            stoppable=True,
+            stoppable=self.stoppable,
+            busy_changed=self._launching_changed,
         )
 
     def _narrow_to_covered(self, recordings: list[str]) -> list[str] | None:
@@ -833,223 +785,59 @@ class LaunchRunDialog(Dialog):
             self._config,
             recordings,
             self,
-            "Launch run",
+            self.message_title,
             names=self._recording_names,
         )
 
 
-class LaunchAnalysisDialog(Dialog):
-    """Launch an experiment-level analysis run (§16): pick a module, select eligible
-    recordings (its ``requires`` must be satisfied), fill the module's config form,
-    and launch via ``Experiment.run_analysis``. Holds the returned ``AnalysisRun`` in
-    ``run_handle`` for the shell to show live progress. Mirrors ``LaunchRunDialog``
-    but over ``ANALYSIS_GUI_MODULES`` / ``ANALYSIS_MODULES``."""
+class LaunchRunDialog(LaunchWindow):
+    """Launch a processing run (§6.5) through ``Experiment.run_processing``. The name is
+    kept for its callers."""
 
-    fits_content = True  # a settings form: show it all (Dialog.fits_content)
+    family = "processing"
+    window_title = "Launch a processing run"
+    message_title = "Launch run"
+    # A processing launch reports each recording it checks, before it reserves a run: a
+    # stop lands on the next report and leaves nothing behind.
+    stoppable = True
 
-    def __init__(self, experiment, parent=None, seed=None):
-        super().__init__(parent)
-        self._experiment = experiment
-        self.run_handle = None
-        self.setWindowTitle("Launch an analysis run")
-        self.resize(560, 520)
-        import_runner_modules(PIPELINE_RUNNERS)
+    def _listed_modules(self) -> list[str]:
+        return _ordered_module_ids(registry.surfaced(GUI_MODULES))
 
-        layout = self.body()
-        form = QFormLayout()
-        self._module_combo = QComboBox()
-        for module_id in _ordered_analysis_ids(registry.surfaced(ANALYSIS_GUI_MODULES)):
-            self._module_combo.addItem(ANALYSIS_GUI_MODULES[module_id].label, module_id)
-        self._module_combo.currentIndexChanged.connect(self._on_module_changed)
-        form.addRow("Module:", self._module_combo)
-        self._start_from = StartFromRow()
-        self._start_from.picked.connect(self._apply_start_from)
-        form.addRow("Start from:", self._start_from)
-        layout.addLayout(form)
-        self._start_from_note = _start_from_note()
-        layout.addWidget(self._start_from_note)
+    def _module_text(self, module_id: str) -> str:
+        return _module_label(module_id, GUI_MODULES[module_id].label)
 
-        layout.addWidget(QLabel("Recordings (check the ones to run over):"))
-        self._recordings = QListWidget()
-        self._recordings.itemChanged.connect(self._on_selection_changed)
-        layout.addWidget(self._recordings)
-        self._unreadable_note = _unreadable_note()
-        layout.addWidget(self._unreadable_note)
-        buttons = QHBoxLayout()
-        self._select_all = QPushButton("Select all")
-        self._select_all.clicked.connect(self._select_all_recordings)
-        buttons.addWidget(self._select_all)
-        self._clear = QPushButton("Clear")
-        self._clear.clicked.connect(self._clear_all_recordings)
-        buttons.addWidget(self._clear)
-        buttons.addStretch()
-        layout.addLayout(buttons)
+    def _requires(self, module_id: str) -> list[str]:
+        return [PROCESSING_MODULES[module_id].upstream]
 
-        layout.addWidget(QLabel("Configuration:"))
-        self._config_holder = _config_holder_layout(layout)
-        self._config = None
-
-        box = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+    def _work(self, module_id: str, recordings: list[str], config: dict) -> Callable:
+        experiment = self._experiment
+        return lambda progress: experiment.run_processing(
+            module_id, recordings, config, progress=progress
         )
-        self._ok_button = box.button(QDialogButtonBox.StandardButton.Ok)
-        self._ok_button.setText("Run")
-        self._cancel_button = box.button(QDialogButtonBox.StandardButton.Cancel)
-        box.accepted.connect(self._run)
-        box.rejected.connect(self.reject)
-        self._status = QLabel("")
-        layout.addWidget(self._status)
-        self.set_buttons(box)
 
-        self._resolve_gen = 0
-        self._resolve_calls: set = set()
-        self._resolved_ids: set[str] = set()  # what the form's coverage is about
-        self._on_module_changed()
-        if seed:
-            self._start_from_run(seed)
 
-    def _start_from_run(self, seed: dict) -> None:
-        """Open on one particular run's settings — the picker, pointed at a given run.
+class LaunchAnalysisDialog(LaunchWindow):
+    """Launch an experiment-level analysis run (§16) through ``Experiment.run_analysis``.
+    The name is kept for its callers."""
 
-        This is what the *Refine* button used to do, and the only part of it worth keeping: it
-        selects the module and loads the run's settings. It no longer pre-checks the run's
-        recordings. That was the half of Refine that quietly disagreed with the rest of the
-        design — recordings are a **selection**, chosen for the run you are about to make, and
-        a picker that ticks boxes nobody asked it to tick is a picker people stop trusting. The
-        item's own label says how many the source run used.
-        """
-        module_id = seed.get("module_id")
-        index = self._module_combo.findData(module_id)
-        if index >= 0:
-            self._module_combo.setCurrentIndex(index)  # rebuilds the config form
-        self._apply_start_from(seed_config(seed))
+    family = "analysis"
+    window_title = "Launch an analysis run"
+    message_title = "Launch analysis"
+    # `run_analysis` reports no progress, so a stop would have nowhere to land: this
+    # window promises none.
+    stoppable = False
 
-    def _module_id(self) -> str:
-        return self._module_combo.currentData()
+    def _listed_modules(self) -> list[str]:
+        return _ordered_analysis_ids(registry.surfaced(ANALYSIS_GUI_MODULES))
+
+    def _module_text(self, module_id: str) -> str:
+        return ANALYSIS_GUI_MODULES[module_id].label
 
     def _requires(self, module_id: str) -> list[str]:
         return list(getattr(ANALYSIS_MODULES[module_id], "requires", []))
 
-    def _on_module_changed(self) -> None:
-        module_id = self._module_id()
-        requires = self._requires(module_id)
-        self._recordings.blockSignals(True)
-        self._recordings.clear()
-        with (
-            read_cache.pinned()
-        ):  # one read per recording, not one per `requires` entry
-            listing = self._experiment.recording_listing()
-            self._all_recordings = list(listing.items)
-            self._recording_ids = [s.id for s in self._all_recordings]
-            self._recording_names = {s.id: s.name for s in self._all_recordings}
-            for recording in self._all_recordings:
-                eligible = all(_eligible(recording, r) for r in requires)
-                need = " + ".join(requires)
-                # The name is the handle (§11), as in `LaunchRunDialog` — this list alone kept
-                # labelling rows `recording_001`.
-                label = (
-                    recording.name if eligible else f"{recording.name}   (needs {need})"
-                )
-                item = QListWidgetItem(label)
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(Qt.CheckState.Unchecked)
-                if not eligible:
-                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
-                self._recordings.addItem(item)
-            # After the readable rows, so a row's position still indexes `_recording_ids`.
-            add_unreadable_rows(self._recordings, listing.unreadable)
-            self._recording_ids += [e.id for e in listing.unreadable]
-            _say_unreadable(self._unreadable_note, listing.unreadable)
-        self._recordings.blockSignals(False)
-        # Measured on the reported dialog: a `QListWidget` reports a constant 192px hint
-        # whatever its row count — the same number as the table class — so one recording held
-        # 192px of a 520px dialog and left the config area a **117px** viewport onto a 444px
-        # form. Capping the list gives that back: 285px, most of the form visible instead of a
-        # porthole beside a scrollbar that reads as the Behaviors table's.
-        fit_list_height(self._recordings)
-        self._rebuild_config()
-        self._start_from_note.hide()  # it was about the last module's pick
-        self._start_from.set_module(
-            self._experiment, module_id, analysis_runs_for(self._experiment, module_id)
-        )
-
-    def _rebuild_config(self) -> None:
-        """Replace the config form with a fresh one at the module's own defaults."""
-        module_id = self._module_id()
-        _discard_config(self._config_holder, self._config)
-        self._config = ANALYSIS_GUI_MODULES[module_id].config_widget()
-        self._config.on_experiment_set(self._experiment)
-        self._config_holder.addWidget(self._config)
-        self._update_config_recordings()
-        _mark_config_baseline(self._config)
-        # `Dialog.showEvent` covers a dialog's labels once, on show; this form is rebuilt
-        # *while* the dialog is open — pick a different module and its rows are replaced —
-        # and a show event does not fire again for that.
-        make_text_selectable(self)
-
-    def _apply_start_from(self, config: dict) -> None:
-        """Set the form **to** the picked starting point — defaults, then its settings.
-
-        A rebuild rather than an overlay: see `LaunchRunDialog._apply_start_from`. A pick means
-        "the form is now this", so picking *Defaults* after a run has to undo the run, and
-        picking a baseline after one must not leave the run's other values behind it.
-        """
-        self._rebuild_config()
-        if config:
-            self._config.load_config(config)
-        _show_unrestored(self, self._module_id(), config)
-        for section in self._config.findChildren(AdvancedSection):
-            section.reveal_if_changed()
-
-    def _on_selection_changed(self, _item) -> None:
-        self._update_config_recordings()
-
-    def _select_all_recordings(self) -> None:
-        _check_all_eligible(self._recordings)
-        self._update_config_recordings()
-
-    def _clear_all_recordings(self) -> None:
-        _uncheck_all(self._recordings)
-        self._update_config_recordings()
-
-    def _selected_recordings(self) -> list[str]:
-        return [
-            self._recording_ids[i]
-            for i in range(self._recordings.count())
-            if self._recordings.item(i).checkState() == Qt.CheckState.Checked
-        ]
-
-    def _update_config_recordings(self, sync: bool = False) -> None:
-        _push_config_recordings(self, sync)
-
-    def _run(self) -> None:
-        recordings = self._selected_recordings()
-        if not recordings:
-            QMessageBox.warning(
-                self, "Launch analysis", "Select at least one recording."
-            )
-            return
-        error = self._config.validation_error()
-        if error:
-            QMessageBox.warning(self, "Launch analysis", error)
-            return
-        recordings = _covered_subset(
-            self._config,
-            recordings,
-            self,
-            "Launch analysis",
-            names=self._recording_names,
-        )
-        if recordings is None:
-            return
-        module_id = self._module_id()
-        config = {"source_recording_ids": recordings, **self._config.config()}
-        launch_in_background(
-            self,
-            lambda _progress: self._experiment.run_analysis(module_id, config),
-            "Launch analysis",
-            status=_validating(recordings),
-            # `run_analysis` reports no progress, so a stop would have nowhere to land:
-            # this window promises none.
-            stoppable=False,
-        )
+    def _work(self, module_id: str, recordings: list[str], config: dict) -> Callable:
+        experiment = self._experiment
+        settings = {"source_recording_ids": recordings, **config}
+        return lambda _progress: experiment.run_analysis(module_id, settings)

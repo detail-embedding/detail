@@ -313,10 +313,12 @@ def saved_shape_gaps(table: dict[str, formats.Format]) -> list[str]:
         for change in row.shapes:
             path = shapes.shape_path(name, change)
             expected.add(path)
+            if (name, change.number, change.revision) in shapes.NO_SAMPLE_YET:
+                # Named, with its reason; no set holds it yet, so nothing has been
+                # built that its saved shape could be written from.
+                continue
             if not path.is_file():
                 out.append(f"{name} {change.number}.{change.revision}: no saved shape")
-            if (name, change.number, change.revision) in shapes.NO_SAMPLE_YET:
-                continue  # named, with its reason; no set holds it yet
             if change.sample_set not in SETS:
                 out.append(
                     f"{name} {change.number}.{change.revision}: its sample set "
@@ -333,12 +335,33 @@ def test_every_shape_change_has_its_saved_shape_and_its_set():
 
 
 def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
-    """The exceptions are named lines, and each goes when a set holds its file: the
-    experiment at 2. The experiment lock's two files were one until v1.2.0's set."""
-    assert sorted(shapes.NO_SAMPLE_YET) == [("experiment_config", 2, 1)]
+    """The exceptions are named lines, and each goes when a set holds its file. The one
+    left is the environment a launch saves for its queued run: it is a user's own, so no
+    set holds one.
+
+    A line can also be a new revision of a number the sets do hold. A set then holds
+    such a file at its number, so what is checked is the shape: no set's files of the
+    format add up to the revision that waits."""
+    assert sorted(shapes.NO_SAMPLE_YET) == [("queue_env", 1, 1)]
     found = shapes.units(placed)[0]
-    for name, number, _revision in shapes.NO_SAMPLE_YET:
+    derived = shapes.derive_set(placed)
+    for name, number, revision in shapes.NO_SAMPLE_YET:
         row = formats.get(name)
+        assert row.current == number
+        (waiting,) = [
+            change
+            for change in row.shapes
+            if (change.number, change.revision) == (number, revision)
+        ]
+        in_a_set = shapes.in_a_set(row)
+        # Every revision after the one the sets hold waits, up to the newest.
+        assert waiting.revision >= in_a_set.revision
+        if in_a_set != waiting:
+            assert shapes.load(name, waiting) != derived.get(name), (
+                f"a set holds {name} at {number}.{revision}: name the set on its "
+                "ShapeChange and remove the line from NO_SAMPLE_YET"
+            )
+            continue
         held = {
             records.record_number(placed / unit, name)
             for unit, match in found.items()
@@ -348,7 +371,6 @@ def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
             f"a set holds {name} at {number}: name the set on its ShapeChange and "
             "remove the line from NO_SAMPLE_YET"
         )
-        assert row.current == number
 
 
 def test_a_shape_change_with_no_saved_shape_is_reported():

@@ -142,7 +142,7 @@ class Where(ProcessingModule):
         return f"code_where/{run_id}/"
 """
 
-#: A plain job runner, for a job this test process submits itself.
+#: A plain job runner, for a job this test process starts itself.
 _RUNNER = """
 import json
 from pathlib import Path
@@ -183,11 +183,12 @@ def main():
     report["refusal"] = start_run_process()
     if report["refusal"] is None:
         from detail.executor import rundir
+        from detail.executor.local import Grant
         from detail.executor.local import LocalExecutor
         from detail.storage import code_copies
 
         # As a real coordinator does once it holds its experiment: it names its run's
-        # record of the libraries (`spawn_coordinator` wrote it) for the workers it
+        # record of the libraries (`start_coordinator` wrote it) for the workers it
         # starts. A run's process that names none is refused the start.
         os.environ[rundir.LIBRARIES_FILE_ENV] = str(run_dir / "libraries.yaml")
         job = rundir.read_job(experiment_dir / "runs" / "det_01")
@@ -196,7 +197,7 @@ def main():
         )
         with code_copies.for_launch() as code:
             report["launch_copy"] = str(code.root)
-            executor.submit(job, code=code)
+            executor.start(job, Grant(None, 1, "job", ()), code=code)
         for _ in executor.stream_progress(job.job_id):
             pass
         report["worker_status"] = executor.status(job.job_id).value
@@ -279,6 +280,10 @@ def launched(tmp_path_factory, stand_ins) -> dict:
             code_copies.COPIES_DIR_ENV: str(copies),
             "DETAIL_CONFIG_DIR": str(root / "config"),
             "CODE_WHERE_REPORT": str(report),
+            # The launcher's own queue folder is under its config folder, and its
+            # scheduler exits a second after its last run has ended.
+            "DETAIL_SCHEDULER_IDLE_EXIT_S": "1",
+            "DETAIL_CPU_CORES": "4",
         }
     )
     done = subprocess.run(
@@ -377,6 +382,7 @@ def test_a_launch_refused_its_copy_after_its_checks_leaves_nothing_behind(
             code_copies.COPIES_DIR_ENV: str(blocker / "copies"),  # cannot be made
             "DETAIL_CONFIG_DIR": str(tmp_path / "config"),
             "CODE_WHERE_REPORT": str(tmp_path),
+            "DETAIL_SCHEDULER_IDLE_EXIT_S": "1",
         }
     )
     done = subprocess.run(
@@ -444,19 +450,21 @@ def test_every_process_of_a_processing_run_imports_the_copy(launched):
     workers = [launched["jobs"][name] for name in ("recording_000", "recording_001")]
     processes = coordinators + [record for job in workers for record in job]
 
-    # One coordinator, and under it a worker and a pool child for each recording.
-    assert len({r["pid"] for r in coordinators}) == 1
+    # Two coordinators, which the queue's scheduler started: the run's, and the one of
+    # the run `Recording.run` made of one recording. Under the run's, a worker and a
+    # pool child for each recording.
+    assert len({r["pid"] for r in coordinators}) == 2
     assert sorted(r["role"] for job in workers for r in job) == [
         "pool_child",
         "pool_child",
         "worker",
         "worker",
     ]
-    assert len({r["pid"] for r in processes}) == 5
+    assert len({r["pid"] for r in processes}) == 6
     _assert_from_copy(processes, launched["copies"])
 
 
-def test_a_single_job_launched_through_the_api_imports_the_copy(launched):
+def test_one_recordings_run_launched_through_the_api_imports_the_copy(launched):
     worker, pool_child = launched["jobs"]["recording_002"]
     assert (worker["role"], pool_child["role"]) == ("worker", "pool_child")
     assert worker["pid"] != pool_child["pid"]
@@ -493,14 +501,16 @@ def test_the_extra_runner_module_reaches_every_worker(launched):
 
 
 # --------------------------------------------------------------------------- #
-# below the launch: submit, and a coordinator that starts a worker
+# below the launch: a worker started with a copy, and a coordinator that starts one
 # --------------------------------------------------------------------------- #
-def test_a_job_submitted_with_a_copy_runs_from_it(tmp_path, runner):
+def test_a_job_started_with_a_copy_runs_from_it(tmp_path, runner, monkeypatch):
     code = code_stand_in.session_copy()
     executor = local.LocalExecutor(
         tmp_path, runner_modules=(runner,), poll_interval=0.02
     )
-    job_id = executor.submit(code_stand_in.detection_job(), code=code)
+    job_id = code_stand_in.start_job(
+        executor, code_stand_in.detection_job(), monkeypatch
+    )
     assert executor._procs[job_id].wait(timeout=_TIMEOUT_S) == 0
     assert executor.status(job_id) == JobStatus.COMPLETE
 
@@ -518,10 +528,10 @@ def test_a_coordinator_and_the_worker_it_starts_run_from_the_copy(tmp_path, runn
     for folder in (run_dir, tmp_path / "runs" / "det_01"):
         folder.mkdir(parents=True)
     rundir.init_run_dir(tmp_path / "runs" / "det_01", code_stand_in.detection_job())
-    pid = local.spawn_coordinator(
+    started = code_stand_in.start_coordinator(
         run_dir, (runner,), entrypoint="code_copy_where_coordinator", code=code
     )
-    code_stand_in.wait_for_coordinator(pid)
+    code_stand_in.wait_for_coordinator(started)
 
     report = code_stand_in.read_json(run_dir / "coordinator.json")
     assert report["refusal"] is None

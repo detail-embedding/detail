@@ -683,6 +683,8 @@ class KeypointDetectModule(ProcessingModule):
         recording_ids: list[str],
         config: dict,
         on_recording=None,
+        *,
+        upstream_runs=None,
     ) -> dict:
         """Copy the example set into ``config`` **once, at launch** (Tenet 9).
 

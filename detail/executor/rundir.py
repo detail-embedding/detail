@@ -9,6 +9,7 @@ under ``job.json.lock`` (:func:`_change_envelope`): the launcher and the worker 
 write during a run's startup, and each writes back the whole envelope it read.
 """
 
+import contextlib
 import datetime
 import os
 from collections.abc import Callable
@@ -38,9 +39,19 @@ CANCEL_FILENAME = "cancel"
 #: a user's chosen finish read as an interruption, and offered Resume on a finalized model.
 STOP_FILENAME = "stop"
 LOG_FILENAME = "worker.log"
+
+#: After the run directory on a worker's command line: a restart cut this job off, and
+#: its queue entry was resumed. The scheduler passes it (``DESIGN_PLAN.md`` §6
+#: *Restarts*).
+RESTARTED_FLAG = "--restarted"
+#: The error of a cut-off job that runs again as a new run, in its record and its
+#: ``job.json``: what the cut-off run says to a person. **Written, and never read back
+#: to decide anything.** Which run the worker went on as is in the new run's own
+#: ``job.json`` (:func:`set_started_on`).
+RUN_AGAIN_TEXT = "cut off by a restart; run again as {new_id}"
 COORDINATOR_LOG_FILENAME = "coordinator.log"
 #: The absolute path of a run's record of the libraries it started with (§6 *A run keeps
-#: its code*). A coordinator sets it for itself, and ``LocalExecutor.submit`` passes it on
+#: its code*). A coordinator sets it for itself, and ``LocalExecutor.start`` passes it on
 #: to each worker; ``local.start_detached`` never lets an inherited value through.
 LIBRARIES_FILE_ENV = "DETAIL_LIBRARIES_FILE"
 
@@ -112,7 +123,12 @@ def open_log(run_dir: Path | str, filename: str = LOG_FILENAME) -> BinaryIO:
 
 
 def read_envelope(run_dir: Path | str) -> dict:
-    return records.read_record(_job_path(run_dir), "job_envelope")
+    # The worker replaces this file while it runs, and a poll that finds no file ends the
+    # wait for the run it follows.
+    path = _job_path(run_dir)
+    return atomic.look_again_when_missing(
+        lambda: records.read_record(path, "job_envelope"), path
+    )
 
 
 def _change_envelope(run_dir: Path | str, change: Callable[[dict], Any]) -> None:
@@ -179,14 +195,86 @@ def set_status(
     _change_envelope(run_dir, change)
 
 
+class _HasEnded(Exception):
+    """The job a worker is about to run has ended: ``job.json`` is left as it is."""
+
+
+def set_running(run_dir: Path | str) -> JobStatus | None:
+    """Set the job ``running``, unless it has ended: the one look at its status that no
+    other writer can come after, since it is made under the lock of the write.
+
+    A cancel whose marker could not be written (a full disk) is said by the status
+    alone, and it can be recorded after the worker's own check at its start
+    (``DESIGN_PLAN.md`` §6 *What a worker does when it starts*, step 10).
+
+    Returns:
+        ``None``: the job is ``running``. It was ``pending``, or ``running`` already,
+        as a training that a restart cut off is when its worker carries on in its
+        folder. Otherwise the status the job ended with, and nothing was written.
+    """
+    ended = None
+
+    def change(envelope: dict) -> None:
+        nonlocal ended
+        status = JobStatus(envelope["status"])
+        if status not in (JobStatus.PENDING, JobStatus.RUNNING):
+            ended = status
+            raise _HasEnded
+        envelope["status"] = JobStatus.RUNNING.value
+
+    with contextlib.suppress(_HasEnded):
+        _change_envelope(run_dir, change)
+    return ended
+
+
 def set_pid(run_dir: Path | str, pid: int) -> None:
     """Record the worker's process id in the envelope so a later cancel — even
-    from a fresh process after the GUI restarted — can find and kill it."""
+    from a fresh process after the GUI restarted — can find and kill it. The worker
+    writes its own when it starts (``worker.main``): the queue's scheduler, which starts
+    a single job's worker, writes no file of an experiment."""
     _change_envelope(run_dir, lambda envelope: envelope.update(pid=int(pid)))
+
+
+def clear_pid(run_dir: Path | str) -> None:
+    """Remove the worker's process id from the envelope (idempotent).
+
+    For a job that is queued again in its own run folder (a resumed training): it waits
+    with no process, so it must not carry the pid of its earlier attempt
+    (``DESIGN_PLAN.md`` §6 *Adding work*). Its worker writes its own pid when it starts.
+    """
+
+    def change(envelope: dict) -> None:
+        envelope.pop("pid", None)
+
+    _change_envelope(run_dir, change)
 
 
 def read_pid(run_dir: Path | str) -> int | None:
     return read_envelope(run_dir).get("pid")
+
+
+def set_started_on(run_dir: Path | str, started_on: str) -> None:
+    """Record, in the new run of a job a restart cut off, the folder its worker's
+    process was started on: the cut-off run's, which stays on that process's command
+    line (``worker._run_again``; ``DESIGN_PLAN.md`` §6 *What a worker does when it
+    starts*, step 8).
+
+    The worker writes it **before its pid**, so no reader finds the pid of such a worker
+    in a ``job.json`` that does not say which process to look for
+    (``local._run_again_in``). It is this run's own fact in this run's own file: the
+    cut-off run is ``failed``, and a user deletes it.
+
+    Args:
+        started_on: The folder as a POSIX path from the experiment's folder
+            (``analysis/an_01``), never an absolute path.
+    """
+    _change_envelope(run_dir, lambda envelope: envelope.update(started_on=started_on))
+
+
+def read_started_on(run_dir: Path | str) -> object:
+    """What ``job.json`` holds in ``started_on``, as it is stored; ``None`` for a run
+    that is not the new run of a job run again (:func:`set_started_on`)."""
+    return read_envelope(run_dir).get("started_on")
 
 
 @core_progress.best_effort("job progress")

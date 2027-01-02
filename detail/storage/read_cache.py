@@ -168,7 +168,7 @@ def cached_document(path: Path, parse: Callable[[], object]) -> object:
     one tick.
 
     Returns a **deep copy**, unlike :func:`cached_read`: these are plain dicts that callers
-    read-modify-write (``Experiment._fail_run_record`` and ``_reconcile_run`` both mutate the
+    read-modify-write (``Experiment._put_run_back`` and ``_reconcile_run`` both mutate the
     record and persist it), and one caller's edit must not become every later reader's
     record. Copying a parsed YAML dict is microseconds against a network read's
     milliseconds.

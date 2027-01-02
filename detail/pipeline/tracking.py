@@ -8,13 +8,17 @@ from pathlib import Path
 
 from detail.configs.tracking import DEFAULT_TRACKER, TrackingConfig
 from detail.core.dataclasses import (
-    ACTIVE_STATUSES,
+    ComputeTarget,
     TrackingJob,
     TrackingProgressEvent,
 )
 from detail.core.registries import TRACKERS
 from detail.core.utils import resolve_downstream_every_n, utc_timestamp
-from detail.executor.runners import ProcessingModule, register_processing_module
+from detail.executor.runners import (
+    ProcessingModule,
+    check_given_compute,
+    register_processing_module,
+)
 from detail.storage import experiment
 from detail.storage import recording as recording_store
 from detail.storage import spatial as spatial_store
@@ -137,21 +141,18 @@ class TrackingModule(ProcessingModule):
             raise ValueError(
                 f"unknown tracker_id {tracker_id!r}; available: {sorted(TRACKERS)}"
             )
+        # Both trackers run on the CPU today, so a compute that names a GPU is refused.
+        check_given_compute(
+            config, tracker_cls.supported_backends, what=f"tracker {tracker_id!r}"
+        )
         # `or {}`, not `.get(k, {})`: the key is present and null when a caller passes
         # `hyperparams=None`, and a None reaches `set(hyperparams)` as a bare TypeError.
         config["hyperparams"] = tracker_cls().validate_hyperparams(
             config.get("hyperparams") or {}
         )
 
-        for run_entry in recording_store.run_entries(recording_data, "tracking_runs"):
-            if (
-                run_entry.get("detection_run_id") == detection_run_id
-                and run_entry.get("status") in ACTIVE_STATUSES
-            ):
-                raise ValueError(
-                    f"tracking run {run_entry['id']!r} is already active on detection "
-                    f"run {detection_run_id!r}"
-                )
+        # A second tracking run on a recording is not refused: it waits in the job
+        # queue while one runs there (§6 *Handing out GPUs*, one piece per recording).
         config["arena_ids"] = arena_ids
         return config
 
@@ -211,6 +212,7 @@ class TrackingModule(ProcessingModule):
             arena_ids=list(config.get("arena_ids") or []),
             created_at=utc_timestamp(),
             every_n_frames=int(config.get("every_n_frames") or 1),
+            compute=config.get("compute") or ComputeTarget.cpu(),
         )
 
     def extra_record_fields(self, config: dict) -> dict:

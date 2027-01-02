@@ -399,7 +399,7 @@ is, is what the cutoff test measures.
 
 ### Advanced Settings for the keypoint distill
 
-![The keypoint Distill dialog with Advanced Settings open: validation split, keep clear of audit frames, candidate stride, where the labeling and training run, and the training parameters epochs, batch size 8, image size and patience. Numbered markers sit on every setting.](../assets/user-guides/single-animal/keypoints/distill-keypoints-advanced.png)
+![The keypoint Distill dialog's Advanced Settings: validation split, keep clear of audit frames, candidate stride, the backend and the GPUs for labeling and for training, each on Any free GPU with a tick box for each of the computer's two GPUs, and the training parameters epochs, batch size 8, image size and patience. Numbered markers sit on every setting.](../assets/user-guides/single-animal/keypoints/distill-keypoints-advanced.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -407,9 +407,9 @@ is, is what the cutoff test measures.
 | 2 | **Keep clear of audit frames** | Frames this many seconds from a keypoint audit frame are not labeled, so an audit stays a fair test. With no audit, it changes nothing. |
 | 3 | **Candidate stride** | Which frames may be labeled: every frame (1), or every second (2), and so on. |
 | 4 | **Label backend** | Where the teacher labels the frames: **cuda** is your computer's GPU. |
-| 5 | **Label CUDA device** | Which GPU, on a computer with more than one. |
+| 5 | **Label GPUs** | Which GPUs the labeling may use. **Any free GPU**, where it starts, takes whichever is free. Or tick one or more of your computer's GPUs. |
 | 6 | **Train backend** | Where the student trains. |
-| 7 | **Train CUDA device** | Which GPU trains it. |
+| 7 | **Train GPUs** | Which GPUs the training may use. Tick the same ones as for labeling, or leave either on **Any free GPU**. |
 | 8 | **Epochs** | How many times the training goes through all the labeled frames, at most. |
 | 9 | **Batch size** | How many frames it trains on at once. 8 fits an 8 GB GPU. |
 | 10 | **Image size** | The size, in pixels, frames are shrunk to for training. |
@@ -455,7 +455,7 @@ placed on the video.
 | 11 | **Batch size** | How many frames go through the GPU at once. It changes only the speed. Lower it if the run stops with out of memory. |
 | 12 | **Test keypoints** | Tries a teacher method, such as **dinov3_match**, on a few frames first. Grayed out for a student: run it, and look at its points on the video. |
 | 13 | **Advanced Settings** | Opens more settings, including where the run works. Leave them as they are. |
-| 14 | **Run** | Starts the run. |
+| 14 | **Run** | Adds the run to the queue, where it starts in its turn. Grayed out until a recording is ticked and the form is complete: point at it to see what is missing. |
 | 15 | **Cancel** | Closes the dialog without starting anything. |
 | 16 | **?** | A short explanation of the setting beside it. |
 
@@ -507,7 +507,7 @@ moves, and the head stays at the front.
 | 7 | **Tracking run** | Which tracked animal each pose is given to. The default is the tracking on the same detection run. |
 | 8 | **Method** | How the points are settled. **despike_smooth** removes jumps, then smooths, and is the default. |
 | 9 | **Advanced Settings** | Opens more settings, below. |
-| 10 | **Run** | Starts the run. |
+| 10 | **Run** | Adds the run to the queue, where it starts in its turn. Grayed out until a recording is ticked and the form is complete: point at it to see what is missing. |
 | 11 | **Cancel** | Closes the dialog without starting anything. |
 | 12 | **?** | A short explanation of the setting beside it. |
 

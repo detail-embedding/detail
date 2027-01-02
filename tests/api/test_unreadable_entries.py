@@ -352,15 +352,20 @@ def test_a_run_that_cannot_be_read_can_be_deleted(experiment_dir, entry_marker):
 def test_a_processing_run_with_a_run_that_cannot_be_read_deletes_all_of_them(
     experiment_dir, entry_marker
 ):
-    # run_005 made emb_01 in every recording; this Detail cannot read the last one's.
+    # One run made emb_01 in every recording; this Detail cannot read the last one's.
     outputs = sorted(experiment_dir.glob("recordings/*/embeddings/emb_01"))
     assert len(outputs) > 1
     last = outputs[-1].parent.parent.name
     _refuse(experiment_dir, "embedding_runs", "emb_01", f"recordings/{last}")
     experiment = Experiment.open(experiment_dir)
-    experiment.delete_run("run_005")
+    (made,) = [
+        entry["processing_run_id"]
+        for entry in experiment.get_recording("recording_000").embedding_runs
+        if entry["id"] == "emb_01"
+    ]
+    experiment.delete_run(made)
     assert [folder for folder in outputs if folder.exists()] == []
-    assert not (experiment_dir / "runs/run_005").exists()
+    assert not (experiment_dir / "runs" / made).exists()
 
 
 def test_a_stream_entry_with_an_unknown_member_is_used(experiment_dir):

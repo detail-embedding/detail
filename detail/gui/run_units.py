@@ -169,12 +169,18 @@ def processing_units(
 
     A recording in none of them is queued. Deriving this from the live event alone would lose
     every row on a page opened after the run started — which is the ordinary way of opening one.
+
+    **A run that waits in the job queue has no recording in flight**, though the progress a
+    retry starts with names its first unfinished one. The first report of the recording's own
+    work says otherwise, also when ``record`` was read during the wait.
     """
     names = names or {}
     per = record.get("per_recording") or {}
     ids = record.get("recording_ids") or list(per)
     current = getattr(progress, "current_recording", None)
     inner = getattr(progress, "inner", None)
+    if inner is None and record.get("status") == "pending":
+        current = None
 
     units = []
     for rid in ids:
@@ -310,6 +316,10 @@ def _stage_status(progress) -> str:
 def export_units(record: dict, progress=None) -> list[Unit]:
     """Rows for an export run: one per **target**, in the order it will do them (#354).
 
+    **An export that waits in the job queue writes nothing**: its record is ``pending``, and
+    every row is queued, as a waiting processing run's are. Why it waits is the queue's line
+    above the rows (`gui/run_queue.py`).
+
     The sibling of :func:`processing_units`, and it needs to be one rather than a parameter on
     it: that function is recording-shaped down to its field names, and an export's units are
     targets — which is also why `LiveRunPanel.set_units` takes its heading as an argument.
@@ -329,11 +339,9 @@ def export_units(record: dict, progress=None) -> list[Unit]:
     rows would otherwise all read *queued* under a bar that is plainly moving. A live `progress`
     only refines it, with the fraction *within* the running target.
     """
-    from detail.core.dataclasses import ACTIVE_STATUSES
-
     outcomes = {o.get("target"): o for o in (record.get("outcomes") or [])}
     target_ids = record.get("target_ids") or list(outcomes)
-    active = record.get("status") in ACTIVE_STATUSES
+    started = record.get("status") == "running"
     inner = getattr(progress, "frames_done", 0) or 0
     inner_total = getattr(progress, "frames_total", 0) or 0
 
@@ -345,7 +353,7 @@ def export_units(record: dict, progress=None) -> list[Unit]:
             units.append(Unit(target_id, DONE, 1.0, f"{count} file(s)"))
         elif outcome is not None:
             units.append(Unit(target_id, FAILED, 0.0, outcome.get("error") or "failed"))
-        elif active and len(units) == len(outcomes):
+        elif started and len(units) == len(outcomes):
             fraction = inner / inner_total if inner_total else 0.0
             units.append(Unit(target_id, RUNNING, fraction, "writing"))
         else:

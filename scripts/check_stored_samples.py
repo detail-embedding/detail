@@ -9,6 +9,10 @@ that the shape of every file matches the saved shape of its format's current num
 newest revision (``DESIGN_PLAN.md`` sections 2 and 28). It exits 0, or 1 after printing
 each difference, and removes the temporary folder.
 
+A line whose saved shape is still to be written from the first set that holds its file
+(named, with its reason, in ``tests/stored_samples/shapes.py::NO_SAMPLE_YET``) has
+nothing to be compared with: its files are placed, and not compared.
+
 It runs on its own and as the CI job ``stored-samples``, never inside the test run: a
 build runs every module, which would count against the per-test hang watchdog and
 ``tests/test_real_run_budget.py``. ``--built DIR`` checks a build that already exists and

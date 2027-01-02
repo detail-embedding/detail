@@ -18,13 +18,17 @@ can pass by listing nothing.
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from detail.api import active
 from detail.api.experiment import Experiment
+from detail.storage import queue_store
 from detail.storage import recording as recording_store
 from detail.storage import runs as runs_store
+from tests import queue_files
+from tests import queue_stand_in
 
 
 @pytest.fixture
@@ -616,3 +620,215 @@ def test_cancel_import_is_a_no_op_once_the_import_is_terminal(workspace):
     exp.cancel_import("rec_01")
 
     assert exp.get_recording("rec_01").import_status == "ready"
+
+
+# --- the job queue's columns (DESIGN_PLAN.md §6 *The listing*) -------------------------------
+#
+# The queue joins the one listing across experiments: a record this computer's queue lists takes
+# its entry's place, GPUs, status text and id, and comes first, in queue order. The class these
+# hold is a second listing: a queue screen that asked the queue for its rows and the records for
+# the rest would be two answers to "what is going on", which is what this module exists to end.
+
+
+def test_a_row_the_queue_does_not_list_keeps_todays_shape(workspace):
+    """The four columns have defaults, so every `ActiveRun` built before the queue is still
+    one, and a record with no entry reads exactly as it did."""
+    built = active.ActiveRun(
+        kind="run",
+        experiment_dir=workspace,
+        experiment_name="alpha",
+        run_id="run_001",
+        label="detection",
+        status="failed",
+        created_at="2026-09-10T12:00:00Z",
+    )
+    assert (built.position, built.gpus, built.status_text, built.entry_id) == (
+        None,
+        (),
+        "",
+        None,
+    )
+    exp = Experiment.create("alpha", workspace)
+    _run(exp.dir, "run_001", "failed", "2026-09-10T12:00:00Z")
+    (row,) = active.list_active()
+    assert row == replace(built, experiment_dir=exp.dir)
+
+
+def _queued(exp, run_id, **listed):
+    """A processing run's entry on one recording, as the scheduler lists it."""
+    entry = queue_stand_in.run_entry(exp.dir, run_id=run_id, module_id="detection")
+    return queue_files.listed(entry, **listed)
+
+
+def test_a_record_the_queue_lists_takes_its_entrys_columns_and_comes_first(workspace):
+    """Queue order first, whatever the records' dates; then the rest, newest first."""
+    alpha = Experiment.create("alpha", workspace)
+    beta = Experiment.create("beta", workspace)
+    _run(alpha.dir, "run_001", "pending", "2026-09-10T09:00:00Z")
+    _run(alpha.dir, "run_002", "running", "2026-09-12T09:00:00Z")
+    _run(alpha.dir, "run_003", "failed", "2026-09-11T09:00:00Z")
+    _run(beta.dir, "run_001", "pending", "2026-09-13T09:00:00Z")
+    _run(beta.dir, "run_002", "cancelled", "2026-09-14T09:00:00Z")
+    waits = _queued(alpha, "run_001")
+    runs = _queued(
+        alpha,
+        "run_002",
+        state="running",
+        status_text="detection · 0 of 1",
+        pieces={"recording_001": {"state": "running", "gpus": [1]}},
+    )
+    other = _queued(beta, "run_001", status_text="waiting for GPU 1")
+    queue_files.write_queue([runs, other, waits])
+
+    rows = active.list_active()
+    assert [(r.experiment_name, r.run_id, r.position) for r in rows] == [
+        ("alpha", "run_002", 1),
+        ("beta", "run_001", 2),
+        ("alpha", "run_001", 3),
+        ("beta", "run_002", None),
+        ("alpha", "run_003", None),
+    ]
+    first, second, third, *rest = rows
+    assert (first.gpus, first.status_text, first.entry_id) == (
+        (1,),
+        "detection · 0 of 1",
+        runs["id"],
+    )
+    assert (second.gpus, second.status_text, second.entry_id) == (
+        (),
+        "waiting for GPU 1",
+        other["id"],
+    )
+    assert (third.status_text, third.entry_id) == ("waiting for a GPU", waits["id"])
+    assert all((r.gpus, r.status_text, r.entry_id) == ((), "", None) for r in rest)
+
+
+def test_a_record_is_matched_by_its_kind_as_well_as_its_id(workspace):
+    """As `Queue.find` matches one: the experiment, the kind and the id. An analysis's entry
+    that names the same id as a processing run is not that run's."""
+    exp = Experiment.create("alpha", workspace)
+    _run(exp.dir, "an_01", "pending", "2026-09-10T09:00:00Z")
+    entry = queue_stand_in.job_entry(exp.dir, run_id="an_01", kind="analysis")
+    queue_files.write_queue([queue_files.listed(entry)])
+    (row,) = active.list_active()
+    assert (row.kind, row.position, row.entry_id) == ("run", None, None)
+
+
+@pytest.mark.parametrize("spelling", ["a symbolic link", "a relative path"])
+def test_any_spelling_of_an_experiments_folder_finds_its_entry(
+    tmp_path, monkeypatch, spelling
+):
+    """The queue spells an experiment one way (`queue_store.experiment_key`). The listing may
+    reach the same folder through a link or from a relative workspace root."""
+    from detail.storage import locations
+
+    real = tmp_path / "real"
+    real.mkdir()
+    exp = Experiment.create("alpha", real)
+    _run(exp.dir, "run_001", "pending", "2026-09-10T09:00:00Z")
+    entry = _queued(exp, "run_001")
+    queue_files.write_queue([entry])
+    if spelling == "a symbolic link":
+        root = tmp_path / "link"
+        try:
+            root.symlink_to(real, target_is_directory=True)
+        except OSError:
+            pytest.skip("this account may not make a symbolic link")
+    else:
+        monkeypatch.chdir(tmp_path)
+        root = Path("real")
+    monkeypatch.setattr(locations, "experiments_root", lambda: root)
+
+    (row,) = active.list_active()
+    assert str(row.experiment_dir) != entry["experiment_dir"]  # another spelling
+    assert (row.position, row.entry_id) == (1, entry["id"])
+
+
+def _todays_rows(workspace) -> list[active.ActiveRun]:
+    """Two records and no queue: the rows as they are with nothing listed."""
+    exp = Experiment.create("alpha", workspace)
+    _run(exp.dir, "run_001", "pending", "2026-09-10T09:00:00Z")
+    _run(exp.dir, "run_002", "running", "2026-09-11T09:00:00Z")
+    rows = active.list_active()
+    assert [r.run_id for r in rows] == ["run_002", "run_001"]
+    queue_files.write_queue([_queued(exp, "run_001")])
+    assert active.list_active()[0].run_id == "run_001"  # the queue does reorder them
+    return rows
+
+
+def test_a_queue_file_that_cannot_be_read_costs_the_columns_never_the_listing(
+    workspace,
+):
+    rows = _todays_rows(workspace)
+    queue_files.spoil_queue()
+    assert active.list_active() == rows
+
+
+def test_a_computer_whose_id_cannot_be_read_lists_as_it_did(workspace, monkeypatch):
+    from detail.storage import experiment_lock
+
+    rows = _todays_rows(workspace)
+
+    def no_id():
+        raise experiment_lock.ComputerIdError("this computer's id cannot be read")
+
+    monkeypatch.setattr(experiment_lock, "computer_id", no_id)
+    assert active.list_active() == rows
+
+
+@pytest.mark.parametrize("records", [1, 7])
+def test_the_queue_file_is_read_once_however_many_records_there_are(
+    workspace, monkeypatch, records
+):
+    """A read for each record is the recorded class of this module's docstring: nothing on a
+    local disk, and seconds over a share."""
+    entries = []
+    for name in ("alpha", "beta"):
+        exp = Experiment.create(name, workspace)
+        for number in range(1, records + 1):
+            _run(exp.dir, f"run_{number:03d}", "pending", "2026-09-10T09:00:00Z")
+            entries.append(_queued(exp, f"run_{number:03d}"))
+    queue_files.write_queue(entries)
+    reads = []
+    read_queue = queue_store.read_queue
+
+    def counted():
+        reads.append(1)
+        return read_queue()
+
+    monkeypatch.setattr(queue_store, "read_queue", counted)
+    rows = active.list_active()
+    assert sorted(r.position for r in rows) == list(range(1, 2 * records + 1))
+    assert len(reads) == 1
+
+
+def test_waiting_ids_are_the_pending_runs_and_never_a_queued_import(workspace):
+    """What the quit prompt tells waiting work from running work with. A video import that
+    waits in the app's own import queue also reads ``pending``, and is not the job queue's.
+    """
+    exp = Experiment.create("alpha", workspace)
+    _run(exp.dir, "run_001", "pending", "2026-09-10T09:00:00Z")
+    _run(exp.dir, "run_002", "running", "2026-09-10T09:00:00Z")
+    _run(exp.dir, "run_003", "failed", "2026-09-10T09:00:00Z")
+    queue_files.job_run(exp, "analysis", "an_01", created_at="2026-09-10T09:00:00Z")
+    _importing(exp, "rec_01", "queued")
+
+    assert active.waiting_ids(exp) == {"run": ["run_001"], "analysis_run": ["an_01"]}
+    # The import does read pending, and the listing of what is going does count it.
+    assert active.active_ids(exp)["import"] == ["rec_01"]
+    assert set(active.active_ids(exp)["run"]) == {"run_001", "run_002"}
+
+
+def test_waiting_ids_cover_every_family_that_survives_a_quit(workspace):
+    """Over the same table as `active_ids`, so a family added to it is counted here too."""
+
+    class Stub:
+        def __getattr__(self, name):
+            return [{"id": f"{name}_1", "status": "pending"}]
+
+    assert active.waiting_ids(Stub()) == {
+        spec.kind: [f"{spec.records}_1"]
+        for spec in active.RUN_KINDS
+        if spec.survives_quit
+    }
+    assert "import" not in active.waiting_ids(Stub())

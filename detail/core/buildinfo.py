@@ -204,6 +204,7 @@ def _run_git(root: Path, *args: str, timeout: float = _LOCAL_TIMEOUT_S) -> str |
     try:
         out = subprocess.run(
             ["git", "-C", str(root), *args],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             encoding="utf-8",
             errors="replace",

@@ -14,6 +14,7 @@ and HF credential / model install. Detection prompt-test is here too
 polygon editor — use the GUI) and render-preview (interactive — use the GUI).
 """
 
+import contextlib
 import csv
 import errno
 import json
@@ -24,6 +25,7 @@ import sys
 import time
 import textwrap
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 from pathlib import PurePath
 from typing import Any
@@ -36,12 +38,15 @@ from detail import console
 from detail import docs_access
 from detail import surfaces
 from detail.api import active as active_runs
+from detail.api import queue as api_queue
 from detail.api import animation as _animation
 from detail.api import clip_montage as _clip_montage
 from detail.api.clip_render import CLIP_SIZE_PX
 from detail.api.clip_render import CLIP_SIZE_RANGE
 from detail.api.experiment import Experiment
 from detail.api.location_plots import FORMATS as LOCATION_PLOT_FORMATS
+from detail.api.queue import waiting_text
+from detail.api.recording import RecordingRun
 from detail.api import tools as api_tools
 from detail.cli_numbers import FINITE_FLOAT
 from detail.cli_numbers import finite_float_range
@@ -49,6 +54,8 @@ from detail.cli_numbers import parse_finite
 from detail.cli_compute import backend_options
 from detail.cli_compute import compute_target
 from detail.cli_paths import UserPath
+from detail.cli_queue import interactive_tool
+from detail.cli_queue import no_wait_option
 from detail.configs.stream_select import BorisSelectionConfig, MedpcSessionConfig
 from detail.configs.dataset_export import DatasetExportConfig
 from detail.configs.dataset_export import frame_selection as dataset_frame_selection
@@ -62,6 +69,7 @@ from detail.configs.location_plots import LocationPlotView
 from detail.configs.temporal_clustering import TemporalClusteringConfig
 from detail.configs.temporal_codebook import TemporalCodebookConfig
 from detail.configs.query import QueryConfig
+from detail.configs.queue import QueueSettings
 from detail.configs.describe import describe_config
 from detail.configs.quick_segment import QuickSegmentConfig
 from detail.configs.tracking import TrackingConfig
@@ -70,19 +78,26 @@ from detail.configs.training import UltralyticsYOLOConfig
 from detail.core import buildinfo
 from detail.core import codefiles
 from detail.core.dataclasses import (
+    FAILED_STATUSES,
     InstallProgress,
     LabelingClass,
     Prompt,
     PromptTarget,
     TextCue,
 )
+from detail.core.errors import CodeChangedError
+from detail.core.errors import CodeCopyError
+from detail.core.errors import GpuMemoryError
+from detail.core.errors import QueueError
 from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
 from detail.core.ids import sorted_by_id
 from detail.core.protocols import ModelNotReadyError
 from detail.core.utils import resolve_compute, seconds_to_t_ns
+from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
 from detail.storage import metadata as metadata_store
+from detail.storage import queue_store
 from detail.storage import snapshots as snapshots_store
 from detail.storage import streams as streams_store
 from detail.storage import tool_runs
@@ -162,8 +177,10 @@ def _classes_from_specs(class_specs: tuple[str, ...]) -> list[LabelingClass]:
 #: The commands that only read, as ``"group command"``. Each opens through
 #: :func:`_read_experiment`, so it takes nothing, writes nothing, and works while another
 #: computer holds the experiment (DESIGN_PLAN §15); ``experiment check`` reads the folder
-#: without opening it, so it also works on one this Detail refuses. Every other command that opens an
-#: experiment holds it, the ``attach`` commands included: their backstops write.
+#: without opening it, so it also works on one this Detail refuses, and ``queue list``
+#: reads the queue's file and the run records and opens no experiment. Every other
+#: command that opens an experiment holds it, the ``attach`` commands included: their
+#: backstops write.
 #: ``tests/test_cli_experiment_lock.py`` checks this tuple against the commands themselves.
 READ_ONLY_COMMANDS: tuple[str, ...] = (
     "experiment status",
@@ -189,6 +206,8 @@ READ_ONLY_COMMANDS: tuple[str, ...] = (
     "notes show",
     "keypoints examples list",
     "keypoints examples show",
+    "queue list",
+    "queue show",
 )
 
 #: Commands that take ``--experiment``, ignore it and open nothing.
@@ -214,6 +233,52 @@ def _read_experiment(experiment_dir: Path) -> Experiment:
         raise _could_not_open(experiment_dir, e)
 
 
+#: What a command prints, on standard error, when it could not set the queue's waiting
+#: work going. A warning, not an ``Error:`` line: the command goes on
+#: (:func:`_waking_the_queue`).
+COULD_NOT_WAKE_QUEUE = (
+    "Could not start the queue on this computer ({reason}). Runs that wait in it "
+    "stay waiting until it can be started."
+)
+
+#: What ``queue_store.ensure_scheduler`` raises when the queue's scheduler cannot be
+#: started. Only these are passed over by :func:`_waking_the_queue`.
+_QUEUE_NOT_WOKEN = (CodeChangedError, CodeCopyError, OSError, ComputerIdError)
+
+
+@contextlib.contextmanager
+def _waking_the_queue() -> Iterator[None]:
+    """The block sets the queue's waiting work going, for a command that is about
+    something else (``queue_store.pick_up_requests``, ``queue_store.wake``).
+
+    **A hint to the queue never stops the work it rides on** (``DESIGN_PLAN.md`` §6
+    *Interactive tools*, the rule for every surface). A command that opens an
+    experiment, and every ``detail queue`` command, wakes the queue so that runs which
+    waited through a restart carry on. When the scheduler cannot be started (the disk
+    is full, Detail's code cannot be copied) that is one warning line on standard error
+    and the command goes on: it used to stop a command that did not need the queue,
+    such as ``detail queue list``. The app does the same and logs it
+    (``gui/app.py::_queue_not_woken``). A command that starts a run still fails where
+    it adds the run, with that step's own error. Any other error is a fault in Detail
+    and is raised.
+
+    A context manager, not a function that makes the calls: the calls stay written in
+    the function that opens an experiment, where
+    ``tests/api/test_queue_reconcile.py`` reads that they come before the reconcilers.
+
+    The line is printed once for a command: a ``detail queue`` command that also opens
+    an experiment wakes the queue twice.
+    """
+    try:
+        yield
+    except _QUEUE_NOT_WOKEN as error:
+        context = click.get_current_context(silent=True)
+        said = {} if context is None else context.meta
+        if not said.get(COULD_NOT_WAKE_QUEUE):
+            said[COULD_NOT_WAKE_QUEUE] = True
+            click.echo(COULD_NOT_WAKE_QUEUE.format(reason=error), err=True)
+
+
 def _open_experiment(experiment_dir: Path) -> Experiment:
     """Open an experiment to write or launch: holds it for this computer (§15)."""
     try:
@@ -223,6 +288,12 @@ def _open_experiment(experiment_dir: Path) -> Experiment:
     except (ExperimentInUseError, ComputerIdError) as e:
         # Another computer has it, or this one has no id: the refusal says what to do.
         raise click.ClickException(str(e))
+    # The queue first (§6 *Reconcile on open*): a request whose sender was killed before
+    # a scheduler ran is picked up, and work that waits is set going after a restart of
+    # the computer. Then reconcile, which asks the queue before it fails a record.
+    with _waking_the_queue():
+        queue_store.pick_up_requests()
+        queue_store.wake()
     # A one-recording run interrupted by Ctrl-C, a closed terminal or a script that never
     # waited leaves `recording.yaml` behind its `job.json`; every command adopts the real
     # status first, as the GUI does on open (issue #28, finding 5).
@@ -428,9 +499,52 @@ def _interrupted(run, label: str) -> None:
             err=True,
         )
         return
-    click.echo(f"\n{label}: interrupted — cancelling run {run.id!r}…", err=True)
+    # A one-recording run is named by its `run_NNN`: it is the run the cancel is of, and
+    # the recording's own id (`det_04`) is not there yet while the run waits.
+    named = run.processing_run_id if isinstance(run, RecordingRun) else run.id
+    click.echo(f"\n{label}: interrupted — cancelling run {named!r}…", err=True)
     run.cancel()
     raise click.Abort()
+
+
+#: How often a progress driver asks a queued run why it waits, in seconds
+#: (``DESIGN_PLAN.md`` §15 *The job queue in the API, the CLI and the app*).
+WAITING_POLL_S = 0.5
+
+
+def _wait_in_queue(run, label: str) -> None:
+    """Print a queued run's waiting text when it changes, until the run has started.
+
+    **The command line's one rendering of a waiting run.** Every progress driver calls
+    this before it streams, inside its own ``try``, so Ctrl-C while the run waits means
+    what it means during the bar. The text is the handle's ``waiting``: the queue's, read
+    from the queue each time, and ``None`` once the run has started or is no longer in
+    the queue. It is printed as a phase line is, above where the bar will be.
+
+    A one-recording run then says which run of the recording it became
+    (``started: det_04``): its handle has that id only once the queue has started the
+    recording. Nothing is printed for a run that ended before its recording started.
+    **That wait asks the handle whether the run has ended** (``RecordingRun.ended``),
+    never the record alone: a run that will not start (its entry left the queue with
+    the reason the queue kept, or no queue lists it any more) stays ``pending`` in its
+    record until something settles it, and the handle's look does. The command then
+    prints the run's failure as it prints any failed run's.
+    """
+    said = None
+    while True:
+        waiting = run.waiting
+        if waiting is None:
+            break
+        if waiting != said:
+            click.echo(f"  {label}: {waiting}", err=True)
+            said = waiting
+        time.sleep(WAITING_POLL_S)
+    if not isinstance(run, RecordingRun):
+        return
+    while run.id is None and not run.ended():
+        time.sleep(WAITING_POLL_S)
+    if run.id is not None:
+        click.echo(f"started: {run.id}")
 
 
 def _stream_progress(run, label: str) -> None:
@@ -446,10 +560,14 @@ def _stream_progress(run, label: str) -> None:
     only this CLI, not the worker. What that should mean depends on whose worker it
     is, and `_interrupted` asks the handle: a run we launched is cancelled rather
     than orphaned, a reattached one is let go.
+
+    A run that still waits in the job queue prints why first (`_wait_in_queue`), as every
+    driver does; Ctrl-C then means the same as during the bar.
     """
     bar = None
     last_message = None
     try:
+        _wait_in_queue(run, label)
         for event in run.progress():
             data = vars(event)
             # Frame-keyed for the per-frame stages; a recording-keyed event (e.g. clip query,
@@ -515,12 +633,17 @@ def _run_failure_reason(run) -> str:
 
 
 def _check_status(run, label: str) -> None:
+    run_id = run.id
+    if run_id is None and isinstance(run, RecordingRun):
+        # A one-recording run that ended before the queue started its recording
+        # (cancelled, or refused at its start) has no id of its own: its `run_NNN`.
+        run_id = run.processing_run_id
     if run.status != "complete":
         raise click.ClickException(
-            f"{label} run {run.id!r} did not complete (status={run.status!r})"
+            f"{label} run {run_id!r} did not complete (status={run.status!r})"
             + _run_failure_reason(run)
         )
-    click.echo(f"{label}: {run.id} (status={run.status})")
+    click.echo(f"{label}: {run_id} (status={run.status})")
 
 
 def _stream_processing_progress(run, label: str) -> None:
@@ -538,6 +661,7 @@ def _stream_processing_progress(run, label: str) -> None:
     last_message = None
     current = None
     try:
+        _wait_in_queue(run, label)
         for event in run.progress():
             if bar is None:
                 bar = tqdm.tqdm(
@@ -593,6 +717,7 @@ def _stream_training_progress(run, label: str) -> None:
     bar = None
     last_message = None
     try:
+        _wait_in_queue(run, label)
         for event in run.progress():
             total = getattr(event, "total_epochs", None)
             done = int(getattr(event, "epoch", 0) or 0)
@@ -643,6 +768,7 @@ def _stream_distill_progress(run, label: str) -> None:
     bar = None
     last_message = None
     try:
+        _wait_in_queue(run, label)
         for event in run.progress():
             if bar is None:
                 bar = tqdm.tqdm(
@@ -883,11 +1009,15 @@ _MIN_CONF_OPT = click.option(
 #: ``ExperimentChangedError``: something wrote to the experiment while it was exported.
 #: ``ExperimentInUseError`` / ``ComputerIdError``: the experiment lock's refusals (§6), raised
 #: by any launch a command makes after its open.
+#: ``QueueError``: the job queue refused a request, or its scheduler did not answer in time
+#: (§15 *The job queue in the API, the CLI and the app*). It is a ``ValueError`` by
+#: descent, and is here by its own name: a plain ``ValueError`` still keeps its traceback.
 USER_ERRORS: tuple[type[BaseException], ...] = (
     UserInputError,
     ExperimentChangedError,
     ExperimentInUseError,
     ComputerIdError,
+    QueueError,
 )
 
 #: The ``OSError`` numbers the root group shows as one line: the folder or disk the user
@@ -1023,8 +1153,25 @@ def _print_version(ctx: click.Context, _param: click.Parameter, value: bool) -> 
 )
 def main() -> None:
     """DETAIL — segmentation / tracking / embedding pipeline for behavioral video."""
+    _echo_queue_notices()
     experiment_lock.set_process_kind("command")
     experiment_lock.on_hold_lost(_exit_taken_over)
+
+
+def _echo_queue_notices() -> None:
+    """The lines every command prints first, on standard error, while they apply (§6
+    *Restarts*; §15): that a restart cut runs off, and that the queue's file was put
+    back from its earlier copy.
+
+    Each is read from ``queue.json`` alone and starts nothing. A command never fails for
+    them: no queue folder, a queue file that cannot be read, or a computer whose id
+    cannot be read mean no line. Standard output is unchanged, so a script that reads a
+    command's output still does.
+    """
+    queue = api_queue.Queue.local()
+    for notice in (queue.restart_notice(for_command=True), queue.rebuilt_notice()):
+        if notice is not None:
+            click.echo(notice, err=True)
 
 
 def _exit_taken_over(experiment_dir: Path) -> None:
@@ -3009,6 +3156,7 @@ def detection() -> None:
 @_RECORDING_OPT
 @_detection_opts
 @_BACKEND_OPTS
+@no_wait_option
 def detection_run(
     experiment_dir: Path,
     recording_id: str,
@@ -3021,8 +3169,9 @@ def detection_run(
     every_n_frames: int,
     backend: str,
     devices: tuple[int, ...],
+    no_wait: bool,
 ) -> None:
-    """Submit a detection run; blocks until complete."""
+    """Queue a detection run of one recording; blocks until it is complete."""
     proj = _open_experiment(experiment_dir)
     sess = _recording(proj, recording_id)
     p = _detection_prompt(class_name, prompt)
@@ -3038,7 +3187,9 @@ def detection_run(
         )
     except (FileNotFoundError, ValueError, ModelNotReadyError) as e:
         raise click.ClickException(str(e))
-    click.echo(f"submitted detection: {run.id}")
+    click.echo(f"queued detection for {sess.name}: {run.processing_run_id}")
+    if no_wait:
+        return
     _stream_progress(run, "detection")
     _check_status(run, "detection")
 
@@ -3194,20 +3345,23 @@ def detection_prompt_test(
         Prompt(targets=[PromptTarget(class_name=class_name, cue=TextCue(text))])
         for text in prompts
     ]
-    try:
-        results = sess.run_prompt_test(
-            model_id=model_id,
-            prompts=prompt_objs,
-            display_classes=list(show_classes) or None,
-            n_sample_frames=n_sample_frames,
-            compute=compute_target(backend, devices),
-            save_as=save_as,
-            seed=seed,
-            model_variant=model_variant,
-            min_conf=min_conf,
-        )
-    except (ValueError, ModelNotReadyError) as e:
-        raise click.ClickException(str(e))
+    # Not queued: it runs at once, and tells the queue it is there (§6). The command's
+    # own handler is inside, so what a hello that fails means is decided in one place.
+    with interactive_tool():
+        try:
+            results = sess.run_prompt_test(
+                model_id=model_id,
+                prompts=prompt_objs,
+                display_classes=list(show_classes) or None,
+                n_sample_frames=n_sample_frames,
+                compute=compute_target(backend, devices),
+                save_as=save_as,
+                seed=seed,
+                model_variant=model_variant,
+                min_conf=min_conf,
+            )
+        except (ValueError, ModelNotReadyError) as e:
+            raise click.ClickException(str(e))
     _echo_prompt_test_summary(results, prompts or show_classes, min_conf)
     if save_as is not None:
         out = sess.dir / "detections" / "prompt_tests" / save_as
@@ -3483,6 +3637,7 @@ def tracking() -> None:
 @_EXPERIMENT_OPT
 @_RECORDING_OPT
 @_tracking_opts
+@no_wait_option
 def tracking_run(
     experiment_dir: Path,
     recording_id: str,
@@ -3498,8 +3653,9 @@ def tracking_run(
     raw_hyperparams: tuple[str, ...],
     arena_ref: str | None,
     every_n_frames: int | None,
+    no_wait: bool,
 ) -> None:
-    """Submit a tracking run; blocks until complete."""
+    """Queue a tracking run of one recording; blocks until it is complete."""
     if (
         not detection_run_id
     ):  # optional in the shared opts (for process --detection-ref)
@@ -3527,7 +3683,9 @@ def tracking_run(
         )
     except ValueError as e:
         raise click.ClickException(str(e))
-    click.echo(f"submitted tracking: {run.id}")
+    click.echo(f"queued tracking for {sess.name}: {run.processing_run_id}")
+    if no_wait:
+        return
     _stream_progress(run, "tracking")
     _check_status(run, "tracking")
 
@@ -3625,6 +3783,7 @@ def embedding() -> None:
 )
 @_ALIGN_OPTS
 @_BACKEND_OPTS
+@no_wait_option
 def embedding_run(
     experiment_dir: Path,
     recording_id: str,
@@ -3647,9 +3806,11 @@ def embedding_run(
     facing_camera_ratio: float | None,
     backend: str,
     devices: tuple[int, ...],
+    no_wait: bool,
 ) -> None:
-    """Submit an embedding run; blocks until complete. ``--align rotate|mirror`` with
-    ``--keypoint-run kt_NN --heading NAME`` turns each animal to face right.
+    """Queue an embedding run of one recording; blocks until it is complete.
+    ``--align rotate|mirror`` with ``--keypoint-run kt_NN --heading NAME`` turns each
+    animal to face right.
     """
     proj = _open_experiment(experiment_dir)
     sess = _recording(proj, recording_id)
@@ -3708,7 +3869,9 @@ def embedding_run(
         )
     except (ValueError, ModelNotReadyError) as e:
         raise click.ClickException(str(e))
-    click.echo(f"submitted embedding: {run.id}")
+    click.echo(f"queued embedding for {sess.name}: {run.processing_run_id}")
+    if no_wait:
+        return
     _stream_progress(run, "embedding")
     _check_status(run, "embedding")
 
@@ -3727,6 +3890,7 @@ def process() -> None:
 @_RECORDINGS_OPT
 @_detection_opts
 @_BACKEND_OPTS
+@no_wait_option
 def process_detection(
     experiment_dir: Path,
     recording_ids: tuple[str, ...],
@@ -3739,6 +3903,7 @@ def process_detection(
     every_n_frames: int,
     backend: str,
     devices: tuple[int, ...],
+    no_wait: bool,
 ) -> None:
     """Run detection across the selected recordings; writes an experiment run (run_NNN)."""
     proj = _open_experiment(experiment_dir)
@@ -3760,7 +3925,9 @@ def process_detection(
         )
     except (FileNotFoundError, ValueError, ModelNotReadyError) as e:
         raise click.ClickException(str(e))
-    click.echo(f"submitted processing run: {run.id}")
+    click.echo(f"queued processing run: {run.id}")
+    if no_wait:
+        return
     _stream_processing_progress(run, "detection")
     _check_status(run, "processing")
 
@@ -3774,6 +3941,7 @@ def process_detection(
     help="RECORDING:det_NN — derive the detection kind from this run and resolve each "
     "recording's own match (alternative to --detection, for recordings with divergent ids).",
 )  # fmt: skip
+@no_wait_option
 def process_tracking(
     experiment_dir: Path,
     recording_ids: tuple[str, ...],
@@ -3790,6 +3958,7 @@ def process_tracking(
     arena_ref: str | None,
     every_n_frames: int | None,
     detection_ref: str | None,
+    no_wait: bool,
 ) -> None:
     """Run tracking across the selected recordings; writes an experiment run (run_NNN).
 
@@ -3830,7 +3999,9 @@ def process_tracking(
         )
     except ValueError as e:
         raise click.ClickException(str(e))
-    click.echo(f"submitted processing run: {run.id}")
+    click.echo(f"queued processing run: {run.id}")
+    if no_wait:
+        return
     _stream_processing_progress(run, "tracking")
     _check_status(run, "processing")
 
@@ -3941,6 +4112,7 @@ def process_tracking(
     "recording's own match (alternative to --keypoint-run, for divergent ids).",
 )
 @_BACKEND_OPTS
+@no_wait_option
 def process_embedding(
     experiment_dir: Path,
     recording_ids: tuple[str, ...],
@@ -3966,6 +4138,7 @@ def process_embedding(
     keypoint_ref: str | None,
     backend: str,
     devices: tuple[int, ...],
+    no_wait: bool,
 ) -> None:
     """Embed across the selected recordings; writes an experiment run (run_NNN).
 
@@ -4027,7 +4200,9 @@ def process_embedding(
         )
     except (ValueError, ModelNotReadyError) as e:
         raise click.ClickException(str(e))
-    click.echo(f"submitted processing run: {run.id}")
+    click.echo(f"queued processing run: {run.id}")
+    if no_wait:
+        return
     _stream_processing_progress(run, "embedding")
     _check_status(run, "processing")
 
@@ -4044,9 +4219,10 @@ def process_list(experiment_dir: Path) -> None:
         return
     for r in runs:
         n = len(r.get("recording_ids", []))
+        waiting = _waiting_note(proj, r)
         click.echo(
             f"  {str(r.get('id')):10s} module={str(r.get('module_id')):10s} "
-            f"status={str(r.get('status')):10s} recordings={n}"
+            f"status={str(r.get('status')):10s} recordings={n}{waiting}"
         )
     _echo_unreadable(unreadable)
 
@@ -4060,9 +4236,12 @@ def process_status(run_id: str, experiment_dir: Path) -> None:
     record = _processing_record(proj, run_id, experiment_dir)
     click.echo(f"run: {record.get('id')}")
     click.echo(f"  module: {record.get('module_id')}")
-    click.echo(f"  status: {record.get('status')}")
+    click.echo(f"  status: {record.get('status')}{_waiting_note(proj, record)}")
     for sid, info in (record.get("per_recording") or {}).items():
-        click.echo(f"  {sid}: run={info.get('run_id')} status={info.get('status')}")
+        why = f" ({info['error']})" if info.get("error") else ""
+        click.echo(
+            f"  {sid}: run={info.get('run_id')} status={info.get('status')}{why}"
+        )
     from detail.storage import unreadable_items
 
     for entry in unreadable_items.run_file_entries(proj.dir, "run", run_id, record):
@@ -4123,12 +4302,442 @@ def process_cancel(run_id: str, experiment_dir: Path) -> None:
     click.echo(f"cancelled processing run: {run_id}")
 
 
+def _waiting_note(proj: Experiment, record: dict) -> str:
+    """`` (waiting for a GPU)`` after a ``pending`` processing run's status: why the run
+    waits, as this computer's job queue says it (a read; nothing is written or started).
+    Empty for any other status, and for a pending run the queue has no text for."""
+    if record.get("status") != "pending":
+        return ""
+    waiting = waiting_text(proj.dir, "run", str(record.get("id")))
+    return f" ({waiting})" if waiting else ""
+
+
 def _processing_record(proj: Experiment, run_id: str, experiment_dir: Path) -> dict:
     """The run record, or an actionable ClickException naming the experiment."""
     record = next((r for r in proj.processing_runs if r.get("id") == run_id), None)
     if record is None:
         raise click.ClickException(f"no processing run {run_id!r} in {experiment_dir}")
     return record
+
+
+# --------------------------------------------------------------------------- #
+# queue (the job queue, §15)
+# --------------------------------------------------------------------------- #
+_QUEUE_DOC = {p["name"]: p for p in describe_config(QueueSettings)}
+
+#: ``--experiment`` on a ``detail queue`` command. It is optional: with it, ``ENTRY`` is
+#: a run id of that experiment; without it, a queue entry id. The parameter is
+#: ``experiment_dir``, as :data:`_EXPERIMENT_OPT` names it, so the lock's guard
+#: (``tests/test_cli_experiment_lock.py``) sees the command.
+_QUEUE_EXPERIMENT_OPT = click.option(
+    "--experiment",
+    "experiment_dir",
+    default=None,
+    type=UserPath(file_okay=False, path_type=Path),
+    help="The experiment directory, when ENTRY is a run id (run_014) of it.",
+)
+
+
+def _queue_entry(entry: str, experiment_dir: Path | None) -> api_queue.QueueEntry:
+    """The queue entry an ``ENTRY`` argument names: the one helper every ``detail
+    queue`` command resolves it with (§15).
+
+    With ``--experiment``, ``entry`` is a run id, and the entry is the one of that
+    experiment one of whose steps names that run (experiments are compared by
+    ``queue_store.experiment_key``, so any spelling of the folder finds it). Without,
+    ``entry`` is a queue entry id (``q3f9a1c``).
+
+    Raises:
+        QueueError: the queue lists no such run or entry: ``{entry} is not in the
+            queue.`` Or ``entry`` is a run id and no experiment was given.
+    """
+    queue = api_queue.Queue.local()
+    if experiment_dir is None:
+        named = [each.id for each in queue.state().entries if each.run_id == entry]
+        if named:
+            # Not "is not in the queue": it is, and would run.
+            raise QueueError(
+                f"{entry} is a run's id, and each experiment has its own. Add "
+                f"--experiment <folder>, or use the queue's id: {' or '.join(named)}."
+            )
+        return queue.entry(entry)
+    for kind in api_queue.STEP_KINDS:
+        found = queue.find(experiment_dir, kind, entry)
+        if found is not None:
+            return found
+    raise QueueError(f"{entry} is not in the queue.")
+
+
+def _experiment_needs_entry(entry: str | None, experiment_dir: Path | None) -> None:
+    """``--experiment`` says which experiment a run id given as ``ENTRY`` is of, so
+    alone it names nothing: a usage error, before anything is opened or sent."""
+    if entry is None and experiment_dir is not None:
+        raise click.UsageError(
+            "--experiment goes with ENTRY: give the id of a run of that experiment."
+        )
+
+
+def _queued_run(entry: api_queue.QueueEntry) -> str:
+    """An entry as the line of a queue action names it: its label and its run
+    (``detection run_014``)."""
+    return f"{entry.label} {entry.run_id}" if entry.run_id else entry.label
+
+
+def _gpus_text(gpus: tuple[int, ...]) -> str:
+    """GPU numbers as a listing shows them: ``0,1``, or ``-`` for none."""
+    return ",".join(str(gpu) for gpu in gpus) or "-"
+
+
+def _echo_queue_rows(rows: list[list[str]]) -> None:
+    """Print the rows of a queue listing, in the plain style of ``process list``: two
+    spaces, then each cell, padded so that the cells of a column start together."""
+    if not rows:
+        return
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    for row in rows:
+        cells = [cell.ljust(width) for cell, width in zip(row, widths)]
+        click.echo(("  " + "  ".join(cells)).rstrip())
+
+
+def _queue_row(
+    entry_id: str | None,
+    order: int | None,
+    experiment_name: str,
+    what: str,
+    run_id: str | None,
+    status: str,
+    gpus: tuple[int, ...],
+    started: str | None,
+) -> list[str]:
+    """One row of ``detail queue list``: the entry's id, which ``ENTRY`` takes, then
+    §15's columns in its order: order, experiment, what, run, status, GPU, started.
+    ``-`` stands for what a row does not have."""
+    return [
+        entry_id or "-",
+        f"order={order if order is not None else '-'}",
+        f"experiment={experiment_name}",
+        f"what={what}",
+        f"run={run_id or '-'}",
+        f"status={status}",
+        f"gpu={_gpus_text(gpus)}",
+        f"started={started or '-'}",
+    ]
+
+
+@main.group("queue")
+def queue_group() -> None:
+    """The job queue: what waits and what runs on this computer, across experiments.
+
+    Every run joins one queue and starts when a GPU is free. ENTRY is a queue entry id,
+    the first column of "detail queue list" (q3f9a1c), or a run id (run_014) together
+    with --experiment.
+    """
+    # After a restart nothing else sets waiting runs going (§6 *Reconcile on open*).
+    with _waking_the_queue():
+        queue_store.wake()
+
+
+@queue_group.command("list")
+@click.option(
+    "--all",
+    "show_all",
+    is_flag=True,
+    help="Also list the failed and cancelled runs that are not in the queue, after the "
+    "queue's rows, newest first.",
+)
+def queue_list(show_all: bool) -> None:
+    """List the queue across experiments.
+
+    Prints one line that sums the queue up, then one row for each run, in the order the
+    runs get the next free GPU. Each row starts with the entry's id, which ENTRY takes.
+    It reads the queue's file and opens no experiment."""
+    state = api_queue.Queue.local().state()
+    click.echo(state.headline)
+    rows = [
+        _queue_row(
+            entry.id,
+            entry.position,
+            entry.experiment_name,
+            entry.label,
+            entry.run_id,
+            entry.status_text or entry.state,
+            entry.gpus,
+            entry.started_at,
+        )
+        for entry in state.entries
+    ]
+    if show_all:
+        # The rows of Active processes' list that the queue does not hold and that
+        # ended badly. Imports and finished exports are in that list too, and are not
+        # the queue's: neither is a failed or cancelled run of a kind the queue takes.
+        rows += [
+            _queue_row(
+                None,
+                None,
+                run.experiment_name,
+                run.label,
+                run.run_id,
+                run.status,
+                (),
+                run.created_at,
+            )
+            for run in active_runs.list_active()
+            if run.position is None
+            and run.status in FAILED_STATUSES
+            and run.kind in api_queue.STEP_KINDS
+        ]
+    _echo_queue_rows(rows)
+
+
+def _paused_text(entry: api_queue.QueueEntry) -> str:
+    """Whether an entry is paused and why, for ``queue show``."""
+    if not entry.paused:
+        return "no"
+    if entry.paused_reason == "restart":
+        return "yes, cut off by a restart"
+    return "yes, by the user"
+
+
+def _piece_note(piece: api_queue.QueuePiece, entry: api_queue.QueueEntry) -> str:
+    """How a piece ended, or why it waits: its status and its reason, or for a piece
+    that waits and has no reason of its own, why its entry waits."""
+    said = [f"status={piece.status}"] if piece.status else []
+    reason = piece.reason
+    if reason is None and piece.state == "waiting" and entry.waiting_for is not None:
+        reason = entry.waiting_for[1]
+    if reason:
+        said.append(f"({reason})")
+    return " ".join(said)
+
+
+@queue_group.command("show")
+@click.argument("entry")
+@_QUEUE_EXPERIMENT_OPT
+def queue_show(entry: str, experiment_dir: Path | None) -> None:
+    """Show one run in the queue, with its recordings.
+
+    Prints the entry's id, experiment, what it is, its run, status and GPUs, when it was
+    added and started, whether it is paused and why, and whether Start anyway was said.
+    Then one line for each piece: the recording by name, its state, its GPUs, its own
+    run id once it has one, and how it ended or why it waits."""
+    found = _queue_entry(entry, experiment_dir)
+    names = _read_experiment(found.experiment_dir).recording_names()
+    click.echo(f"entry: {found.id}")
+    click.echo(f"  experiment: {found.experiment_name} ({found.experiment_dir})")
+    click.echo(f"  what: {found.label}")
+    click.echo(f"  run: {found.run_id or '-'}")
+    click.echo(f"  status: {found.status_text or found.state}")
+    click.echo(f"  gpus: {_gpus_text(found.gpus)}")
+    click.echo(f"  added: {found.added_at or '-'}")
+    click.echo(f"  started: {found.started_at or '-'}")
+    click.echo(f"  paused: {_paused_text(found)}")
+    click.echo(f"  start anyway: {'yes' if found.use_busy_gpus else 'no'}")
+    for step in found.steps:
+        for piece in step.pieces:
+            name = names.get(piece.recording_id, piece.recording_id) or piece.key
+            note = _piece_note(piece, found)
+            click.echo(
+                f"  {name}: state={piece.state} gpus={_gpus_text(piece.gpus)} "
+                f"run={piece.stage_run_id or '-'}{' ' + note if note else ''}"
+            )
+
+
+@queue_group.command("pause")
+@click.argument("entry", required=False)
+@_QUEUE_EXPERIMENT_OPT
+def queue_pause(entry: str | None, experiment_dir: Path | None) -> None:
+    """Pause the queue, or with ENTRY one run.
+
+    Nothing more is given a GPU. What is running finishes; nothing is stopped midway."""
+    _experiment_needs_entry(entry, experiment_dir)
+    if experiment_dir is not None:
+        _open_experiment(experiment_dir)
+    if entry is None:
+        api_queue.Queue.local().pause()
+        click.echo("paused the queue")
+        return
+    found = _queue_entry(entry, experiment_dir)
+    api_queue.Queue.local().pause_entry(found.id)
+    click.echo(f"paused: {_queued_run(found)}")
+
+
+@queue_group.command("resume")
+@click.argument("entry", required=False)
+@_QUEUE_EXPERIMENT_OPT
+def queue_resume(entry: str | None, experiment_dir: Path | None) -> None:
+    """Resume the queue, or with ENTRY one run.
+
+    Without ENTRY your pause of the queue ends, and every run a restart cut off runs
+    again: those go to the front. With ENTRY that run takes its place again; one that a
+    restart cut off goes to the front."""
+    _experiment_needs_entry(entry, experiment_dir)
+    if experiment_dir is not None:
+        _open_experiment(experiment_dir)
+    if entry is None:
+        api_queue.Queue.local().resume()
+        click.echo("resumed the queue")
+        return
+    found = _queue_entry(entry, experiment_dir)
+    api_queue.Queue.local().resume_entry(found.id)
+    click.echo(f"resumed: {_queued_run(found)}")
+
+
+@queue_group.command("start-anyway")
+@click.argument("entry")
+@_QUEUE_EXPERIMENT_OPT
+@click.option("--yes", is_flag=True, help="Do not ask before starting it.")
+def queue_start_anyway(entry: str, experiment_dir: Path | None, yes: bool) -> None:
+    """Let a run start on a GPU another program uses.
+
+    For a run that waits for a GPU another program is using. It asks first: the run,
+    or the other program, may run out of memory. It holds for this run only, and it is
+    still one Detail run on a GPU at a time."""
+    if experiment_dir is not None:
+        _open_experiment(experiment_dir)
+    found = _queue_entry(entry, experiment_dir)
+    gpu = None
+    if not yes:
+        # Refused here in the scheduler's own words when it does not apply. The question
+        # ends with "Start anyway?", so it is the whole prompt; the run may then take the
+        # GPU the question named, and no other.
+        offer = api_queue.start_anyway_offer(found.id)
+        click.confirm(offer.question, abort=True)
+        gpu = offer.gpu_index
+    api_queue.Queue.local().start_anyway(found.id, gpu)
+    click.echo(f"start anyway: {_queued_run(found)}")
+
+
+@queue_group.command("move")
+@click.argument("entry")
+@_QUEUE_EXPERIMENT_OPT
+@click.option("--up", "up", is_flag=True, help="One place towards the front.")
+@click.option("--down", "down", is_flag=True, help="One place towards the back.")
+@click.option("--top", "top", is_flag=True, help="To the front of the queue.")
+@click.option(
+    "--to",
+    "to",
+    type=int,
+    default=None,
+    help="To this position, counted from 1. A number past the end means last.",
+)
+def queue_move(
+    entry: str,
+    experiment_dir: Path | None,
+    up: bool,
+    down: bool,
+    top: bool,
+    to: int | None,
+) -> None:
+    """Move a run in the queue.
+
+    Give exactly one of --up, --down, --top and --to N. It changes which run gets the
+    next free GPU. What is running is untouched."""
+    moves = [
+        move
+        for chosen, move in (
+            (up, {"by": -1}),
+            (down, {"by": 1}),
+            (top, {"to": 1}),
+            (to is not None, {"to": to}),
+        )
+        if chosen
+    ]
+    if len(moves) != 1:
+        raise click.UsageError("Give exactly one of --up, --down, --top and --to N.")
+    if experiment_dir is not None:
+        _open_experiment(experiment_dir)
+    found = _queue_entry(entry, experiment_dir)
+    api_queue.Queue.local().move(found.id, **moves[0])
+    click.echo(f"moved: {_queued_run(found)}")
+
+
+@queue_group.command("remove")
+@click.argument("entry")
+@_QUEUE_EXPERIMENT_OPT
+def queue_remove(entry: str, experiment_dir: Path | None) -> None:
+    """Take a run that has not started out of the queue.
+
+    Nothing is left of a new run: its record is deleted. A run that was retried or
+    resumed is put back as it was before, and nothing of it is deleted. Refused for a
+    run that has started or that a restart cut off: cancel that one. When it stops
+    midway, the run is listed as being removed: remove it again to finish."""
+    found = _queue_entry(entry, experiment_dir)
+    # With the experiment's folder gone there is nothing to undo, and the entry leaves.
+    if (found.experiment_dir / experiment_store.CONFIG_FILENAME).is_file():
+        _open_experiment(found.experiment_dir)
+    api_queue.Queue.local().remove(found.id)
+    click.echo(f"removed from the queue: {_queued_run(found)}")
+
+
+@queue_group.command("cancel")
+@click.argument("entry")
+@_QUEUE_EXPERIMENT_OPT
+@click.option(
+    "--recording",
+    "recording_ref",
+    default=None,
+    type=str,
+    help="Cancel this recording of the run only (its name or id).",
+)
+def queue_cancel(
+    entry: str, experiment_dir: Path | None, recording_ref: str | None
+) -> None:
+    """Cancel a run in the queue, or one recording of it.
+
+    A run that has not started ends cancelled, and its record stays ("detail queue
+    remove" is the one that leaves nothing). It is also the way out of a run a restart
+    cut off, beside "detail queue resume"."""
+    found = _queue_entry(entry, experiment_dir)
+    try:
+        proj = _open_experiment(found.experiment_dir)
+    except click.ClickException as refused:
+        if recording_ref is not None:
+            # A recording is named by what its experiment calls it: with the experiment
+            # closed to this computer there is none to name to the queue.
+            raise
+        # Every cancel tells the queue first (§6): the run's records cannot be written
+        # from here (another computer has the experiment), but nothing more of the run
+        # is to start on this computer. ``Queue.cancel`` tells the queue for exactly
+        # this case, then raises the opening's error, which the line above has already
+        # worded for a command. With the folder gone there is no record to end: it
+        # tells the queue, and that is the whole cancel.
+        try:
+            api_queue.Queue.local().cancel(found.id)
+        except (OSError, ValueError, ExperimentInUseError, ComputerIdError):
+            raise refused from None
+        click.echo(f"cancelled: {_queued_run(found)}")
+        return
+    if recording_ref is None:
+        api_queue.Queue.local().cancel(found.id)
+        click.echo(f"cancelled: {_queued_run(found)}")
+        return
+    recording = _recording(proj, recording_ref)
+    try:
+        api_queue.Queue.local().cancel(found.id, recording_id=recording.id)
+    except OSError as e:
+        # One Error line, in the error's own words, and never the line below. When it
+        # is the queue that could not be told (its folder cannot be written), nothing
+        # else keeps one recording of a run from starting: it was not cancelled and
+        # will still run. A CodeChangedError or a CodeCopyError means the same, and the
+        # root group prints it. An error raised after the queue was told (the run's
+        # record could not be read or written) lands here too, so the line does not say
+        # which: "detail queue show" does.
+        raise click.ClickException(user_os_error_message(e) or str(e))
+    click.echo(f"cancelled: {_queued_run(found)}, recording {recording.name}")
+
+
+@queue_group.command("set")
+@click.option(
+    "--cpu-slots",
+    "cpu_slots",
+    required=True,
+    type=_int_range(_QUEUE_DOC["cpu_slots"]),
+    help=_QUEUE_DOC["cpu_slots"]["help"],
+)
+def queue_set(cpu_slots: int) -> None:
+    """Change the queue's setting. It holds from the next run the queue starts."""
+    api_queue.Queue.local().set_cpu_slots(cpu_slots)
+    click.echo(f"cpu slots: {cpu_slots}")
 
 
 # --------------------------------------------------------------------------- #
@@ -4566,7 +5175,7 @@ def train_stop(model_id: str, experiment_dir: Path) -> None:
     proj = _open_experiment(experiment_dir)
     try:
         proj.stop_model(model_id)
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         raise click.ClickException(str(e))
     click.echo(
         f"asked {model_id} to stop after the current epoch; "
@@ -5340,7 +5949,7 @@ def model_remove(model_id: str) -> None:
 
     try:
         api_models.remove_imported_model(model_id)
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         raise click.ClickException(str(e))
     click.echo(f"removed imported model: {model_id}")
 
@@ -8494,13 +9103,18 @@ def tools_quick_segment(
         "whole_video": whole_video,
         "n_frames": n_frames,
     }
-    bar = _StageProgress()
-    try:
-        record = api_tools.run_tool("quick_segment", config, progress=bar)
-    except (ValueError, RuntimeError, FileNotFoundError) as e:
-        raise click.ClickException(str(e))
-    finally:
-        bar.close()
+    # Not queued: it runs at once, and tells the queue it is there (§6). The command's
+    # own handler is inside, so what a hello that fails means is decided in one place.
+    with interactive_tool():
+        bar = _StageProgress()
+        try:
+            record = api_tools.run_tool("quick_segment", config, progress=bar)
+        except GpuMemoryError:
+            raise  # a RuntimeError too: `interactive_tool` says it, with the GPU's run
+        except (ValueError, RuntimeError, FileNotFoundError) as e:
+            raise click.ClickException(str(e))
+        finally:
+            bar.close()
     run_dir = tool_runs.tool_run_dir("quick_segment", record["id"])
     click.echo(f"quick-segment {record['id']}: {record['result']['summary']}")
     _echo_quick_segment_kept(run_dir, record, min_conf)

@@ -410,16 +410,31 @@ def detection_runner():
         JOB_RUNNERS.pop("detection", None)
 
 
-#: What starts a detached process. Their own module (`executor/local.py`) is the mechanism,
-#: not a launch, and is not scanned.
-_STARTS = {"LocalExecutor", "spawn_coordinator", "start_detached"}
+#: What adds a run to the job queue, or starts a detached process: an executor built
+#: (`LocalExecutor`), a run that has a coordinator added (`add_run`), a process started
+#: (`start_detached`). A call of a method `submit` that is handed the copy (`code=`) counts
+#: too: only `LocalExecutor.submit` takes one, and it adds a single job. Their own module
+#: (`executor/local.py`) is the mechanism, not a launch, and is not scanned.
+_STARTS = {"LocalExecutor", "add_run", "start_detached"}
 _REPO = Path(__file__).resolve().parents[2]
 
 
+def _adds_or_starts(call: ast.Call) -> bool:
+    """Whether ``call`` adds a run to the queue or starts a detached process."""
+    name = (
+        call.func.attr
+        if isinstance(call.func, ast.Attribute)
+        else getattr(call.func, "id", None)
+    )
+    if name in _STARTS:
+        return True
+    return name == "submit" and any(keyword.arg == "code" for keyword in call.keywords)
+
+
 def _launches(source: str, where: str) -> dict[str, bool]:
-    """Each function in ``source`` that starts a detached process, and whether it asks for
-    the experiment lock. A method is named ``Class.method``; a nested function counts as the
-    function it is in."""
+    """Each function in ``source`` that adds a run to the queue or starts a detached
+    process, and whether it asks for the experiment lock. A method is named
+    ``Class.method``; a nested function counts as the function it is in."""
     found = {}
 
     def visit(body, prefix: str) -> None:
@@ -427,35 +442,35 @@ def _launches(source: str, where: str) -> dict[str, bool]:
             if isinstance(node, ast.ClassDef):
                 visit(node.body, f"{prefix}{node.name}.")
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                called = {
-                    (
-                        call.func.attr
-                        if isinstance(call.func, ast.Attribute)
-                        else getattr(call.func, "id", None)
+                calls = [c for c in ast.walk(node) if isinstance(c, ast.Call)]
+                if any(map(_adds_or_starts, calls)):
+                    asks = any(
+                        isinstance(call.func, ast.Attribute)
+                        and call.func.attr == "require_experiment_lock"
+                        or getattr(call.func, "id", None) == "require_experiment_lock"
+                        for call in calls
                     )
-                    for call in ast.walk(node)
-                    if isinstance(call, ast.Call)
-                }
-                if called & _STARTS:
-                    asks = "require_experiment_lock" in called
                     found[f"{where}::{prefix}{node.name}"] = asks
 
     visit(ast.parse(source).body, "")
     return found
 
 
-def test_every_function_that_starts_a_detached_process_asks_for_the_lock():
-    """The table above names today's launches; this finds tomorrow's. A function that starts
-    a worker or a coordinator is a launch, and asks for the lock itself (§15)."""
+def test_every_function_that_adds_to_the_queue_asks_for_the_lock():
+    """The table above names today's launches; this finds tomorrow's. A function that adds
+    a run to the queue is a launch, and asks for the lock itself (§15); so does each start
+    form, which starts a worker for a run's coordinator."""
     launches = {}
     for path in sorted((_REPO / "detail").rglob("*.py")):
         rel = path.relative_to(_REPO).as_posix()
         if rel != "detail/executor/local.py":
             launches.update(_launches(path.read_text(encoding="utf-8-sig"), rel))
     assert {
-        "detail/api/experiment.py::Experiment.run_analysis",
-        "detail/api/keypoint_distill.py::distill_keypoints",
-        "detail/api/recording.py::Recording.run",
+        "detail/api/experiment.py::Experiment.run_processing",
+        "detail/api/experiment.py::Experiment._queue_job",
+        "detail/api/experiment.py::Experiment._add_distill",
+        "detail/api/recording.py::Recording._start",
+        "detail/api/keypoint_distill.py::_start_keypoint_dataset",
     } <= set(launches), f"the scan stopped finding launches: {sorted(launches)}"
     assert not [name for name, asks in launches.items() if not asks]
 
@@ -465,11 +480,20 @@ def test_the_launch_scan_would_catch_one_that_does_not_ask():
         class Experiment:
             def run_new_thing(self, job):
                 executor = LocalExecutor(self._dir)
-                return executor.submit(job)
+                return executor.submit(job, code=code, entry=entry)
 
             def run_asked(self, job):
                 experiment_lock.require_experiment_lock(self.dir)
-                return spawn_coordinator(self._dir, ())
+                return local.add_run(run_dir, entry, code=code)
+
+            def adds_a_run(self, entry):
+                return add_run(run_dir, entry, code=code)
+
+            def queues_a_job(self, executor, job):
+                return executor.submit(job, code=code, entry=entry)
+
+            def uses_a_pool(self, pool, work):
+                return pool.submit(work, 1)
 
         def helper(experiment):
             def start():
@@ -479,6 +503,8 @@ def test_the_launch_scan_would_catch_one_that_does_not_ask():
     assert _launches(planted, "x.py") == {
         "x.py::Experiment.run_new_thing": False,
         "x.py::Experiment.run_asked": True,
+        "x.py::Experiment.adds_a_run": False,
+        "x.py::Experiment.queues_a_job": False,
         "x.py::helper": False,
     }
 
