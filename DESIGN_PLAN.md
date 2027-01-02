@@ -1202,7 +1202,7 @@ recordings:
     metadata: {animal_id: M002}
 ```
 
-**Validation is upfront + exhaustive** (Tenet 10 — `storage/manifest.py::validate_manifest`): structure + `schema_version`; each id path-safe, unique-in-file, not colliding with an existing recording; each video path resolves under the bundle, opens (probe), and all of a recording's parts share a resolution and, within 1% (`video_integrity.PART_FPS_TOLERANCE`), a frame rate — the rule adding a part and every other import share (`video_integrity.another_parts_shape`), checked for every part before the first is copied; each stream's importer is registered, name path-safe + unique-in-recording, `raw` + every required `aux` key present with the right extension; `config` valid against that importer's `config_model` (and absent for an importer that declares none); `offset_ns` an int. All problems are reported together; on any error, **nothing is imported**. Warnings (a reused source path) don't block. The CLI (`detail recording import --bundle <dir> [--dry-run]`) and the GUI ("Import bundle…") share `load_manifest` + `validate_manifest` + `api.imports.build_specs`; deep parse/decode failures surface per recording at import time (that recording goes `failed`, the batch continues).
+**Validation is upfront + exhaustive** (Tenet 10 — `storage/manifest.py::validate_manifest`): structure + `schema_version`; each id path-safe, unique-in-file, and neither the id nor the **name** of an existing recording, since it becomes the new recording's name (#220); ids that differ only in capitals collide, being one folder on macOS and Windows; a recording whose `recording.yaml` cannot be read refuses the import, its name being unknown; each video path resolves under the bundle, opens (probe), and all of a recording's parts share a resolution and, within 1% (`video_integrity.PART_FPS_TOLERANCE`), a frame rate — the rule adding a part and every other import share (`video_integrity.another_parts_shape`), checked for every part before the first is copied; each stream's importer is registered, name path-safe + unique-in-recording, `raw` + every required `aux` key present with the right extension; `config` valid against that importer's `config_model` (and absent for an importer that declares none); `offset_ns` an int. All problems are reported together; on any error, **nothing is imported**. Warnings (a reused source path) don't block. The CLI (`detail recording import --bundle <dir> [--dry-run]`) and the GUI ("Import bundle…") share `load_manifest` + `validate_manifest` + `api.imports.build_specs`; deep parse/decode failures surface per recording at import time (that recording goes `failed`, the batch continues).
 
 Using integer nanoseconds rather than float seconds avoids floating point drift at high sample rates (e.g., 30kHz neural signals over a 1-hour recording). Integer comparison is exact; any two samples with the same `t_ns` value are provably simultaneous.
 
@@ -1743,13 +1743,17 @@ every surface displays.
   `recording_000`, `recording_001`, …, zero-padded). The counter only goes up, so a deleted
   recording's id is never handed to the next one.
 - **The explicit form.** `Experiment.create_recording(recording_id, metadata=None)` creates a
-  recording at an id the caller chooses, with the name set to the same string. It is for scripts
+  recording at an id the caller chooses, with the name set to the same string, so an id that is
+  another recording's name is refused with a `ValueError`. It is for scripts
   and tests, not for a surface adding a recording a user is naming.
 - **Never derive an id from a filename.** The video's filename is a good starting *name* and a
   bad identity: the file gets moved, renamed or joined by a second part.
 - **Names are unique.** A collision the tool caused (an import proposing two files with the same
   stem) is suffixed: `m27_day3` becomes `m27_day3_2` (`Experiment.unique_name`). A name a user
-  typed (`Recording.set_name`) is refused with a `ValueError` if another recording has it.
+  typed (`Recording.set_name`) is refused with a `ValueError` if another recording has it. The
+  refusal is one function, `storage/recording.py::name_refusal`, for a rename, the CLI's
+  `--name`, `create_recording` and a bundle's ids. An experiment from before that can still hold
+  two recordings of one name: a metadata row keyed by it is refused, naming both ids.
 - **Lookup.** `Experiment.recording_names()` is the `{recording_id: name}` display map; a
   recording whose `recording.yaml` cannot be read is in it under its id.
   `Experiment.resolve_recording(ref)` takes what a user types: an exact id wins, then a unique

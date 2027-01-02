@@ -2152,7 +2152,17 @@ class Experiment:
         The id is the caller's, which is what a script or a test wants. An *application*
         adding a recording a user is naming should call :meth:`add_recording` instead —
         it mints the id and leaves the name to the user.
+
+        Raises:
+            ValueError: If another recording is already *named* ``recording_id``: the id is
+                this one's starting name, and names are unique (#220).
+            FileExistsError: If a recording already has this id.
         """
+        refusal = recording_store.name_refusal(
+            self.recording_names(strict=True), recording_id, exclude=recording_id
+        )
+        if refusal is not None:
+            raise ValueError(refusal)
         recording_store.create_recording(
             self._dir, recording_id=recording_id, name=recording_id
         )
@@ -2733,8 +2743,9 @@ class Experiment:
         names = self.recording_names()
         values = [value for value, _ in rows]
         if kind == metadata_store.NAME_KEY:
-            ids_by_name = {name: rid for rid, name in names.items()}
-            matches = {v: [ids_by_name[v]] if v in ids_by_name else [] for v in values}
+            # Every recording of the name, not the last one: an experiment made before the
+            # names were kept unique can hold two, and a row for both is for neither (#220).
+            matches = {v: [r for r, name in names.items() if name == v] for v in values}
             what = "recording name"
         else:
             matches = self._video_file_matches(values)
@@ -2745,7 +2756,9 @@ class Experiment:
             if not value:
                 errors.append(f"a row has an empty {what}")
                 continue
-            error = _match_error(what, value, matches[value], names)
+            # Recordings that share a name can only be told apart by id.
+            shown = {} if kind == metadata_store.NAME_KEY else names
+            error = _match_error(what, value, matches[value], shown)
             if error:
                 errors.append(error)
                 continue

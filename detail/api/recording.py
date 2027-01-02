@@ -2130,20 +2130,10 @@ class Recording:
         # be circular at the top.
         from detail.api.experiment import Experiment
 
-        experiment = Experiment.open(self._experiment_dir)
-        holder = next(
-            (
-                rid
-                for rid, existing in experiment.recording_names(strict=True).items()
-                if existing == name and rid != self.id
-            ),
-            None,
-        )
-        if holder is not None:
-            raise ValueError(
-                f"another recording is already named {name!r} (id {holder}); "
-                "names identify recordings to you, so they have to be unique"
-            )
+        names = Experiment.open(self._experiment_dir).recording_names(strict=True)
+        refusal = recording_store.name_refusal(names, name, exclude=self.id)
+        if refusal is not None:
+            raise ValueError(refusal)
         recording_store.set_name(self.dir, name)
         self.name = name
 

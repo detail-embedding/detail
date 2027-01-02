@@ -368,7 +368,12 @@ try again. The usual problems:
 
 - **A file is missing:** a name in the manifest does not match a file in the folder. Check the
   spelling, and upper and lower case.
-- **An id is already used:** a recording with that id is in the experiment, or the manifest
-  lists it twice.
+- **An id is already used:** a recording in the experiment has that id or that name, or the
+  manifest lists it twice. A recording's name starts as its id, so the two cannot be the same.
+  Change the id in the manifest, or rename the recording that has the name. Ids that differ only
+  in capitals, such as `cage_a` and `Cage_A`, count as the same.
+- **A recording in the experiment can't be read:** the message names its `recording.yaml`. Its
+  name is in that file, so Detail cannot tell whether an id is free. Repair or delete that
+  recording first.
 - **Parts disagree:** the parts of one recording have different picture sizes or frame rates,
   so they are not one session from one camera.

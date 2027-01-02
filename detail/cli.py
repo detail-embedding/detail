@@ -1529,21 +1529,20 @@ def recording() -> None:
 )
 def recording_create(experiment_dir: Path, name: str) -> None:
     """Create a new, empty recording named NAME; the tool assigns its id."""
+    from detail.storage import recording as recording_store
+
     proj = _open_experiment(experiment_dir)
     name = name.strip()
     if not name:
         raise click.ClickException("--name cannot be empty")
     # A name a user typed is refused when taken, never suffixed the way the importer's
     # filenames are (Recording.set_name, CLAUDE.md "A recording's id is the tool's").
-    holder = next(
-        (rid for rid, existing in proj.recording_names().items() if existing == name),
-        None,
-    )
-    if holder is not None:
-        raise click.ClickException(
-            f"another recording is already named {name!r} (id {holder}); "
-            "names identify recordings to you, so they have to be unique"
-        )
+    try:
+        refusal = recording_store.name_refusal(proj.recording_names(strict=True), name)
+    except ValueError as e:  # a recording whose name cannot be read
+        raise click.ClickException(str(e))
+    if refusal is not None:
+        raise click.ClickException(refusal)
     recording = proj.add_recording(name)
     click.echo(f"created recording: {recording.name}  (id {recording.id})")
 
@@ -2527,10 +2526,11 @@ def recording_import(experiment_dir: Path, bundle_dir: Path, dry_run: bool) -> N
     proj = _open_experiment(experiment_dir)
     try:
         manifest = manifest_store.load_manifest(bundle_dir)
+        # A recording that cannot be read stops the import: its name is in that file, so no
+        # bundle id can be shown to be free (#220).
+        existing = proj.recording_names(strict=True)
     except (FileNotFoundError, ValueError) as e:
         raise click.ClickException(str(e))
-    # The folder listing, not the records: an unreadable recording still owns its id (#152).
-    existing = proj.recording_ids
     errors, warnings = manifest_store.validate_manifest(bundle_dir, manifest, existing)
     for warning in warnings:
         click.echo(f"warning: {warning}")

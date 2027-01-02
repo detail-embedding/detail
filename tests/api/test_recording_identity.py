@@ -12,6 +12,15 @@ made the label a user typed into the permanent id, and ``docs/cli.md`` described
 feature. A surface naming a recording calls ``add_recording``, refuses a taken name the way
 ``Recording.set_name`` does, and every other ``create_recording`` caller in ``detail/`` is
 listed below with its reason (``test_only_a_restore_chooses_a_recordings_id``).
+
+**The second class: a new value checked against one of the two sets it has to be unique in.**
+An explicit id is also the recording's first name, so it has to be free as both. The bundle
+check compared ids with ids, and ``create_recording`` compared nothing, so a bundle's ``boxA``
+landed beside a recording named boxA; a metadata table keyed by name then kept the last of the
+two and wrote to it without a word (#220). Every door asks
+``storage.recording.name_refusal``, over names read strictly. Deliberately not: a *name* may
+still equal another recording's id, because an exact id always wins a lookup
+(``test_an_id_beats_a_name_that_impersonates_it``).
 """
 
 import numpy as np
@@ -179,6 +188,105 @@ def test_the_explicit_id_scan_would_catch_the_old_cli():
         == 1
     )
     assert _explicit_id_callers("proj.add_recording(name)\n") == 0
+
+
+# --------------------------------------------------------------------------- #
+# A bundle's ids become names too
+# --------------------------------------------------------------------------- #
+def _bundle(tmp_path, *ids):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir(exist_ok=True)
+    (bundle / "manifest.yaml").write_text(
+        "recordings:\n" + "".join(f"  - id: {rid}\n" for rid in ids), encoding="utf-8"
+    )
+    return bundle
+
+
+def _import_bundle_cli(experiment, bundle, *flags):
+    from click.testing import CliRunner
+
+    from detail.cli import main
+
+    args = ["recording", "import", "--experiment", str(experiment.dir)]
+    return CliRunner().invoke(main, [*args, "--bundle", str(bundle), *flags])
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)])
+def test_a_bundle_id_that_is_another_recordings_name_is_refused(tmp_path, flags):
+    """The bundle check compared ids with ids only, and a bundle's recording is named after
+    its id: ``boxA`` beside a recording already *named* boxA made two of that name, and a
+    metadata table keyed by name then wrote to one of them without a word (#220)."""
+    experiment = Experiment.create("p", tmp_path)
+    experiment.add_recording("boxA")
+
+    result = _import_bundle_cli(experiment, _bundle(tmp_path, "boxB", "boxA"), *flags)
+
+    assert result.exit_code != 0
+    assert (
+        "recording 'boxA': another recording is already named 'boxA' "
+        "(id recording_000)" in result.output
+    )
+    assert experiment.recording_names() == {"recording_000": "boxA"}, "nothing imported"
+
+
+def test_a_bundle_id_that_was_only_once_a_name_is_free(tmp_path):
+    """The check is on today's names: renaming the recording is the way out it offers."""
+    experiment = Experiment.create("p", tmp_path)
+    experiment.add_recording("boxA").set_name("mouse 7")
+
+    result = _import_bundle_cli(experiment, _bundle(tmp_path, "boxA"))
+
+    assert result.exit_code == 0, result.output
+    assert experiment.recording_names() == {"boxA": "boxA", "recording_000": "mouse 7"}
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)])
+def test_a_bundle_beside_an_unreadable_recording_says_which_file(tmp_path, flags):
+    """Its name is in the file that cannot be read, so no id can be shown to be free."""
+    experiment = Experiment.create("p", tmp_path)
+    broken = experiment.add_recording("boxA")
+    (broken.dir / "recording.yaml").write_text("{", encoding="utf-8")
+
+    result = _import_bundle_cli(experiment, _bundle(tmp_path, "boxA"), *flags)
+
+    assert result.exit_code == 1 and "recording.yaml" in result.output
+    assert isinstance(result.exception, SystemExit), "a traceback, not a message"
+    assert experiment.recording_ids == ["recording_000"]
+
+
+def test_the_explicit_form_refuses_another_recordings_name(tmp_path):
+    """``create_recording`` names the recording after its id, so it is a naming door too."""
+    experiment = Experiment.create("p", tmp_path)
+    experiment.add_recording("boxA")
+
+    with pytest.raises(ValueError, match="already named 'boxA' \\(id recording_000\\)"):
+        experiment.create_recording("boxA", metadata={"dose": "1"})
+
+    assert experiment.recording_ids == ["recording_000"]
+    assert "boxA" not in experiment.recording_metadata
+
+
+def test_metadata_by_a_name_two_recordings_share_is_refused(tmp_path):
+    """An experiment that already holds two recordings of one name (#220) is not guessed
+    at: the row went to whichever came last."""
+    from detail.storage import recording as recording_store
+
+    experiment = Experiment.create("p", tmp_path)
+    for name in ("boxA", "other"):
+        experiment.add_recording(name)
+    # The state the old bundle import left; no door makes it now.
+    recording_store.set_name(experiment.get_recording("recording_001").dir, "boxA")
+    sheet = tmp_path / "meta.csv"
+    sheet.write_text("name,dose\nboxA,5\n", encoding="utf-8")
+
+    errors, _warnings, applied = experiment.import_metadata_csv(sheet)
+
+    assert errors == [
+        "recording name 'boxA' matches several recordings: "
+        "'recording_000', 'recording_001'"
+    ]
+    assert applied == 0
+    assert not any("dose" in row for row in experiment.recording_metadata.values())
 
 
 # --------------------------------------------------------------------------- #

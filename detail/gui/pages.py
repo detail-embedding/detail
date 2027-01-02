@@ -3939,12 +3939,12 @@ class ExperimentRecordingsPage(QWidget):
             return
         try:
             manifest = manifest_store.load_manifest(folder)
+            # A recording that cannot be read stops the import: its name is in that file, so
+            # no bundle id can be shown to be free (#220).
+            existing = self._experiment.recording_names(strict=True)
         except (FileNotFoundError, ValueError) as exc:
             QMessageBox.critical(self, "Import bundle", str(exc))
             return
-        # The folder listing, not the records: an unreadable recording still owns its id, and a
-        # bundle that reused it would write over it (#152).
-        existing = self._experiment.recording_ids
         errors, warnings = manifest_store.validate_manifest(folder, manifest, existing)
         if errors:
             QMessageBox.critical(

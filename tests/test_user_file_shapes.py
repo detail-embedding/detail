@@ -144,7 +144,7 @@ def test_every_manifest_model_forbids_unknown_keys():
     ids=["recording-key", "name", "top-level-key", "stream-key", "recording_id"],
 )
 def test_the_manifest_refuses_a_key_it_does_not_take(tmp_path, manifest, expected):
-    errors, _warnings = manifest_store.validate_manifest(tmp_path, manifest, [])
+    errors, _warnings = manifest_store.validate_manifest(tmp_path, manifest, {})
     assert any(expected in e for e in errors), errors
 
 
@@ -153,7 +153,7 @@ def test_a_blank_manifest_metadata_value_is_stored_blank_not_none(tmp_path):
         "schema_version": 1,
         "recordings": [{"id": "r1", "metadata": {"sex": None, "box": 4}}],
     }
-    assert manifest_store.validate_manifest(tmp_path, manifest, []) == ([], [])
+    assert manifest_store.validate_manifest(tmp_path, manifest, {}) == ([], [])
     (spec,) = build_specs(tmp_path, manifest)
     assert spec.metadata == {"sex": "", "box": "4"}
     assert (spec.id, spec.name) == ("r1", "r1")

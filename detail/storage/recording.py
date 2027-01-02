@@ -294,6 +294,29 @@ def recording_lock(recording_dir: Path | str):
             held.discard(key)
 
 
+def name_refusal(
+    names: Mapping[str, str], name: str, *, exclude: str | None = None
+) -> str | None:
+    """Why no recording may be given ``name``, or ``None`` when it is free.
+
+    The one check behind every door that gives a recording a name someone chose: a rename,
+    the command line's ``--name``, and an explicit id, which starts as the name (#220).
+
+    Args:
+        names: ``{recording_id: name}``, read strictly: an unreadable recording's name is
+            not known, so nothing can be shown to be free beside it.
+        name: The name wanted.
+        exclude: The recording being named, whose own name is not a collision.
+    """
+    for recording_id, existing in names.items():
+        if existing == name and recording_id != exclude:
+            return (
+                f"another recording is already named {name!r} (id {recording_id}); "
+                "names identify recordings to you, so they have to be unique"
+            )
+    return None
+
+
 def set_name(recording_dir: Path | str, name: str) -> None:
     """Edit a recording's display name in recording.yaml (id/dir unchanged).
 
