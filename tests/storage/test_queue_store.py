@@ -980,7 +980,9 @@ def test_a_request_nothing_answers_raises_and_stays_in_the_folder(monkeypatch):
     request_id = queue_store.send_request("pause_queue")
     log = queue_store.queue_dir(create=False) / "scheduler.log"
     with pytest.raises(QueueNotAnsweringError) as refused:
-        queue_store.wait_answer(request_id, timeout_s=0.05)
+        # Longer than one look: on Windows a missing queue file is looked for again for
+        # about 50 ms.
+        queue_store.wait_answer(request_id, timeout_s=0.5)
     assert str(refused.value) == (
         f"The queue on this computer did not answer. See {log} for why."
     )
@@ -1752,7 +1754,7 @@ def test_a_cancel_that_no_scheduler_answers_returns_false_and_raises_nothing(
     """A scheduler that does not answer does not stop a cancel: the caller goes on to
     write the run's cancel marker. The request stays for the next scheduler."""
     waits = _answering(monkeypatch, None)
-    monkeypatch.setattr(queue_store, "ANSWER_WAIT_S", 0.05)
+    monkeypatch.setattr(queue_store, "ANSWER_WAIT_S", 0.5)  # as the test above
     assert queue_store.tell_cancel("q3f9a1c") is False
     assert waits  # it waited for an answer before it gave up
     assert [_read_json(path)["kind"] for path in _requests()] == ["cancel"]

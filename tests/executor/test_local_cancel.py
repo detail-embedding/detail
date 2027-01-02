@@ -79,6 +79,7 @@ _STOPS_WHEN_ASKED = """
 import json, sys, time
 from pathlib import Path
 folder, before, after = Path(sys.argv[1]), float(sys.argv[2]), float(sys.argv[3])
+(folder / "up").touch()
 while not (folder / "cancel").exists():
     time.sleep(0.01)
 time.sleep(before)
@@ -109,6 +110,11 @@ def test_a_worker_that_stopped_when_asked_is_let_leave(tmp_path, before, after):
         **local_mod.new_process_group_kwargs(),
     )
     _envelope(tmp_path, pid=proc.pid)
+    # The wait is for a worker at work, not for Python to start.
+    give_up_at = time.monotonic() + 30
+    while not (tmp_path / "up").exists():
+        assert time.monotonic() < give_up_at, "the worker never started"
+        time.sleep(0.01)
     cancel_run_dir(tmp_path, grace_s=1.0)
     assert proc.wait(timeout=5) == 0 and (tmp_path / "let_go").exists()
     assert rundir.read_status(tmp_path).value == "partial"
