@@ -247,7 +247,7 @@ def _waiting_job(tmp_path, run_id="an_01"):
     return entry, run_dir
 
 
-def test_cancel_of_a_waiting_job_tells_the_queue_before_it_marks_anything(
+def test_cancel_of_a_waiting_job_writes_its_marker_tells_the_queue_and_ends_the_record(
     tmp_path, monkeypatch
 ):
     entry, run_dir = _waiting_job(tmp_path)
@@ -266,9 +266,9 @@ def test_cancel_of_a_waiting_job_tells_the_queue_before_it_marks_anything(
     # No scheduler answers: that does not stop the cancel.
     with queue_files.no_scheduler_answers(monkeypatch):
         cancel_run_dir(run_dir)
-    assert seen == [
-        ("pending", False)
-    ]  # the queue first, then the marker and the record
+    # The marker first: once the queue has dropped the job, a marker is all that says it
+    # did not fail. The record last.
+    assert seen == [("pending", True)]
     assert queue_files.requests() == [
         {"kind": "cancel", "body": {"entry_id": entry["id"]}}
     ]

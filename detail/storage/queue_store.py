@@ -112,6 +112,9 @@ NOT_STARTED_KEEP_S = 7 * 24 * 3600
 REQUEST_LOOK_S = 0.02
 REQUEST_PICKUP_S = 5  # a request this old with no scheduler alive was left behind
 SCHEDULER_START_WAIT_S = 10  # how long a new scheduler has to name itself
+#: How long a sender waits for another that is starting a scheduler: a little longer than
+#: that start can take.
+START_LOCK_WAIT_S = SCHEDULER_START_WAIT_S + 2
 #: How long a scheduler's lock that no live scheduler explains is given to come free,
 #: before a start is given up (:func:`_a_scheduler_has_the_folder`).
 SCHEDULER_LOCK_WAIT_S = 2
@@ -900,25 +903,36 @@ def ensure_scheduler(code: CodeCopy | None = None) -> None:
     from detail.executor import scheduler
 
     folder = queue_dir()
-    with atomic.file_lock(folder / START_LOCK_FILENAME):
+    give_up_at = time.monotonic() + START_LOCK_WAIT_S
+
+    def waiting() -> None:
+        if time.monotonic() >= give_up_at:
+            raise _LockTaken
+
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(
+                atomic.file_lock(folder / START_LOCK_FILENAME, waiting=waiting)
+            )
+        except _LockTaken:
+            return  # by a process the system has suspended, say: it stops nobody else
         if _a_scheduler_has_the_folder(folder):
             return
-        with contextlib.ExitStack() as held:
-            if code is None:
-                code = _copy_the_queue_names()
-            if code is None:
-                code = held.enter_context(code_copies.for_launch())
-            # Before the start: Windows does not rename a log its scheduler has open.
-            scheduler.rotate_log(folder)
-            asked_at = time.time()
-            pid = local.start_scheduler(folder, code=code)
-            deadline = time.monotonic() + SCHEDULER_START_WAIT_S
-            while not _named_itself(pid, asked_at):
-                if time.monotonic() >= deadline:
-                    return
-                if os.name != "nt" and not local.pid_alive(pid):
-                    return  # it ended at once; its log says why
-                _sleep(_ANSWER_POLL_S)
+        if code is None:
+            code = _copy_the_queue_names()
+        if code is None:
+            code = held.enter_context(code_copies.for_launch())
+        # Before the start: Windows does not rename a log its scheduler has open.
+        scheduler.rotate_log(folder)
+        asked_at = time.time()
+        pid = local.start_scheduler(folder, code=code)
+        deadline = time.monotonic() + SCHEDULER_START_WAIT_S
+        while not _named_itself(pid, asked_at):
+            if time.monotonic() >= deadline:
+                return
+            if os.name != "nt" and not local.pid_alive(pid):
+                return  # it ended at once; its log says why
+            _sleep(_ANSWER_POLL_S)
 
 
 def _waiting_requests_need_a_scheduler() -> tuple[bool, CodeCopy | None]:

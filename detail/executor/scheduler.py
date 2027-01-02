@@ -1175,6 +1175,11 @@ class Scheduler:
                 )
             return None, None
         self._refused_reads.pop(path.name, None)
+        if request is not None and not isinstance(request.get("kind"), str):
+            request = {
+                **request,
+                "kind": None,
+            }  # refused like any kind it does not know
         request_id = held.get("id")
         if not isinstance(request_id, str) or not request_id:
             self._log(f"deleted a request with no id to answer ({path.name})")

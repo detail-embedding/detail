@@ -788,6 +788,10 @@ def failed_unless_started(
         raise
 
 
+#: What a recording says that its run's cancel came before.
+_CANCELLED_FIRST = "not run: the run was cancelled first"
+
+
 def roll_up_run_status(
     recording_ids: list[str],
     per_recording: dict,
@@ -4390,7 +4394,9 @@ class Experiment:
                     and not self._ended_elsewhere(rdir, module, entry)
                 ):
                     continue  # its run is the queue's to settle
-                status = self._recording_run_evidence(rdir, module, entry.get("id"))
+                status = self._recording_run_evidence(
+                    rdir, module, entry.get("id")
+                ) or self._never_started(rdir, module, entry)
                 if status is None:
                     continue
                 with contextlib.suppress(FileNotFoundError, ValueError, KeyError):
@@ -4399,6 +4405,24 @@ class Experiment:
                     )
                     changed += 1
         return changed
+
+    def _never_started(self, rdir: Path, module, entry: Mapping) -> str | None:
+        """How a recording's entry ends whose job was never written, once its run has
+        ended: its coordinator was stopped between reserving the entry and writing the
+        job, as a cancel does to recordings that are just starting. Nothing else ends
+        such an entry, and while it says ``pending`` its recording cannot be deleted.
+        ``None`` while the run is active or cannot be read."""
+        run_id = entry.get("processing_run_id")
+        out_dir = rdir / module.output_path(str(entry.get("id"))).rstrip("/")
+        if not run_id or (out_dir / rundir.JOB_FILENAME).is_file():
+            return None
+        try:
+            status = runs_store.read_run(self._dir, run_id).get("status")
+        except FileNotFoundError:
+            return JobStatus.CANCELLED.value
+        except dirscan.REPORTED_RECORD_ERRORS:
+            return None
+        return None if status in ACTIVE_STATUSES else JobStatus.CANCELLED.value
 
     def _ended_elsewhere(self, rdir: Path, module, entry: Mapping) -> bool:
         """Whether a recording's job has ended and its run is another account's: whose
@@ -4481,20 +4505,26 @@ class Experiment:
             )
             if reason is None:
                 return False
+            ends = JobStatus.FAILED.value
+            # A cancel writes its marker, then tells the queue, then ends the record.
+            # Between the last two no queue lists the run, and it has not failed.
+            cancelled = runs_store.cancel_requested(self._dir, run_id)
+            if cancelled:
+                ends, reason = JobStatus.CANCELLED.value, _CANCELLED_FIRST
             per_recording = dict(record.get("per_recording") or {})
             for entry in per_recording.values():
                 if entry.get("status") in ACTIVE_STATUSES:
-                    entry["status"] = JobStatus.FAILED.value
+                    entry["status"] = ends
                     entry["error"] = reason
             # For what it writes: each planned recording that has no entry gets one.
             roll_up_run_status(
                 record.get("recording_ids") or [],
                 per_recording,
-                cancelled=False,
-                unlaunched=(JobStatus.FAILED.value, reason),
+                cancelled=cancelled,
+                unlaunched=(ends, reason),
             )
             record["per_recording"] = per_recording
-            record["status"] = JobStatus.FAILED.value
+            record["status"] = ends
             runs_store.write_run(self._dir, run_id, record)
             return True
         if coordinator_alive(run_dir, pid):
@@ -5723,13 +5753,17 @@ class Experiment:
             )
             if reason is None:
                 return False
+            # As in _reconcile_run: a cancel may be about to end it.
+            cancelled = distill_store.cancel_requested(self._dir, run_id)
+            ends = (JobStatus.CANCELLED if cancelled else JobStatus.FAILED).value
             stages = dict(record.get("stages") or {})
             for name, stage in stages.items():
                 if (stage or {}).get("status") in ACTIVE_STATUSES:
-                    stages[name] = {**stage, "status": JobStatus.FAILED.value}
+                    stages[name] = {**stage, "status": ends}
             record["stages"] = stages
-            record["status"] = JobStatus.FAILED.value
-            record["error"] = reason
+            record["status"] = ends
+            if not cancelled:
+                record["error"] = reason
             distill_store.write_run(self._dir, run_id, record)
             return True
         if coordinator_alive(run_dir, pid):
@@ -7170,10 +7204,7 @@ class Experiment:
             record.get("recording_ids") or [],
             per_recording,
             cancelled=True,
-            unlaunched=(
-                JobStatus.CANCELLED.value,
-                "not run: the run was cancelled first",
-            ),
+            unlaunched=(JobStatus.CANCELLED.value, _CANCELLED_FIRST),
         )
         record["per_recording"] = per_recording
         runs_store.write_run(self._dir, run_id, record)
@@ -7276,12 +7307,22 @@ class Experiment:
         here"* has to mean to be worth offering. The record's status stays as the worker leaves
         it (``complete``), because the run did finish, early.
 
-        No-op once terminal. Raises FileNotFoundError if the model does not exist.
+        No-op once terminal.
+
+        Raises:
+            FileNotFoundError: the model does not exist.
+            ValueError: the training waits in the job queue. The request would be there
+                when it starts: it stopped after one epoch and read as complete.
         """
         mdir = models_store.model_dir(self._dir, model_id)
         record = models_store.read_model_yaml(mdir)  # FileNotFoundError if absent
         if record.get("status") not in ACTIVE_STATUSES:
             return
+        if self._queue_lists("model", model_id) and not worker_alive(mdir):
+            raise ValueError(
+                f"{model_id} has not started, so there is nothing to keep. Cancel it, or "
+                "remove it from the queue."
+            )
         request_stop(mdir)
 
     def cancel_dataset(self, dataset_id: str) -> None:

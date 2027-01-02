@@ -530,6 +530,21 @@ def test_a_request_of_a_kind_it_does_not_know_and_the_three_of_chains_are_refuse
         assert (answer["ok"], answer["message"]) == (False, _OLDER), kind
 
 
+def test_a_request_whose_kind_is_no_text_does_not_end_the_scheduler_after_a_restart(
+    make, exp
+):
+    """The pass after a restart asks each request's kind first. A kind that is a list
+    raised there, and the file stayed for every scheduler that came after."""
+    _write_queue([queue_stand_in.job_entry(exp)], clean_exit=False)
+    sched = make()
+    _write_request(
+        "00000000000000000001_1_abcdef.json",
+        {"schema_version": 1, "id": "r-00000000cc", "kind": ["pause"], "body": {}},
+    )
+    assert sched.tick()
+    assert _read()["answers"]["r-00000000cc"]["message"] == _OLDER
+
+
 def test_only_request_files_are_read_and_one_that_cannot_be_parsed_is_deleted(make):
     sched = make()
     # The record doorway's temporary file, as a sender killed mid-write leaves it.
@@ -3262,6 +3277,20 @@ def test_an_exit_whose_write_fails_is_no_exit(make, monkeypatch):
     assert queue_store.send_request("resume_queue") and sched.tick() is True
     assert sched.tick() is False
     assert isinstance(_read()["scheduler"]["exited_at"], str)
+
+
+def test_a_sender_does_not_wait_for_good_for_whoever_has_start_lock(make, monkeypatch):
+    """One process the system had suspended while it held the lock kept every request of
+    everybody waiting, the ``finished`` of jobs that had ended included. The request is in
+    the folder before the lock is asked for, and a scheduler that runs applies it."""
+    sched = make()
+    monkeypatch.setattr(queue_store, "START_LOCK_WAIT_S", 0.3)
+    with atomic.file_lock(queue_store.queue_dir() / "start.lock"):
+        began = time.monotonic()
+        queue_store.send_request("pause_queue")
+        assert time.monotonic() - began < 5
+    assert sched.tick()
+    assert _read()["paused"] is True
 
 
 def test_an_exit_waits_for_nobody_who_has_start_lock(make):

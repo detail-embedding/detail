@@ -5165,7 +5165,7 @@ def train_stop(model_id: str, experiment_dir: Path) -> None:
     proj = _open_experiment(experiment_dir)
     try:
         proj.stop_model(model_id)
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         raise click.ClickException(str(e))
     click.echo(
         f"asked {model_id} to stop after the current epoch; "

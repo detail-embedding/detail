@@ -117,6 +117,22 @@ def test_stop_is_a_no_op_on_a_finished_run(tmp_path):
     assert not rundir.stop_requested(mdir) and not rundir.cancel_requested(mdir)
 
 
+def test_stop_on_a_training_that_waits_in_the_queue_is_refused(tmp_path):
+    """The marker would be there when the training starts: it stopped after one epoch of
+    six, read as complete, and could not be resumed."""
+    from detail.api.experiment import Experiment
+    from tests import queue_files
+
+    exp = Experiment.create("p", tmp_path)
+    mdir = queue_files.job_run(exp, "model", "model_001", status="pending")
+    entry = queue_files.job_entry(exp, "model", "model_001")
+    queue_files.write_queue([queue_files.listed(entry)])
+
+    with pytest.raises(ValueError, match="model_001 has not started"):
+        exp.stop_model("model_001")
+    assert not rundir.stop_requested(mdir)
+
+
 def test_stop_on_a_missing_model_says_so(tmp_path):
     from detail.api.experiment import Experiment
 

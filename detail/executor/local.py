@@ -1015,8 +1015,8 @@ def cancel_run_dir(
     be recycled, and once it is reaped :func:`_alive` says so. The envelope still gets
     ``cancelled`` if it can be read.
 
-    **The queue is told first** (``DESIGN_PLAN.md`` §6 *Every cancel tells the queue
-    first*): when ``run_dir`` is the run directory of a single job the queue lists, a
+    **The queue is told first**, right after the cancel marker is written
+    (``DESIGN_PLAN.md`` §6 *Every cancel tells the queue first*): when ``run_dir`` is the run directory of a single job the queue lists, a
     ``cancel`` is sent for its entry before anything else, so a job cancelled while it
     waits is never started afterwards. A waiting job has no worker, so it is marked
     ``cancelled`` at once. A scheduler that does not answer does not stop the cancel:
@@ -1041,16 +1041,18 @@ def cancel_run_dir(
     run_dir = Path(run_dir)
     entry = _entry_of(run_dir)
     said = "cancelled by user"
+    with contextlib.suppress(OSError):
+        # Before the queue drops the job: one that no queue lists and that has no marker
+        # reads as never started, and whoever follows it fails it. The status written
+        # below says the same to a worker that starts later.
+        rundir.request_cancel(run_dir)
     if entry is not None:
         if queue_store.cut_off_pieces(entry):
             said = CUT_OFF_THEN_CANCELLED
-        # Refused or not, the job is stopped: the marker below is what keeps a worker
+        # Refused or not, the job is stopped: the marker above is what keeps a worker
         # the queue starts later from running it.
         with contextlib.suppress(QueueRefusedError):
             queue_store.tell_cancel(entry["id"])
-    with contextlib.suppress(OSError):
-        # The status written below says the same to a worker that starts later.
-        rundir.request_cancel(run_dir)
     unreadable = None
     if pid is not None:
         pids, ours = [pid], lambda _pid: True
@@ -1379,9 +1381,12 @@ def fail_unstarted_job(
 
     Returns:
         The reason the job was failed with, or ``None`` when it was left alone: it is
-        too early to tell, or a worker has started since the caller looked.
+        too early to tell, a worker has started since the caller looked, or a cancel is
+        ending it.
     """
     run_dir = Path(run_dir)
+    if rundir.cancel_requested(run_dir):
+        return None
     reason = unstarted_reason(
         experiment_dir, step_kind, run_id, run_dir, run_dir / rundir.JOB_FILENAME
     )

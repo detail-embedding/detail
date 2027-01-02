@@ -351,6 +351,55 @@ _AGED = [b for b in BACKSTOPS if b.unlisted == _NOT_LISTED]
 
 
 @pytest.mark.parametrize("backstop", _AGED, ids=lambda b: b.name)
+def test_a_run_whose_cancel_has_told_the_queue_is_not_failed(experiment, backstop):
+    """A cancel writes its marker, tells the queue, and then ends the record. Whoever
+    follows the run may look in between: no queue lists it, and it has not failed. A
+    single job is left to its cancel."""
+    entry, path = backstop.make(experiment, "waiting")
+    folder = Path(entry["experiment_dir"]) / entry["steps"][0]["run_dir"]
+    (folder / "cancel").write_text("", encoding="utf-8")
+    queue_files.age(path)
+    queue_files.write_queue([])
+    backstop.reconcile(experiment)
+    single_job = "job_run" in backstop.name
+    assert backstop.status(experiment) == ("pending" if single_job else "cancelled")
+
+
+@pytest.mark.parametrize(
+    "run_status, ends",
+    [("cancelled", "cancelled"), ("running", "pending"), (None, "cancelled")],
+)
+def test_an_entry_whose_job_was_never_written_ends_with_its_run(
+    experiment, run_status, ends
+):
+    """A cancel stops a coordinator that has reserved a recording's entry and not yet
+    written its job. The entry said ``pending`` for good, and its recording could not be
+    deleted. ``None``: the run's record is gone too."""
+    if run_status is not None:
+        queue_files.processing_run(
+            experiment,
+            "run_001",
+            ("recording_001",),
+            status=run_status,
+            coordinator_pid=queue_files.dead_pid(),
+        )
+    folder = queue_files.recording_job(
+        experiment,
+        "recording_001",
+        "track_01",
+        processing_run_id="run_001",
+        status="pending",
+    )
+    (folder / "job.json").unlink()
+    queue_files.write_queue([])
+    experiment.reconcile_recording_runs()
+    entry = queue_files.recording_entry(experiment, "recording_001", "track_01")
+    assert entry["status"] == ends
+    if ends == "cancelled":
+        experiment.delete_recording("recording_001")
+
+
+@pytest.mark.parametrize("backstop", _AGED, ids=lambda b: b.name)
 def test_not_in_the_queue_only_for_a_record_last_written_over_a_minute_ago(
     experiment, backstop
 ):

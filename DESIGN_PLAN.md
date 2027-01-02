@@ -3302,6 +3302,7 @@ ANSWER_KEEP_S = 600             # how long the scheduler keeps an answer in queu
                                 # the request's file is gone
 REQUEST_PICKUP_S = 5            # a request this old with no scheduler alive was left behind
 SCHEDULER_START_WAIT_S = 10     # how long ensure_scheduler waits for a new scheduler to name itself
+START_LOCK_WAIT_S = 12          # how long it waits for another process that is starting one
 SCHEDULER_LOCK_WAIT_S = 2       # how long a scheduler's lock that no live scheduler explains is given to come free
 SCHEDULER_LOOK_S = 1            # how often a sender that waits for its answer looks whether a scheduler runs
 
@@ -3669,7 +3670,7 @@ REQUEST_READ_TRY_S = 30         # how long a request whose read is refused is tr
 
 **Started when work is added, and never missing while a request waits.** Every request but `hello` and `bye` is followed, right after its file is written, by `queue_store.ensure_scheduler(code)`:
 
-1. take `start.lock` (`file_lock`, blocking; kept only for this start);
+1. take `start.lock` (kept only for this start), waiting for at most `START_LOCK_WAIT_S`. Still taken then, by a process the system has suspended for example, it starts nothing and returns: the request is in the folder, and a scheduler that runs applies it;
 2. probe `scheduler.lock`: take it without blocking and let go at once. Taken by another: a scheduler runs; let go of `start.lock` and return;
 3. otherwise rename a `scheduler.log` that is over 5 MB (*The queue folder*), start a scheduler with `local.start_scheduler` (which copy: below) and wait, up to `SCHEDULER_START_WAIT_S`, until `queue.json` names the new scheduler; then let go of `start.lock`.
 
@@ -4497,7 +4498,7 @@ Running one recording from the command line or from Python goes through the queu
 A cancel that reaches a run while it waits must stop the queue from starting it, not only mark the record:
 
 - `Experiment.cancel_run` writes the run's cancel marker, sends `cancel` for the run's entry (its waiting pieces become `cancelled`), then does today's work: the kill of the coordinator, the cancel of each recording. `Experiment.cancel_distill` does the same. **The marker comes before the queue is told**, because the entry leaves the queue as soon as it is: the run's coordinator may see its entry gone before the cancelling process goes on, and without the marker it ends the run `failed` as `not in the queue` (*Coordinators under the queue*, rule 8; seen on Windows, 2 cancels in 20). Whatever the queue starts between the two finds the marker and runs nothing.
-- `local.cancel_run_dir`, the path of every single-job cancel and of `Recording.cancel_run`, first sends `cancel` for the entry whose single job's run directory it is, when `queue.json` lists one, then does today's work.
+- `local.cancel_run_dir`, the path of every single-job cancel and of `Recording.cancel_run`, writes the job's cancel marker for the same reason, then sends `cancel` for the entry whose single job's run directory it is, when `queue.json` lists one, then does today's work.
 - **A scheduler that does not answer does not stop a cancel.** The record and the cancel marker are still written, and a worker or a coordinator started later finds the marker and runs nothing. Nor does a queue that cannot be read or written (a full disk), one that refuses, or a marker that cannot be written: each process of the run is stopped all the same. The one exception is the cancel of one recording of a run that goes on: only the queue keeps that recording from starting, so there the error is raised. That includes a request that was not sent because no scheduler runs and none can be started from the sender's code (`CodeChangedError`, `CodeCopyError`): `tell_cancel` returns `False` only for a request that waits in the folder for the next scheduler.
 - **A cancel whose experiment cannot be opened still tells the queue.** `Queue.cancel` opens the entry's experiment to end its records. When that fails (another computer has the experiment, its folder is gone, or it cannot be read), the records are not this computer's to write, but nothing more of the run must start here: the queue is told, then the error of the opening is raised. An error of the telling itself does not take its place. `detail queue cancel ENTRY` does the same: it stops with the one line of the opening, prints no `cancelled` line and writes nothing in the experiment, and the `cancel` request has been sent. With `--recording` it sends nothing: a recording is named by what its experiment calls it, and that cannot be read.
 - **One process that cannot be stopped keeps none of the others running.** A run's cancel tries each of them, then raises the first failure, and the run's record stays active.
