@@ -93,6 +93,7 @@ import pytest
 import zarr.storage._local as zarr_local
 
 from detail.core import atomic
+from detail.core import records
 from detail.core.dataclasses import DetectionProgressEvent, JobStatus
 from detail.executor import handles
 from detail.executor import local
@@ -227,15 +228,15 @@ def test_a_missing_file_off_drvfs_raises_without_waiting(tmp_path, monkeypatch):
 def _gone_for(monkeypatch, name: str, looks: int) -> list[Path]:
     """The first ``looks`` reads of a file called ``name`` find none, as in the middle of
     a replace on Windows; the reads that did are returned as they happen."""
-    real, missed = Path.read_text, []
+    real, missed = records.read_record, []
 
-    def read_text(self, *args, **kwargs):
-        if self.name == name and len(missed) < looks:
-            missed.append(self)
-            raise FileNotFoundError(errno.ENOENT, "gone for a moment", str(self))
-        return real(self, *args, **kwargs)
+    def read_record(path, *args, **kwargs):
+        if Path(path).name == name and len(missed) < looks:
+            missed.append(Path(path))
+            raise FileNotFoundError(errno.ENOENT, "gone for a moment", str(path))
+        return real(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(records, "read_record", read_record)
     return missed
 
 
