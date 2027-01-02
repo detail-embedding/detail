@@ -871,11 +871,35 @@ def test_wake_starts_a_scheduler_only_for_work_that_is_not_paused(
     assert asked == ([None] if wakes else [])
 
 
-def test_wake_does_nothing_with_no_queue_file_or_one_that_cannot_be_read(asked):
-    queue_store.wake()
-    _write_queue("{not json")
+def test_wake_does_nothing_with_no_queue_file(asked):
     queue_store.wake()
     assert asked == []
+
+
+def test_wake_starts_a_scheduler_for_a_damaged_queue_file(asked):
+    """Only a scheduler repairs it, and until one has, which runs wait is not known: they
+    waited until somebody launched another."""
+    _write_queue("{not json")
+    queue_store.wake()
+    assert asked == [None]
+
+
+def test_wake_leaves_a_newer_details_queue_file_alone(asked):
+    _write_queue({**_queue_body(), "schema_version": 99})
+    queue_store.wake()
+    assert asked == []
+
+
+def test_a_queue_file_missing_beside_its_earlier_copy_is_not_an_empty_queue(asked):
+    """A scheduler was stopped after it set the damaged file aside. Read as an empty
+    queue, every waiting run was failed."""
+    _write_queue(_queue_body())
+    path = queue_store.queue_file_path()
+    path.replace(path.parent / queue_store.QUEUE_PREV_FILENAME)
+    with pytest.raises(UnreadableFileError, match="it is missing"):
+        queue_store.read_queue()
+    queue_store.wake()
+    assert asked == [None]
 
 
 # --------------------------------------------------------------------------- #

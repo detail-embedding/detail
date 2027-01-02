@@ -3791,7 +3791,7 @@ Unfinished includes paused and cut-off entries. It does not include an entry the
 
 Pieces whose processes are still alive stay as they are, and their coordinator goes on reporting to the new scheduler.
 
-**Woken by the next Detail.** After a restart nothing starts a scheduler by itself: Detail installs no item that starts at login. `queue_store.wake()` does: when `queue.json` holds an unfinished entry that is not paused and `scheduler_alive()` is false, it calls `ensure_scheduler()` (which copy: rule 2 above). The app calls it when it starts, and so do every command that writes or launches and every `detail queue` command (*Reconcile on open*).
+**Woken by the next Detail.** After a restart nothing starts a scheduler by itself: Detail installs no item that starts at login. `queue_store.wake()` does: when `queue.json` holds an unfinished entry that is not paused, or is damaged, and `scheduler_alive()` is false, it calls `ensure_scheduler()` (which copy: rule 2 above). The app calls it when it starts, and so do every command that writes or launches and every `detail queue` command (*Reconcile on open*).
 
 **A queue file that cannot be read.** The whole queue is one file, so the scheduler keeps its last good state beside it (`queue.prev.json`, step 6 of the tick). A scheduler that starts and cannot read `queue.json` (not JSON, cut short, a disk error; a higher `schema_version` is not this case) does the steps below. A read the system refuses (an `OSError`) is first tried again for `QUEUE_READ_TRY_S`: the file may be whole, and what would take its place is up to a minute old.
 
@@ -3799,6 +3799,8 @@ Pieces whose processes are still alive stay as they are, and their coordinator g
 2. starts from `queue.prev.json` when that reads, and from an empty queue when it does not;
 3. treats what it finds as after a restart (above);
 4. sets `rebuilt_at` in the `queue.json` it writes: the time `queue.prev.json` was last written, or the time it did this when it started from nothing, and then `rebuilt_from_nothing` too.
+
+**A `queue.json` that is missing while `queue.prev.json` is there** is a repair that was cut off between step 1 and step 4 (the scheduler was killed, or the disk was full). It is not an empty queue: the next scheduler does steps 2 to 4, and until then a reader takes the file for one that cannot be read, so no waiting run is failed.
 
 **What was removed since the copy is not started either.** An entry of the copy none of whose pieces started leaves the queue when its run's folder is gone or no longer names the entry (`local.launched_as`). Not when the experiment's folder is not there, or the reference cannot be read: that says nothing.
 
@@ -3809,7 +3811,7 @@ Pieces whose processes are still alive stay as they are, and their coordinator g
 - **A run or a distill whose coordinator is alive**, found by the run's directory: it is taken as the entry's coordinator, and no second one is started. Its waiting pieces are given something in their order, and it starts those it is not already working on.
 - Anything else waits and is started as usual.
 
-Without the look, a running job was started a second time in the run folder its first worker was still writing (reproduced). A queue file read as its scheduler left it needs no such look: there a piece is `starting` in the file before its process exists. **Known limits of a rebuilt queue:** a worker taken this way has no `gpus` in the file, since the copy holds none for it, so the GPU it is on can be given to another piece; and a recording that a live coordinator started and finished since the copy is `waiting` in the file, is given something again, and is run again by that coordinator.
+Without the look, a running job was started a second time in the run folder its first worker was still writing (reproduced). A queue file read as its scheduler left it needs no such look: there a piece is `starting` in the file before its process exists. A worker taken this way keeps the GPUs it wrote in its `job.json` when it started, since the copy holds none for it. **Known limit of a rebuilt queue:** a recording that a live coordinator started and finished since the copy is `waiting` in the file, is given something again, and is run again by that coordinator.
 
 While `rebuilt_at` is set, Detail says so with the *Queue put back* text (*The checks and their messages*): the app in the queue's notice (a strip under the top buttons) and in the line above Active processes' table, and every command in one line on standard error. The next clean exit of a scheduler clears it, so the sentence stays while that scheduler has work and for as long as the queue then sits idle with it.
 

@@ -16,9 +16,16 @@ What changed in each labelled release of Detail, newest first. To get a newer re
 - **A keypoint distill can start without a cut-off when the patch method is the teacher.** It teaches at 0.6; before, it refused to run until you chose one. When the runs you teach from come from methods with different defaults, Detail asks you for one.
 - **A folder of videos gets one alias.** Importing several videos from one folder at the same moment could register that folder two or three times under different aliases.
 
-**For scripts.** `detection run`, `tracking run` and `embedding run`, and the Python calls behind them, join the queue too. The run they return has no id until it has started: `run.id` is `None` before that, so read it after `run.wait()`.
+**Install Detail again after you update.** This release needs Ultralytics 8.4.87 or newer. With an older one, a detection or a training could run on another GPU than the one it was given, so Detail now refuses to use it and says which command updates it. The commands are in [Launch and update](user-guides/launch-and-update.md).
 
-**If several computers open experiments in one data folder, update Detail on all of them together.** The first run started with **Any free GPU** marks its experiment as needing this release, and an older Detail then refuses to open it.
+**For scripts.**
+
+- `detection run`, `tracking run` and `embedding run`, and the Python calls behind them, join the queue too. The run they return has no id until it has started: `run.id` is `None` before that, so read it after `run.wait()`.
+- Their first line changed: `queued detection for cage_a: run_001`, then `started: det_01` once it runs. Before, it was `submitted detection: det_01`.
+- A run of one recording is now a run of its experiment too, with an id like `run_001` beside the recording's own `det_01`.
+- `--device N` is now the GPU's number in `nvidia-smi`. Before, it was PyTorch's number, which can differ on a computer with GPUs of different models: check yours once.
+
+**If several computers open experiments in one data folder, update Detail on all of them together.** Once a run was started with **Any free GPU**, a Detail older than v1.1.0 refuses to open that experiment. One from v1.1.0 to v1.3.0 still opens it, but knows nothing of the queue: its runs do not wait their turn, it reads **Any free GPU** as GPU 0, and it lets you delete what a waiting run is going to read.
 
 ## v1.3.0
 

@@ -2468,6 +2468,24 @@ def test_a_process_that_cannot_be_started_fails_its_piece(make, exp, ended):
     ]
 
 
+def test_the_reason_a_process_could_not_be_started_holds_no_path(make, exp, ended):
+    """It is copied into the run's record, and the system's own text ends with the whole
+    path, with the account's name in it. ``scheduler.log`` keeps that."""
+    sched = make()
+    sched.starts.refuse = FileNotFoundError(
+        2, "No such file or directory", "/home/someone/venv/bin/python"
+    )
+    assert _add(sched, queue_stand_in.job_entry(exp)) is None
+    assert ended == [
+        (
+            "job",
+            "failed",
+            "the process could not be started: [Errno 2] No such file or directory",
+        )
+    ]
+    assert any("/home/someone/venv" in line for line in sched.lines)
+
+
 @pytest.mark.parametrize(
     "file", ["missing", "unreadable", "no variables member", "no variable in it"]
 )
@@ -4394,6 +4412,72 @@ def test_a_queue_file_that_cannot_be_read_is_set_aside_and_the_queue_put_back(
     assert sched.tick() is False
     assert _read()["rebuilt_at"] is None and _read()["scheduler"]["exited_at"]
     assert _read()["rebuilt_from_nothing"] is False
+
+
+@pytest.mark.parametrize("cut_off_by", ["killed", "full disk"])
+def test_a_repair_that_was_cut_off_is_done_again_by_the_next_scheduler(
+    make, exp, monkeypatch, cut_off_by
+):
+    """The damaged file is set aside before the repaired one is written. Stopped between
+    the two, the next scheduler found no file, started from an empty queue and never
+    looked at the earlier copy: the runs that waited were gone without a word."""
+    waits = queue_stand_in.job_entry(exp, run_id="an_01")
+    queue_files.added_as(queue_stand_in.make_run_dirs(waits), waits)
+    _put_back_from([waits])
+
+    class Killed(BaseException):
+        pass
+
+    stop = (
+        Killed() if cut_off_by == "killed" else OSError(28, "No space left on device")
+    )
+
+    def refused(*_args, **_kwargs):
+        raise stop
+
+    first = make(start=False)
+    with monkeypatch.context() as patched:
+        patched.setattr(scheduler, "write_queue_file", refused)
+        with pytest.raises(type(stop)):
+            first.start()
+    first._locks.close()  # its process is gone
+    assert not _queue_path().exists()
+
+    sched = make()
+    assert [entry["id"] for entry in _read()["entries"]] == [waits["id"]]
+    assert _read()["rebuilt_at"] and _read()["rebuilt_from_nothing"] is False
+    assert any("The queue's file was missing" in line for line in sched.lines)
+
+
+def test_after_a_queue_put_back_a_running_job_keeps_its_gpu(
+    make, exp, tmp_path, monkeypatch
+):
+    """The copy is from before the job was given its GPU. Listed with none, its memory
+    counted as Detail's own, the GPU read as free and the next job was started on it."""
+    runs = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
+    waits = queue_stand_in.job_entry(exp, run_id="an_02", gpus_wanted=1)
+    folder = queue_stand_in.make_run_dirs(runs)
+    queue_files.added_as(folder, runs)
+    queue_files.added_as(queue_stand_in.make_run_dirs(waits), waits)
+    queue_files.write_job_json(folder, "running")
+    rundir.update_payload(folder, gpus=[0])  # as its worker does when it starts
+    worker = queue_stand_in.sleeper(tmp_path, str(folder))
+    used = 20 * gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, used=used, processes=((worker.pid, used),)),
+    )
+    try:
+        _put_back_from([runs, waits])
+        sched = make()
+        sched.tick()
+        (found,), (waiting,) = _pieces(_entry(runs)), _pieces(_entry(waits))
+        assert (found["state"], found["gpus"]) == ("running", [0])
+        assert (waiting["state"], waiting["gpus"]) == ("waiting", [])
+        assert sched.starts.calls == []
+    finally:
+        queue_stand_in.stop(worker)
 
 
 def _put_back_from(entries: list) -> None:

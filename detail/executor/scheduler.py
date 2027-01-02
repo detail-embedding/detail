@@ -729,8 +729,13 @@ class Scheduler:
                 self.queue = records.read_record(path, _QUEUE_FORMAT)
                 break
             except FileNotFoundError:
-                self.queue = {}
-                return False
+                if not (self.dir / queue_store.QUEUE_PREV_FILENAME).exists():
+                    self.queue = {}
+                    return False
+                # A scheduler was stopped after it had set a damaged file aside and
+                # before it wrote the queue it put back.
+                self._put_back("The queue's file was missing", "")
+                return True
             except NewerFormatError:
                 raise
             except StoredFormatError as damaged:
@@ -761,24 +766,27 @@ class Scheduler:
                 f"({failed}). It was left as it is, and this scheduler is stopping."
             )
             raise
+        self._put_back(
+            f"The queue's file could not be read ({unreadable})",
+            f" It is kept as {aside.name}.",
+        )
+
+    def _put_back(self, what: str, kept: str) -> None:
+        """Start from ``queue.prev.json``, or from an empty queue when that cannot be
+        read either. ``what`` and ``kept`` are the log's: what was wrong with
+        ``queue.json``, and where the damaged file is."""
         prev = self.dir / queue_store.QUEUE_PREV_FILENAME
         try:
             self.queue = records.read_record(prev, _QUEUE_FORMAT)
             from_nothing = False
             written = datetime.fromtimestamp(prev.stat().st_mtime, timezone.utc)
             rebuilt_at = written.strftime("%Y-%m-%dT%H:%M:%SZ")
-            self._log(
-                f"The queue's file could not be read ({unreadable}) and was put back "
-                f"as it was at {rebuilt_at}. It is kept as {aside.name}."
-            )
+            self._log(f"{what} and was put back as it was at {rebuilt_at}.{kept}")
         except (OSError, StoredFormatError):
             self.queue = {}
             from_nothing = True
             rebuilt_at = utc_timestamp()
-            self._log(
-                f"The queue's file could not be read ({unreadable}), and no earlier "
-                f"copy of it was found. It is kept as {aside.name}."
-            )
+            self._log(f"{what}, and no earlier copy of it was found.{kept}")
         self.queue["rebuilt_at"] = rebuilt_at
         # Said, not left to be told from the time: whoever starts next writes a start
         # of its own beside it.
@@ -1904,11 +1912,29 @@ class Scheduler:
         pid = self._find_worker(run_dir)
         if pid is not None:
             self._take_as_running(step, piece, pid)
+            # The copy is from before the give, so it names no GPU for this piece.
+            _hold_gpus(piece, self._gpus_the_worker_says(run_dir))
             self._log(f"{entry.get('id')}: its worker ({pid}) was found running")
             return
         wrote = self._terminal(run_dir)
         if wrote is not None:
             self._end_piece(piece, *wrote)
+
+    def _gpus_the_worker_says(self, run_dir: Path) -> list[gpu_state.GpuState]:
+        """The GPUs a job's worker wrote in its ``job.json`` when it started, as the last
+        reading has them. One the reading does not have is still taken, by its number.
+        """
+        try:
+            numbers = rundir.read_envelope(run_dir).get("gpus")
+        except (OSError, StoredFormatError):
+            return []
+        read = {gpu.index: gpu for gpu in self._reading.gpus}
+        return [
+            read.get(number)
+            or gpu_state.GpuState(number, "", f"GPU {number}", 0, 0, None, ())
+            for number in (numbers if isinstance(numbers, list) else [])
+            if isinstance(number, int) and not isinstance(number, bool)
+        ]
 
     @staticmethod
     def _take_as_running(step: Mapping, piece: dict, pid: int) -> None:
@@ -2876,7 +2902,12 @@ class Scheduler:
             )
         except OSError as failed:
             self._log(f"{entry_id}: {module} could not be started: {failed}")
-            return f"the process could not be started: {failed}"
+            # Without the path an OSError's text ends with: this reason is copied into
+            # the run's record, and no experiment file holds an absolute path.
+            why = str(failed)
+            if failed.filename is not None and failed.strerror:
+                why = f"[Errno {failed.errno}] {failed.strerror}"
+            return f"the process could not be started: {why}"
         self._children.append((proc, entry_id, module))
         self._log(f"{entry_id}: started {module} as {proc.pid}")
         return proc

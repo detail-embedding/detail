@@ -286,6 +286,24 @@ def test_a_record_the_queue_lists_is_left_alone(experiment, backstop, state):
 
 
 @_each
+@pytest.mark.parametrize("state", ["waiting", "cut_off"])
+def test_a_run_listed_under_another_name_of_its_folder_is_left_alone(
+    experiment, backstop, state
+):
+    """One folder can have two names that resolving links does not join (another letter
+    case on macOS, a share mounted at two places). The run was added under one and its
+    experiment is opened by the other: the run's own reference names its entry."""
+    entry, path = backstop.make(experiment, state)
+    reference = queue_files.waits_in(entry, queue=None)
+    queue_files.age(path, reference)
+    listed = queue_files.listed(entry)
+    listed["experiment_dir"] = str(experiment.dir) + "-by-its-other-name"
+    queue_files.write_queue([listed])
+    backstop.reconcile(experiment)
+    assert backstop.status(experiment) == _ACTIVE[state]
+
+
+@_each
 def test_a_run_listed_only_through_its_waiting_add_is_left_alone(
     experiment, backstop, monkeypatch
 ):

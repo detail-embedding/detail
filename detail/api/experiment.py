@@ -102,6 +102,7 @@ from detail.executor.local import fail_unstarted_job
 from detail.executor.local import mark_cut_off_cancelled
 from detail.executor.local import not_started_reason
 from detail.executor.local import unstarted_reason
+from detail.executor.local import waits_by_its_reference
 from detail.executor.local import (
     Grant,
     LocalExecutor,
@@ -856,8 +857,11 @@ def _queue_lists(experiment_dir: Path | str, kind: str, run_id: str) -> bool:
         run_id: The run record's id.
     """
     global _queue_unreadable
+    folder = run_folder(experiment_dir, kind, run_id)
     try:
         listed = Queue.local().find(experiment_dir, kind, run_id) is not None
+        if not listed and folder is not None:
+            listed = waits_by_its_reference(folder)  # by another name of the folder
     except queue_store.CANNOT_READ as error:
         if not _queue_unreadable:
             _log.warning(
@@ -868,10 +872,7 @@ def _queue_lists(experiment_dir: Path | str, kind: str, run_id: str) -> bool:
         _queue_unreadable = True
         return True
     _queue_unreadable = False
-    if listed:
-        return True
-    folder = run_folder(experiment_dir, kind, run_id)
-    return folder is not None and another_accounts(folder)
+    return listed or (folder is not None and another_accounts(folder))
 
 
 def _owner_listed(experiment_dir: Path | str, kind: str, run_id: str) -> bool:

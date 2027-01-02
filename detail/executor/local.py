@@ -1136,7 +1136,26 @@ def _queue_lists(run_dir: Path) -> bool:
         return True
     except experiment_lock.ComputerIdError:
         return False  # no queue folder can be named, so no queue lists it
-    return listed or another_accounts(run_dir)
+    return listed or waits_by_its_reference(run_dir) or another_accounts(run_dir)
+
+
+def waits_by_its_reference(run_dir: Path | str) -> bool:
+    """Whether this queue lists the entry the run in ``run_dir`` says it was added as
+    (:func:`added_as`), whatever folder the entry names.
+
+    An entry is looked for by its experiment's folder, and one folder can have two names
+    that resolving links does not join: another letter case on macOS, a share mounted at
+    two places. Looked for by the folder alone, a healthy waiting run was failed as ``not
+    in the queue`` when its experiment was opened by the other name.
+
+    Raises:
+        StoredFormatError, OSError: ``queue.json`` cannot be read.
+    """
+    entry_id = added_as(run_dir)
+    if entry_id is None:
+        return False
+    queued, waiting = queue_store.listed_entries()
+    return any(entry.get("id") == entry_id for entry in queued + waiting)
 
 
 def _another_accounts_reference(run_dir: Path | str) -> dict | None:

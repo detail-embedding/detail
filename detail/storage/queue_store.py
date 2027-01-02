@@ -72,6 +72,7 @@ from detail.core.errors import CodeChangedError
 from detail.core.errors import CodeCopyError
 from detail.core.errors import CodeCopyMissingError
 from detail.core.errors import GrantIdentityError
+from detail.core.errors import NewerFormatError
 from detail.core.errors import QueueError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
@@ -357,11 +358,13 @@ def read_queue() -> dict | None:
     Read through the record doorway, which rides out the moment another process is
     replacing the file. No file is an empty queue to every caller, and a run an empty
     queue does not list is failed, so on Windows, where the name can be missing for some
-    milliseconds of a replace, a missing file is looked for again first. Takes no lock and
-    creates nothing.
+    milliseconds of a replace, a missing file is looked for again first. Nor is the queue
+    empty where the file is missing and its earlier copy is there: a scheduler was stopped
+    while it put the queue back, and the next one does it again. Takes no lock and creates
+    nothing.
 
     Raises:
-        StoredFormatError: the file is damaged, or a newer Detail's scheduler wrote it
+        StoredFormatError: the file is damaged, or missing beside its earlier copy, or a newer Detail's scheduler wrote it
             with a higher number.
         OSError: the system refused the read.
         ComputerIdError: the queue folder cannot be named.
@@ -370,7 +373,28 @@ def read_queue() -> dict | None:
     try:
         return atomic.look_again_when_missing(lambda: _read_queue_file(path), path)
     except FileNotFoundError:
-        return None
+        if not (path.parent / QUEUE_PREV_FILENAME).exists():
+            return None
+        raise UnreadableFileError(
+            f"{path.name} cannot be read: it is missing, and {QUEUE_PREV_FILENAME} is not.",
+            path=path.name,
+            format=_QUEUE_FORMAT,
+        ) from None
+
+
+def _queue_needs_repair() -> bool:
+    """Whether ``queue.json`` is damaged, which a scheduler repairs when it starts. Not
+    for a newer Detail's file, which this Detail may not write, nor for a read the system
+    refused: the file may be whole."""
+    try:
+        read_queue()
+    except NewerFormatError:
+        return False
+    except StoredFormatError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def queue_file_stamp(path: Path | str) -> tuple[int, int, int] | None:
@@ -949,14 +973,16 @@ def wake() -> None:
     After a restart of the computer nothing else starts one: Detail installs nothing
     that starts at login. A queue whose every entry is paused (each was cut off by the
     restart, or paused by the user) waits for a person, and starts none. So does one whose
-    every entry is being removed.
+    every entry is being removed. A damaged ``queue.json`` starts one: which runs wait is
+    not known until a scheduler has put the queue back.
 
     Raises:
         What :func:`ensure_scheduler` raises.
     """
-    if all(
+    nothing_to_start = all(
         entry.get("paused") or is_removing(entry) for entry in _unfinished_entries()
-    ):
+    )
+    if nothing_to_start and not _queue_needs_repair():
         return
     if not scheduler_alive():
         ensure_scheduler()

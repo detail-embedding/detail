@@ -19,6 +19,8 @@ import detail
 from detail.core.keypoints import InstanceFrame
 from detail.core.skeleton import Skeleton
 from detail.models import yolo_pose
+from detail.core.errors import UserInputError
+from detail.models._ultralytics import OLDEST_VERSION
 from detail.models._ultralytics import import_ultralytics
 from detail.models.yolo_pose import TrainedYoloPose
 
@@ -153,3 +155,14 @@ def test_the_project_allows_no_ultralytics_that_rewrites_the_variable(version, a
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8-sig"))
     (line,) = project["project"]["optional-dependencies"]["yolo"]
     assert Requirement(line).specifier.contains(version) is allowed
+    assert f">={OLDEST_VERSION}" in str(Requirement(line).specifier)
+
+
+def test_an_ultralytics_that_moves_a_run_to_another_gpu_is_refused(monkeypatch):
+    """An update of Detail that was not followed by a reinstall leaves the old one in
+    place, and a run the queue gave one GPU then loaded on another without a word."""
+    ultralytics = pytest.importorskip("ultralytics")
+    assert import_ultralytics() is ultralytics
+    monkeypatch.setattr(ultralytics, "__version__", "8.4.86")
+    with pytest.raises(UserInputError, match="8.4.86 is too old for this Detail"):
+        import_ultralytics()
